@@ -135,6 +135,33 @@ jobs:
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: ${{ steps.resource_monitor_cache.outputs.cache-hit == 'true' }}
         run: vp run dist:desktop:artifact --platform mac --target dmg --arch arm64 --skip-build --build-version "${{ steps.version.outputs.version }}"
 
+      # Headless CLI archive in the same format as the upstream t3-*-<platform>-<arch>.tar.gz,
+      # so scripts/install.sh can install this fork's server runtime without the desktop app.
+      # The DMG packaging above already applied production web branding in place to
+      # apps/server/dist/client, which this archive ships.
+      - name: Build CLI single-executable
+        run: node apps/server/scripts/cli.ts build-exe --verbose
+
+      - name: Stage resource monitor for the CLI archive
+        run: |
+          set -euo pipefail
+          target_dir="$RUNNER_TEMP/cli-resource-monitor/darwin-arm64"
+          mkdir -p "$target_dir"
+          cp "native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor" "$target_dir/t3-resource-monitor"
+
+      - name: Build CLI archive
+        run: |
+          set -euo pipefail
+          node scripts/build-cli-archive.ts \
+            --platform mac \
+            --arch arm64 \
+            --version "${{ steps.version.outputs.version }}" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --output-dir release-cli
+
+      - name: Smoke-test CLI archive
+        run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ steps.version.outputs.version }}"
+
       - name: Stage updater manifests for release
         run: |
           set -euo pipefail
@@ -168,6 +195,18 @@ jobs:
             shasum -a 256 "$f" | awk -v n="$base" '{print $1 "  " n}' >> release/checksums/SHASUMS256.txt
             ls -l "$f" >> release/checksums/artifact-sizes.txt
           done
+          # install.sh fetches SHA256SUMS from the release it installs from.
+          if ! ls release-cli/*.tar.gz >/dev/null 2>&1; then
+            echo "::error::No CLI archive was produced."
+            exit 1
+          fi
+          : > release-cli/SHA256SUMS
+          for f in release-cli/*.tar.gz; do
+            base="$(basename "$f")"
+            shasum -a 256 "$f" | awk -v n="$base" '{print $1 "  " n}' >> release-cli/SHA256SUMS
+            shasum -a 256 "$f" | awk -v n="$base" '{print $1 "  " n}' >> release/checksums/SHASUMS256.txt
+            ls -l "$f" >> release/checksums/artifact-sizes.txt
+          done
 
       - name: Upload build metadata (artifact storage)
         uses: actions/upload-artifact@v4
@@ -184,7 +223,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=(release/*.dmg release/*.zip release/latest-mac.yml release/latest-mac-*.yml)
+          files=(release/*.dmg release/*.zip release/latest-mac.yml release/latest-mac-*.yml release-cli/*.tar.gz release-cli/SHA256SUMS)
           if [[ ${#files[@]} -eq 0 ]]; then
             echo "::error::No desktop artifacts were produced."
             exit 1
