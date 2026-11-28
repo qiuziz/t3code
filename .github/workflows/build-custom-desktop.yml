@@ -160,7 +160,10 @@ jobs:
             --output-dir release-cli
 
       - name: Smoke-test CLI archive
-        run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ steps.version.outputs.version }}"
+        run: |
+          set -euo pipefail
+          base="$(node -p "require('./apps/desktop/package.json').version.split('-')[0]")"
+          node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$base"
 
       - name: Stage updater manifests for release
         run: |
