@@ -43,6 +43,7 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+          sparse-checkout-cone-mode: false
 
       # The public T3 Connect identifiers (Clerk publishable key, OAuth client
       # id, relay URL) are baked into the build from the repo .env, exactly like
