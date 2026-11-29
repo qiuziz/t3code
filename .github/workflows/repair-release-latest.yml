@@ -38,19 +38,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Every gh call below uses an explicit repos/<owner>/<repo> path: this
+          # workflow has no checkout step, so gh cannot infer the repository from a
+          # git remote and `gh release view/list` would fail with "could not
+          # determine base repo".
           has_mac_manifest() {
-            gh release view "$1" --json assets --jq '.assets[].name' | grep -qx 'latest-mac.yml'
+            local out
+            if ! out="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$1" --jq '.assets[].name' 2>/dev/null)"; then
+              echo "::error::Cannot read release $1 via the API." >&2
+              return 2
+            fi
+            grep -qx 'latest-mac.yml' <<< "$out"
           }
 
           latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
           echo "Current latest: ${latest}"
-          if has_mac_manifest "$latest"; then
+          manifest_state=0
+          has_mac_manifest "$latest" || manifest_state=$?
+          if [[ "${manifest_state}" -eq 2 ]]; then
+            echo "::error::Could not inspect release ${latest}; refusing to change latest."
+            exit 1
+          fi
+          if [[ "${manifest_state}" -eq 0 ]]; then
             echo "latest already points at a desktop release; nothing to do."
             exit 0
           fi
 
-          releases="$(gh release list --limit 50 --json tagName,isPrerelease,isDraft \
-            --jq '.[] | select(.isPrerelease == false and .isDraft == false) | .tagName')"
+          releases="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
           desktop=""
           while read -r candidate; do
             [[ -z "$candidate" ]] && continue
