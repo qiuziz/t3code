@@ -1,0 +1,75 @@
+name: Repair release latest
+
+# A release created from a Linux-only build must never be the repository
+# "latest": the desktop updater resolves /releases/latest and expects
+# latest-mac.yml, which only the macOS workflow publishes. This keeps that
+# invariant true even if a release was created before the guard existed.
+#
+# Runs when this file changes (so it can also be triggered by editing it) and on
+# demand. It is idempotent: it exits unchanged when "latest" is already desktop.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/repair-release-latest.yml"
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: write
+
+concurrency:
+  # Same release group as the build workflows so a repair never races a publish;
+  # queue: max keeps a third run from cancelling the pending one.
+  group: custom-release-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  repair:
+    name: Keep latest on a desktop release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Move "latest" to a release that ships latest-mac.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          has_mac_manifest() {
+            gh release view "$1" --json assets --jq '.assets[].name' | grep -qx 'latest-mac.yml'
+          }
+
+          latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          echo "Current latest: ${latest}"
+          if has_mac_manifest "$latest"; then
+            echo "latest already points at a desktop release; nothing to do."
+            exit 0
+          fi
+
+          releases="$(gh release list --limit 50 --json tagName,isPrerelease,isDraft \
+            --jq '.[] | select(.isPrerelease == false and .isDraft == false) | .tagName')"
+          desktop=""
+          while read -r candidate; do
+            [[ -z "$candidate" ]] && continue
+            [[ "$candidate" == "$latest" ]] && continue
+            if has_mac_manifest "$candidate"; then
+              desktop="$candidate"
+              break
+            fi
+          done <<< "${releases}"
+
+          if [[ -z "$desktop" ]]; then
+            echo "::error::No release with latest-mac.yml found; refusing to guess a new latest."
+            exit 1
+          fi
+
+          # Clear the linux-only release, then pin the desktop release explicitly.
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/tags/${latest}" -f make_latest=false >/dev/null
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/tags/${desktop}" -f make_latest=true >/dev/null
+
+          now="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          echo "latest is now: ${now}"
+          [[ "$now" == "$desktop" ]] || { echo "::error::latest did not move to ${desktop}"; exit 1; }
