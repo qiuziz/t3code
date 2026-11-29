@@ -67,8 +67,11 @@ jobs:
           fi
 
           # Clear the linux-only release, then pin the desktop release explicitly.
-          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/tags/${latest}" -f make_latest=false >/dev/null
-          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/tags/${desktop}" -f make_latest=true >/dev/null
+          # PATCH only accepts the numeric release id; releases/tags/<tag> is GET-only.
+          latest_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${latest}" --jq .id)"
+          desktop_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${desktop}" --jq .id)"
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${latest_id}" -f make_latest=false >/dev/null
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${desktop_id}" -f make_latest=true >/dev/null
 
           now="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
           echo "latest is now: ${now}"
