@@ -95,8 +95,32 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "Fork build version: ${version}"
 
+      # The CLI archive ships the web client from apps/server/dist/client.
+      # The macOS workflow gets it from the desktop bundle; on Linux there is no
+      # Electron bundle, so build the web app and stage the client explicitly.
+      - name: Build web app
+        run: vp run --filter @t3tools/web build
+
+      - name: Bundle web client into the server dist
+        run: node apps/server/scripts/cli.ts build --verbose
+
       - name: Build CLI single-executable
         run: node apps/server/scripts/cli.ts build-exe --verbose
+
+      - name: Diagnose archive inputs on failure
+        if: failure()
+        run: |
+          set -euo pipefail
+          {
+            echo "### apps/server/dist"
+            ls -la apps/server/dist 2>&1 | head -20 || true
+            echo "### apps/server/dist/client"
+            ls -la apps/server/dist/client 2>&1 | head -10 || true
+            echo "### apps/server/dist-exe"
+            ls -la apps/server/dist-exe 2>&1 | head -20 || true
+            echo "### apps/web/dist"
+            ls -la apps/web/dist 2>&1 | head -10 || true
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stage resource monitor for the CLI archive
         run: |
