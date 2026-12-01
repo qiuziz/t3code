@@ -34,10 +34,6 @@ function argAfter(args: ReadonlyArray<string>, flag: string): string | undefined
   return index === -1 ? undefined : args[index + 1];
 }
 
-function isolatedTokenPath(home: string): string {
-  return NodePath.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
-}
-
 const SAMPLE_USAGE_STDOUT = JSON.stringify({
   conversation_id: "",
   status: "SUCCESS",
@@ -248,7 +244,7 @@ describe("makeAntigravityUsageProbe", () => {
   );
 
   it.effect(
-    "reads limits via agy -p /usage, isolates the profile token, strips sensitive env vars, and caches",
+    "reads limits via agy -p /usage in the provider profile GEMINI_HOME, strips sensitive env vars, and caches",
     () =>
       Effect.gen(function* () {
         const profileDirectory = makeProfileDirectory();
@@ -257,7 +253,6 @@ describe("makeAntigravityUsageProbe", () => {
           readonly args: ReadonlyArray<string>;
           readonly cwd: string | undefined;
           readonly env: Record<string, string | undefined>;
-          readonly copiedToken: string | undefined;
         }> = [];
         const spawner = ChildProcessSpawner.make((command) => {
           if (command._tag !== "StandardCommand") return Effect.die("Expected StandardCommand");
@@ -267,9 +262,6 @@ describe("makeAntigravityUsageProbe", () => {
             args: command.args.map(String),
             cwd,
             env: (command.options.env ?? {}) as Record<string, string | undefined>,
-            // The isolated HOME only lives for the probe run, so read the copied token here.
-            copiedToken:
-              cwd === undefined ? undefined : NodeFS.readFileSync(isolatedTokenPath(cwd), "utf8"),
           });
           return Effect.succeed(makeMockHandle({ stdout: SAMPLE_USAGE_STDOUT }));
         });
@@ -309,19 +301,13 @@ describe("makeAntigravityUsageProbe", () => {
         expect(calls).toHaveLength(1);
         expect(calls[0]?.args.slice(0, 4)).toEqual(["-p", "/usage", "--output-format", "json"]);
         expect(calls[0]?.args).toContain("--print-timeout");
-        const isolatedHome = calls[0]?.env.HOME;
-        expect(isolatedHome).toBeTruthy();
-        expect(calls[0]?.cwd).toBe(isolatedHome);
-        expect(calls[0]?.env.USERPROFILE).toBe(isolatedHome);
-        expect(calls[0]?.env.GEMINI_HOME).toBe(NodePath.join(isolatedHome!, ".gemini"));
-        expect(calls[0]?.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+        expect(calls[0]?.cwd).toBe(profileDirectory);
+        expect(calls[0]?.env.GEMINI_HOME).toBe(profileDirectory);
+        expect(calls[0]?.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
         expect(calls[0]?.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
         expect(argAfter(calls[0]?.args ?? [], "--log-file")).toBe(
-          NodePath.join(isolatedHome!, "usage-cli.log"),
+          NodePath.join(profileDirectory, "antigravity-acp", "t3-usage-cli.log"),
         );
-        // The probe copies only the profile's own token into the isolated HOME; the shared OS
-        // keyring is never read or written.
-        expect(calls[0]?.copiedToken).toBe(PROFILE_TOKEN);
         expect(calls[0]?.env.GEMINI_API_KEY).toBeUndefined();
         expect(calls[0]?.env.SSH_CONNECTION).toBeUndefined();
         expect(calls[0]?.env.SSH_AUTH_SOCK).toBeUndefined();
@@ -586,11 +572,6 @@ describe("makeAntigravityUsageProbe", () => {
             "applyAuthResult: email=other@example.com, authMethod=consumer\n",
           );
         }
-        // Another account's token must never replace the profile's saved sign-in.
-        NodeFS.writeFileSync(
-          isolatedTokenPath(command.options.cwd!),
-          JSON.stringify({ id_token_email: "other@example.com" }),
-        );
         return Effect.succeed(makeMockHandle({ stdout: SAMPLE_USAGE_STDOUT }));
       });
       const usage = yield* makeAntigravityUsageProbe({
@@ -615,12 +596,6 @@ describe("makeAntigravityUsageProbe", () => {
       const limits = yield* usage.probe;
       expect(limits.unavailable?.reason).toBe("probeFailed");
       expect(limits.unavailable?.message).toContain("different Google account");
-      expect(
-        NodeFS.readFileSync(
-          NodePath.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token"),
-          "utf8",
-        ),
-      ).toBe(PROFILE_TOKEN);
     }),
   );
 
@@ -640,7 +615,7 @@ describe("makeAntigravityUsageProbe", () => {
             "applyAuthResult: email=profile@example.com, authMethod=consumer\n",
           );
         }
-        NodeFS.writeFileSync(isolatedTokenPath(command.options.cwd!), refreshed);
+        NodeFS.writeFileSync(NodePath.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token"), refreshed);
         return Effect.succeed(makeMockHandle({ stdout: SAMPLE_USAGE_STDOUT }));
       });
       const usage = yield* makeAntigravityUsageProbe({

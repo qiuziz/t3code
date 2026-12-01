@@ -604,7 +604,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     });
     yield* rememberRuntimeModes(previousModes, supportedRuntimeModes);
     yield* verifyAccountIdentity;
-    if (!before.draft.usageLimits || before.draft.usageLimits.unavailable) yield* refreshUsage();
+    yield* refreshUsage(before.authRevision);
   });
 
   const onConfigOptionsUpdated = Effect.fn("AntigravityProvider.onConfigOptionsUpdated")(function* (

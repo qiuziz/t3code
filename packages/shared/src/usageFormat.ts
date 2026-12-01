@@ -290,6 +290,10 @@ export function formatRelativeHourShort(
   return formatDateTimeShort(hourStart, timeZone, hour12, locale);
 }
 
+export function usageWindowUsesHourlyBuckets(windowDays: number): boolean {
+  return windowDays === 0 || windowDays === 1;
+}
+
 export function makeWindow(
   days: number,
   now = new Date(),
@@ -314,6 +318,38 @@ export function makeWindow(
     });
   }
   const untilDay = format.format(now);
+  if (days === 0) {
+    const untilTimeMs = Math.floor(now.getTime() / 60_000) * 60_000;
+    const untilTime = new Date(untilTimeMs);
+    const clockParts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hour: "numeric",
+      minute: "numeric",
+      hour12: false,
+    });
+    let sinceTimeMs = untilTimeMs;
+    for (let t = untilTimeMs; t >= untilTimeMs - 48 * HOUR_MS; t -= 60_000) {
+      const probe = new Date(t);
+      if (format.format(probe) !== untilDay) {
+        sinceTimeMs = Math.min(untilTimeMs, t + 60_000);
+        break;
+      }
+      const parts = clockParts.formatToParts(probe);
+      const hour = Number(parts.find((part) => part.type === "hour")?.value ?? 24);
+      const minute = Number(parts.find((part) => part.type === "minute")?.value ?? 0);
+      sinceTimeMs = t;
+      if (hour === 0 && minute === 0) break;
+    }
+    const sinceTime = new Date(sinceTimeMs);
+    return {
+      sinceDay: UsageDay.make(untilDay),
+      untilDay: UsageDay.make(untilDay),
+      timeZone,
+      resolution: "hour",
+      sinceTime: sinceTime.toISOString(),
+      untilTime: untilTime.toISOString(),
+    };
+  }
   if (resolution === "hour") {
     const untilTimeMs = Math.floor(now.getTime() / 60_000) * 60_000;
     const sinceTimeMs = untilTimeMs - 24 * HOUR_MS;

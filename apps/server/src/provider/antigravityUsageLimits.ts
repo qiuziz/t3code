@@ -8,7 +8,6 @@ import {
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -84,18 +83,6 @@ const REMOVED_ENV_KEYS = new Set([
   "SSH_TTY",
   "SSH_AUTH_SOCK",
 ]);
-
-const IsolatedCliSettings = Schema.Struct({
-  trustedWorkspaces: Schema.Array(Schema.String),
-  onboardingComplete: Schema.Boolean,
-  colorScheme: Schema.String,
-});
-const IsolatedCliOnboarding = Schema.Struct({
-  onboardingComplete: Schema.Boolean,
-  completed: Schema.Boolean,
-});
-const encodeIsolatedCliSettings = Schema.encodeSync(Schema.fromJsonString(IsolatedCliSettings));
-const encodeIsolatedCliOnboarding = Schema.encodeSync(Schema.fromJsonString(IsolatedCliOnboarding));
 
 const CliBucket = Schema.Struct({
   id: Schema.optional(Schema.String),
@@ -288,8 +275,7 @@ function buildUsageCliEnv(
   baseEnv: NodeJS.ProcessEnv,
   options: {
     readonly authMethod: AntigravitySettings["authMethod"];
-    readonly isolatedHome?: string;
-    readonly isolatedGeminiHome?: string;
+    readonly geminiHome: string;
     readonly gcpProject?: string;
     readonly gcpLocation?: string;
   },
@@ -307,20 +293,7 @@ function buildUsageCliEnv(
     }
     env[key] = value;
   }
-  // Personal sign-ins live in the profile's file token, never the shared OS keyring. The CLI
-  // resolves its token from $HOME, so HOME is what isolates one instance from another.
-  if (options.isolatedHome !== undefined) {
-    env.HOME = options.isolatedHome;
-    env.USERPROFILE = options.isolatedHome;
-  }
-  // Keep GEMINI_HOME at the isolated empty config root so no global or profile MCP servers or
-  // hooks load during a background usage read.
-  if (options.isolatedGeminiHome !== undefined) {
-    env.GEMINI_HOME = options.isolatedGeminiHome;
-  }
-  if (options.authMethod === "oauth-personal") {
-    env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
-  }
+  env.GEMINI_HOME = options.geminiHome;
   if (options.authMethod === "oauth-business") {
     if (options.gcpProject !== undefined) env.GOOGLE_CLOUD_PROJECT = options.gcpProject;
     if (options.gcpLocation !== undefined) env.GOOGLE_CLOUD_LOCATION = options.gcpLocation;
@@ -341,8 +314,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const platform = yield* HostProcess.Platform;
-
   let generation = 0;
   let cached: { readonly limits: ServerProviderUsageLimits; readonly cachedAt: number } | undefined;
   let lastAttemptAtMs = 0;
@@ -351,30 +322,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   let latchedModelTurnPath: string | undefined;
   let signedOutHoldPath: string | undefined;
   const probeGate = yield* Semaphore.make(1);
-
-  const makeIsolatedCliHome = Effect.fn("antigravityUsageLimits.makeIsolatedCliHome")(function* () {
-    const isolatedHome = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
-    const isolatedGeminiHome = path.join(isolatedHome, ".gemini");
-    const cliDir = path.join(isolatedGeminiHome, "antigravity-cli");
-    const configDir = path.join(isolatedGeminiHome, "config");
-    yield* fileSystem.makeDirectory(cliDir, { recursive: true });
-    yield* fileSystem.makeDirectory(configDir, { recursive: true });
-    yield* fileSystem.writeFileString(
-      path.join(cliDir, "settings.json"),
-      encodeIsolatedCliSettings({
-        trustedWorkspaces: [isolatedHome],
-        onboardingComplete: true,
-        colorScheme: "terminal",
-      }),
-    );
-    yield* fileSystem.writeFileString(
-      path.join(cliDir, "onboarding.json"),
-      encodeIsolatedCliOnboarding({ onboardingComplete: true, completed: true }),
-    );
-    yield* fileSystem.writeFileString(path.join(configDir, "mcp_config.json"), '{"mcpServers":{}}');
-    yield* fileSystem.writeFileString(path.join(configDir, "hooks.json"), "{}");
-    return { isolatedHome, isolatedGeminiHome, cliDir };
-  });
 
   const checkVersion = Effect.fn("antigravityUsageLimits.checkVersion")(function* (
     executable: AntigravityExecutable,
@@ -455,25 +402,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       return cached.limits;
     }
 
-    // Personal OAuth profiles are isolated per profile directory via file token storage; do not
-    // fall through to a standalone host sign-in when the profile has no saved token.
-    const profileTokenPath =
-      input.profileDirectory === undefined
-        ? undefined
-        : path.join(input.profileDirectory, ...PROFILE_TOKEN_SEGMENTS);
-    if (input.authMethod === "oauth-personal") {
-      const hasProfileToken =
-        profileTokenPath !== undefined &&
-        (yield* fileSystem.exists(profileTokenPath).pipe(Effect.orElseSucceed(() => false)));
-      if (!hasProfileToken) {
-        return makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "unsupported",
-          message: "Sign in with Google to see Antigravity limits.",
-        });
-      }
-    }
-
     const executableOption = yield* input.resolveExecutable.pipe(Effect.option);
     if (Option.isNone(executableOption)) {
       return makeUnavailableUsageLimits({
@@ -500,17 +428,28 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       });
     }
 
+    if (input.profileDirectory === undefined) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "probeFailed",
+        message: "Antigravity provider profile is not available to read usage limits.",
+      });
+    }
+
+    const geminiHome = path.resolve(input.profileDirectory);
+    const profileTokenPath = path.join(geminiHome, ...PROFILE_TOKEN_SEGMENTS);
+    const acpDirectory = path.join(geminiHome, "antigravity-acp");
+    const profileTokenBeforeProbe = yield* fileSystem
+      .readFileString(profileTokenPath)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    const profileEmail = antigravityTokenEmail(profileTokenBeforeProbe);
+
     const cliRun = yield* Effect.scoped(
       Effect.gen(function* () {
-        const isolated = yield* makeIsolatedCliHome();
+        yield* fileSystem.makeDirectory(acpDirectory, { recursive: true }).pipe(Effect.ignore);
         const env = buildUsageCliEnv(input.baseEnv, {
           authMethod: input.authMethod,
-          // Enterprise (`oauth-business`) may keep credentials in the macOS login keychain, so it
-          // keeps the real HOME on darwin to avoid "Keychain Not Found" prompts.
-          ...(platform === "darwin" && input.authMethod !== "oauth-personal"
-            ? {}
-            : { isolatedHome: isolated.isolatedHome }),
-          isolatedGeminiHome: isolated.isolatedGeminiHome,
+          geminiHome,
           ...(input.authMethod === "oauth-business" && input.gcpProject !== undefined
             ? { gcpProject: input.gcpProject }
             : {}),
@@ -519,28 +458,12 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
             : {}),
         });
 
-        // The CLI resolves its token from $HOME and prefers the OS keyring unless file storage is
-        // forced. Copying the profile's own token keeps each instance on its own account and never
-        // writes the shared keyring.
-        const isolatedTokenPath = path.join(isolated.cliDir, "antigravity-oauth-token");
-        const profileToken =
-          profileTokenPath === undefined
-            ? undefined
-            : yield* fileSystem
-                .readFileString(profileTokenPath)
-                .pipe(Effect.orElseSucceed(() => undefined));
-        if (profileToken !== undefined) {
-          yield* fileSystem.writeFileString(isolatedTokenPath, profileToken);
-        }
-
         const versionStatus = yield* checkVersion(executable, env);
         if (versionStatus !== "supported") {
           return { kind: "blocked" as const, versionStatus };
         }
 
-        // Keep the CLI's own log: it reports the account it authenticated as, which is the only
-        // evidence that the forced file token won over another sign-in.
-        const cliLogPath = path.join(isolated.isolatedHome, "usage-cli.log");
+        const cliLogPath = path.join(acpDirectory, "t3-usage-cli.log");
         lastCliRunAtMs = yield* Clock.currentTimeMillis;
         const child = yield* spawner.spawn(
           ChildProcess.make(
@@ -559,7 +482,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
                 : []),
             ],
             {
-              cwd: isolated.isolatedHome,
+              cwd: geminiHome,
               env,
               extendEnv: false,
               shell: false,
@@ -601,19 +524,11 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           { concurrency: "unbounded" },
         );
         stderrChunks.push(decoder.decode());
-        const refreshedToken =
-          profileToken === undefined
-            ? undefined
-            : yield* fileSystem
-                .readFileString(isolatedTokenPath)
-                .pipe(Effect.orElseSucceed(() => undefined));
         const cliLog = yield* fileSystem
           .readFileString(cliLogPath)
           .pipe(Effect.orElseSucceed(() => ""));
         return {
           kind: "run" as const,
-          profileToken,
-          refreshedToken,
           cliLog,
           outcome: {
             stdout: stdout.text,
@@ -641,21 +556,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
             ? `Antigravity CLI ${MIN_USAGE_CLI_VERSION} or newer is required to read usage limits.`
             : "Could not verify the Antigravity CLI version. Refresh provider status to retry.",
       });
-    }
-
-    const profileEmail = antigravityTokenEmail(cliRun.profileToken);
-    // The CLI refreshes expired tokens in place; carry that back so the profile stays signed in.
-    // Only the same account's token may replace the profile's saved sign-in.
-    if (
-      cliRun.refreshedToken !== undefined &&
-      cliRun.refreshedToken !== cliRun.profileToken &&
-      profileEmail !== undefined &&
-      antigravityTokenEmail(cliRun.refreshedToken) === profileEmail &&
-      profileTokenPath !== undefined
-    ) {
-      yield* fileSystem
-        .writeFileString(profileTokenPath, cliRun.refreshedToken)
-        .pipe(Effect.orElseSucceed(() => undefined));
     }
 
     const authenticatedEmail = parseAntigravityAuthEmail(cliRun.cliLog);

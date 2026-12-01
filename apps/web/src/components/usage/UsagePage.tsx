@@ -53,6 +53,7 @@ import {
   formatTokens,
   formatUsd,
   makeWindow,
+  usageWindowUsesHourlyBuckets,
 } from "@t3tools/shared/usageFormat";
 import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
 import { Button, InlineButton } from "../ui/button";
@@ -197,7 +198,7 @@ export function UsagePage() {
     window: makeWindow(
       preferences.windowDays,
       undefined,
-      preferences.windowDays === 1 ? "hour" : "day",
+      usageWindowUsesHourlyBuckets(preferences.windowDays) ? "hour" : "day",
     ),
   }));
   const metric = preferences.metric;
@@ -211,7 +212,7 @@ export function UsagePage() {
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const hiddenProviders = new Set(preferences.hiddenProviders);
   const { days: windowDays, window } = windowSelection;
-  const isPast24Hours = windowDays === 1;
+  const usesHourlyBuckets = usageWindowUsesHourlyBuckets(windowDays);
   const {
     merged: answeredUsage,
     environments,
@@ -247,7 +248,7 @@ export function UsagePage() {
     updatePreferences({ windowDays: days });
     setWindowSelection({
       days,
-      window: makeWindow(days, undefined, days === 1 ? "hour" : "day"),
+      window: makeWindow(days, undefined, usageWindowUsesHourlyBuckets(days) ? "hour" : "day"),
     });
   };
   const selectMetric = (nextMetric: UsageMetric) => {
@@ -318,7 +319,7 @@ export function UsagePage() {
       });
       return;
     }
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextWindow = makeWindow(windowDays, undefined, usesHourlyBuckets ? "hour" : "day");
     if (
       nextWindow.sinceDay !== window.sinceDay ||
       nextWindow.untilDay !== window.untilDay ||

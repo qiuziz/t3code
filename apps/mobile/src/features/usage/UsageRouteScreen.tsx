@@ -22,6 +22,7 @@ import {
   formatTokens,
   formatUsd,
   makeWindow,
+  usageWindowUsesHourlyBuckets,
 } from "@t3tools/shared/usageFormat";
 import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
@@ -57,6 +58,11 @@ const VIEW_OPTIONS = [
 ] as const satisfies readonly { value: UsageView; label: string }[];
 
 const WINDOW_OPTIONS = [
+  {
+    value: 0,
+    label: msg("Today", { $context: "calendar day so far" }),
+    accessibilityLabel: msg("Today"),
+  },
   {
     value: 1,
     label: msg("24h", { $context: "short label for the past 24 hours" }),
@@ -126,7 +132,7 @@ function UsageScreen(props: {
     window: makeWindow(30),
   }));
   const { days: windowDays, window } = windowSelection;
-  const isPast24Hours = windowDays === 1;
+  const usesHourlyBuckets = usageWindowUsesHourlyBuckets(windowDays);
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const { merged, environments, selectedEnvironments, isPending, refresh } = useUsage(
@@ -149,10 +155,10 @@ function UsageScreen(props: {
 
   const days = enumerateDays(window.sinceDay, window.untilDay);
   const chartDays =
-    isPast24Hours && window.sinceTime !== undefined && window.untilTime !== undefined
+    usesHourlyBuckets && window.sinceTime !== undefined && window.untilTime !== undefined
       ? enumerateHourStarts(window.sinceTime, window.untilTime)
       : days;
-  const chartTotals: readonly DailyTotals[] = isPast24Hours
+  const chartTotals: readonly DailyTotals[] = usesHourlyBuckets
     ? merged.hourly.map((hour) => ({
         day: hour.hourStart,
         costUsd: hour.costUsd,
@@ -181,7 +187,7 @@ function UsageScreen(props: {
   };
   const refreshWindow = () => {
     if (refreshingRef.current) return;
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextWindow = makeWindow(windowDays, undefined, usesHourlyBuckets ? "hour" : "day");
     if (
       nextWindow.sinceDay !== window.sinceDay ||
       nextWindow.untilDay !== window.untilDay ||
@@ -205,7 +211,7 @@ function UsageScreen(props: {
     metric,
     sinceDay: window.sinceDay,
     untilDay: window.untilDay,
-    isPast24Hours,
+    usesHourlyBuckets,
     timeZone: window.timeZone,
   };
   const providers = <ProviderSection merged={merged} metric={metric} compact={wide} />;
@@ -372,7 +378,7 @@ function UsageScreen(props: {
                                 height={WIDE_CHART_HEIGHT}
                                 fill
                                 title={
-                                  isPast24Hours
+                                  usesHourlyBuckets
                                     ? metric === "cost"
                                       ? gt("Hourly cost")
                                       : gt("Hourly processed tokens")
@@ -391,7 +397,7 @@ function UsageScreen(props: {
                         )}
                         <TotalsSection
                           merged={merged}
-                          isPast24Hours={isPast24Hours}
+                          usesHourlyBuckets={usesHourlyBuckets}
                           columns={width >= 900 ? 6 : wide ? 3 : 2}
                         />
                         <CostSection merged={merged} wide={wide} />
@@ -456,7 +462,7 @@ function ChartCard(props: {
   readonly metric: UsageChartMetric;
   readonly sinceDay: string;
   readonly untilDay: string;
-  readonly isPast24Hours: boolean;
+  readonly usesHourlyBuckets: boolean;
   readonly timeZone: string;
   readonly height: number;
   /** Replaces the summary when it sits beside the chart. */
@@ -506,12 +512,12 @@ function ChartCard(props: {
       <View className="gap-2">
         <View className="flex-row items-center justify-between">
           <Text className="text-xs text-foreground-tertiary">
-            {props.isPast24Hours
+            {props.usesHourlyBuckets
               ? usageAxisHourLabel(props.days[0] ?? "", locale, props.timeZone)
               : usageAxisDayLabel(props.sinceDay, locale)}
           </Text>
           <Text className="text-xs text-foreground-tertiary">
-            {props.isPast24Hours
+            {props.usesHourlyBuckets
               ? usageAxisHourLabel(props.days[props.days.length - 1] ?? "", locale, props.timeZone)
               : usageAxisDayLabel(props.untilDay, locale)}
           </Text>
@@ -643,12 +649,12 @@ function ProviderSection(props: {
 
 function TotalsSection(props: {
   readonly merged: MergedUsage;
-  readonly isPast24Hours: boolean;
+  readonly usesHourlyBuckets: boolean;
   readonly columns: number;
 }) {
   const { merged } = props;
   const gt = useGT();
-  const activePeriods = (props.isPast24Hours ? merged.hourly : merged.daily).filter(
+  const activePeriods = (props.usesHourlyBuckets ? merged.hourly : merged.daily).filter(
     (period) => period.totalTokens > 0,
   ).length;
   const periodAverage = activePeriods === 0 ? 0 : merged.totalTokens / activePeriods;
@@ -663,7 +669,7 @@ function TotalsSection(props: {
           label={gt("Processed tokens")}
           value={formatTokens(merged.totalTokens)}
           detail={
-            props.isPast24Hours
+            props.usesHourlyBuckets
               ? gt("{tokens} per active hour", { tokens: formatTokens(periodAverage) })
               : gt("{tokens} per active day", { tokens: formatTokens(periodAverage) })
           }

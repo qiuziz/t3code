@@ -219,6 +219,26 @@ describe("hourly usage formatting", () => {
     expect(window.untilTime).toBe("2026-08-11T12:37:00.000Z");
   });
 
+  it("builds a calendar-day window from local midnight through now", () => {
+    const resolved = new Intl.DateTimeFormat().resolvedOptions();
+    const resolvedOptions = vi
+      .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+      .mockReturnValue({ ...resolved, timeZone: "UTC" });
+
+    try {
+      const window = makeWindow(0, new Date("2026-08-11T12:37:42.123Z"), "day");
+
+      expect(window.resolution).toBe("hour");
+      expect(window.sinceDay).toBe("2026-08-11");
+      expect(window.untilDay).toBe("2026-08-11");
+      expect(window.timeZone).toBe("UTC");
+      expect(window.sinceTime).toBe("2026-08-11T00:00:00.000Z");
+      expect(window.untilTime).toBe("2026-08-11T12:37:00.000Z");
+    } finally {
+      resolvedOptions.mockRestore();
+    }
+  });
+
   it("degrades an unknown resolved zone to UTC instead of crashing", () => {
     const resolved = new Intl.DateTimeFormat().resolvedOptions();
     const resolvedOptions = vi
