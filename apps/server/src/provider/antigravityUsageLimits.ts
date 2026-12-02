@@ -9,6 +9,7 @@ import {
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -30,7 +31,10 @@ import { antigravityTokenEmail, parseAntigravityAuthEmail } from "./antigravityA
 // Before agy 1.1.11, `/usage` in print mode ran as a billed model turn.
 const MIN_USAGE_CLI_VERSION = "1.1.11";
 const VERSION_TIMEOUT = "5 seconds";
-const USAGE_PROBE_TIMEOUT = "30 seconds";
+// The probe waits for agy to finish (official print default 0 = until complete); agy bounds its
+// own interactive sign-in at ~60s, so this outer guard only stops a wedged process.
+const USAGE_PROBE_TIMEOUT = "10 minutes";
+const USAGE_PRINT_TIMEOUT = "0s";
 const MAX_OUTPUT_BYTES = 512 * 1024;
 const CACHE_TTL_MS = 60_000;
 // Each probe run refreshes the profile's OAuth token, so a settled turn cannot relaunch the CLI
@@ -47,7 +51,20 @@ const SUMMARY_WINDOW_MINS = new Map<string, number>([
   ["weekly", 7 * 24 * 60],
 ]);
 
-const INTERACTIVE_SIGN_IN_MARKER = "Authentication required. Please visit the URL";
+const USAGE_PROBE_UNAVAILABLE_MESSAGE = "Could not read Antigravity limits.";
+
+const INTERACTIVE_SIGN_IN_MARKERS = [
+  "Authentication required. Please visit the URL",
+  "Print mode: triggering interactive OAuth",
+  "consumerOAuth: starting OAuth flow",
+  "Starting OAuth authentication flow",
+] as const;
+
+const TRANSIENT_AUTH_LOG_MARKERS = [
+  "keyringAuth: timed out after",
+  "token validation failed due to network error",
+  "Print mode: auth cancelled or interrupted",
+] as const;
 
 const SIGNED_OUT_PHRASES = [
   "not logged into antigravity",
@@ -271,11 +288,56 @@ function outputLooksSignedOut(output: string): boolean {
   return false;
 }
 
+// agy opens the OAuth page by running `open` / `xdg-open` from PATH (verified against 1.5.18:
+// a stub earlier in PATH receives the accounts.google.com URL; $BROWSER is ignored). Usage probes
+// therefore get a private PATH prefix whose opener binaries are no-ops, so a failed silent sign-in
+// can never surface a browser tab.
+const USAGE_PROBE_OPENER_SHIM_DIR = "t3-usage-opener-shim";
+// POSIX only: on Windows agy shells out to rundll32, which cannot be shadowed by a batch file.
+const USAGE_PROBE_OPENER_NAMES = [
+  "open",
+  "xdg-open",
+  "sensible-browser",
+  "x-www-browser",
+  "www-browser",
+] as const;
+const USAGE_PROBE_OPENER_SHIM_SOURCE = "#!/bin/sh\nexit 0\n";
+
+/**
+ * Creates the no-op opener shims used as the probe's PATH prefix and returns the directory.
+ * Takes the already-captured services so the probe can run outside the layer it was built in.
+ */
+function ensureUsageProbeOpenerShims(input: {
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly shimDirectory: string;
+}): Effect.Effect<string> {
+  const { fileSystem, path, shimDirectory } = input;
+  return Effect.gen(function* () {
+    yield* fileSystem.makeDirectory(shimDirectory, { recursive: true }).pipe(Effect.ignore);
+    for (const name of USAGE_PROBE_OPENER_NAMES) {
+      const shimPath = path.join(shimDirectory, name);
+      const existing = yield* fileSystem
+        .readFileString(shimPath)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (existing !== USAGE_PROBE_OPENER_SHIM_SOURCE) {
+        yield* fileSystem.writeFileString(shimPath, USAGE_PROBE_OPENER_SHIM_SOURCE, {
+          mode: 0o755,
+        });
+      }
+      yield* fileSystem.chmod(shimPath, 0o755).pipe(Effect.ignore);
+    }
+    return shimDirectory;
+  }).pipe(Effect.orElseSucceed(() => shimDirectory));
+}
+
 function buildUsageCliEnv(
   baseEnv: NodeJS.ProcessEnv,
   options: {
     readonly authMethod: AntigravitySettings["authMethod"];
     readonly geminiHome: string;
+    readonly openerShimDirectory: string;
+    readonly platform: NodeJS.Platform;
     readonly gcpProject?: string;
     readonly gcpLocation?: string;
   },
@@ -300,7 +362,26 @@ function buildUsageCliEnv(
   }
   // agy requires "true" (not "1") to suppress background self-updates during probes.
   env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  // agy launches the OAuth page through `open`/`xdg-open` on PATH, so the shim directory goes
+  // first; BROWSER covers builds that honour it instead.
+  const windows = options.platform === "win32";
+  env.BROWSER = windows ? "cmd.exe /c exit 0" : "/usr/bin/true";
+  if (!windows) {
+    env.PATH = `${options.openerShimDirectory}:${env.PATH ?? ""}`;
+  }
   return env;
+}
+
+function cliLogShowsInteractiveOAuth(log: string): boolean {
+  return INTERACTIVE_SIGN_IN_MARKERS.some((marker) => log.includes(marker));
+}
+
+function cliLogShowsTransientAuthFailure(log: string): boolean {
+  return TRANSIENT_AUTH_LOG_MARKERS.some((marker) => log.includes(marker));
+}
+
+function stderrShowsInteractiveSignIn(stderr: string): boolean {
+  return INTERACTIVE_SIGN_IN_MARKERS.some((marker) => stderr.includes(marker));
 }
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
@@ -387,7 +468,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         makeUnavailableUsageLimits({
           checkedAt,
           reason: "probeFailed",
-          message: "Could not read Antigravity limits. Refresh provider status to retry.",
+          message: USAGE_PROBE_UNAVAILABLE_MESSAGE,
         })
       );
     }
@@ -424,7 +505,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "probeFailed",
-        message: "Sign in to the Antigravity CLI to view usage limits.",
+        message: USAGE_PROBE_UNAVAILABLE_MESSAGE,
       });
     }
 
@@ -447,9 +528,17 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     const cliRun = yield* Effect.scoped(
       Effect.gen(function* () {
         yield* fileSystem.makeDirectory(acpDirectory, { recursive: true }).pipe(Effect.ignore);
+        const openerShimDirectory = yield* ensureUsageProbeOpenerShims({
+          fileSystem,
+          path,
+          shimDirectory: path.join(geminiHome, "antigravity-acp", USAGE_PROBE_OPENER_SHIM_DIR),
+        });
+        const platform = yield* HostProcess.Platform;
         const env = buildUsageCliEnv(input.baseEnv, {
           authMethod: input.authMethod,
           geminiHome,
+          openerShimDirectory,
+          platform,
           ...(input.authMethod === "oauth-business" && input.gcpProject !== undefined
             ? { gcpProject: input.gcpProject }
             : {}),
@@ -464,6 +553,9 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         }
 
         const cliLogPath = path.join(acpDirectory, "t3-usage-cli.log");
+        // agy truncates its own log on start, but the watcher may read it in between; removing it
+        // first guarantees a previous run's OAuth lines cannot trigger a false kill.
+        yield* fileSystem.remove(cliLogPath).pipe(Effect.ignore);
         lastCliRunAtMs = yield* Clock.currentTimeMillis;
         const child = yield* spawner.spawn(
           ChildProcess.make(
@@ -474,7 +566,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
               "--output-format",
               "json",
               "--print-timeout",
-              "20s",
+              USAGE_PRINT_TIMEOUT,
               "--log-file",
               cliLogPath,
               ...(input.authMethod === "oauth-business" && input.gcpProject !== undefined
@@ -494,6 +586,22 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         let stderrBytes = 0;
         const stderrChunks: string[] = [];
         const decoder = new TextDecoder();
+        const watchCliLogForOAuth = Effect.gen(function* () {
+          for (let attempt = 0; attempt < 480; attempt++) {
+            if (interactiveSignIn) return;
+            const running = yield* child.isRunning;
+            if (!running) return;
+            const log = yield* fileSystem
+              .readFileString(cliLogPath)
+              .pipe(Effect.orElseSucceed(() => ""));
+            if (cliLogShowsInteractiveOAuth(log)) {
+              interactiveSignIn = true;
+              yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
+              return;
+            }
+            yield* Effect.sleep("250 millis");
+          }
+        });
         const collectStderr = child.stderr.pipe(
           Stream.runForEach((chunk) =>
             Effect.gen(function* () {
@@ -505,10 +613,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
                 stderrBytes += slice.byteLength;
                 stderrChunks.push(decoder.decode(slice, { stream: true }));
               }
-              if (
-                !interactiveSignIn &&
-                stderrChunks.join("").includes(INTERACTIVE_SIGN_IN_MARKER)
-              ) {
+              if (!interactiveSignIn && stderrShowsInteractiveSignIn(stderrChunks.join(""))) {
                 interactiveSignIn = true;
                 yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
               }
@@ -519,6 +624,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           [
             collectUint8StreamText({ stream: child.stdout, maxBytes: MAX_OUTPUT_BYTES }),
             collectStderr,
+            watchCliLogForOAuth,
             child.exitCode.pipe(Effect.ignore),
           ],
           { concurrency: "unbounded" },
@@ -576,6 +682,16 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
 
     const outcome = cliRun.outcome;
+    const interactiveQuotaAuth =
+      outcome.interactiveSignIn ||
+      cliLogShowsInteractiveOAuth(cliRun.cliLog) ||
+      stderrShowsInteractiveSignIn(outcome.stderr);
+    const transientQuotaAuth =
+      cliLogShowsTransientAuthFailure(cliRun.cliLog) ||
+      cliRun.cliLog.includes("Print mode: silent auth failed");
+    const signedOutReported =
+      outputLooksSignedOut(outcome.stderr) || outputLooksSignedOut(outcome.stdout);
+
     if (antigravityOutputShowsModelTurn(outcome.stdout)) {
       if (readGeneration === generation) latchedModelTurnPath = executable.executablePath;
       return makeUnavailableUsageLimits({
@@ -585,29 +701,30 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       });
     }
 
-    if (
-      outcome.interactiveSignIn ||
-      outputLooksSignedOut(outcome.stderr) ||
-      outputLooksSignedOut(outcome.stdout)
-    ) {
-      if (readGeneration === generation) signedOutHoldPath = executable.executablePath;
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "probeFailed",
-        message: "Sign in to the Antigravity CLI to view usage limits.",
-      });
-    }
-
     const windows = antigravityCliUsageWindows(outcome.stdout, requestedAt);
     if (!windows || windows.length === 0) {
+      // No usable quota in stdout. Classify the failure so the panel stays silent and the
+      // probe does not keep re-running an interactive sign-in.
       if (readGeneration === generation) {
         lastAttemptAtMs = yield* Clock.currentTimeMillis;
       }
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "probeFailed",
-        message: "Antigravity did not return usable quota information.",
-      });
+      if (
+        readGeneration === generation &&
+        !transientQuotaAuth &&
+        (interactiveQuotaAuth || signedOutReported)
+      ) {
+        // agy asked for an interactive sign-in (or reported a signed-out state): hold the
+        // probe until an explicit refresh instead of spawning it again on every check.
+        signedOutHoldPath = executable.executablePath;
+      }
+      return (
+        cached?.limits ??
+        makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "probeFailed",
+          message: USAGE_PROBE_UNAVAILABLE_MESSAGE,
+        })
+      );
     }
 
     const limits = makeUsageLimits({ checkedAt, windows });
@@ -629,7 +746,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           return makeUnavailableUsageLimits({
             checkedAt: DateTime.formatIso(yield* DateTime.now),
             reason: "probeFailed",
-            message: "Could not read Antigravity limits. Refresh provider status to retry.",
+            message: USAGE_PROBE_UNAVAILABLE_MESSAGE,
           });
         }),
       ),

@@ -52,6 +52,9 @@ Add a separate Antigravity instance in **Settings → Providers** for each Googl
 
 ## Usage and troubleshooting
 
-- T3 Code does not read your Google account's Antigravity allowances; **Usage** shows tokens and cost from Antigravity's local history.
+- **Usage → Limits** for Antigravity reads subscription quota windows from the official CLI (`agy -p /usage --output-format json`) using the same macOS keychain sign-in as your Antigravity threads.
+- Quota probes are **quiet and browser-free**: the child runs in the provider profile's `GEMINI_HOME`, waits for `agy` to finish (`--print-timeout 0s`), and gets a private PATH prefix whose `open` / `xdg-open` entries are no-ops, so a failed silent sign-in cannot open a Google sign-in page. The probe is killed if `agy` starts an interactive OAuth flow.
+- If a probe cannot finish (keychain busy, proxy/TLS trouble, or a concurrent `agy` process), Limits shows the last successful snapshot when one exists, or stays unavailable—reopen it or use **Refresh provider status** later. No sign-in prompt is raised for quota checks.
+- Token and cost history still come from Antigravity’s local usage history on **Usage**; quota windows are separate from that history.
 - Use **Refresh provider status** (web/desktop) or **Refresh models** (mobile) to reload models and access.
 - For `SUBSCRIPTION_REQUIRED` or account restriction errors, see [Google's account plans](https://antigravity.google/docs/plans).

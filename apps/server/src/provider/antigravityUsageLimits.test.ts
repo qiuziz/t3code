@@ -305,6 +305,20 @@ describe("makeAntigravityUsageProbe", () => {
         expect(calls[0]?.env.GEMINI_HOME).toBe(profileDirectory);
         expect(calls[0]?.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
         expect(calls[0]?.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+        expect(argAfter(calls[0]?.args ?? [], "--print-timeout")).toBe("0s");
+        // agy opens the OAuth page through `open`/`xdg-open` on PATH, so the probe PATH must
+        // start with the no-op shim directory (otherwise a failed sign-in pops a browser tab).
+        const shimDirectory = calls[0]?.env.PATH?.split(":").at(0);
+        expect(shimDirectory).toBe(
+          NodePath.join(profileDirectory, "antigravity-acp", "t3-usage-opener-shim"),
+        );
+        for (const opener of ["open", "xdg-open"]) {
+          const shim = NodeFS.readFileSync(NodePath.join(shimDirectory ?? "", opener), "utf8");
+          expect(shim).toBe("#!/bin/sh\nexit 0\n");
+          expect(NodeFS.statSync(NodePath.join(shimDirectory ?? "", opener)).mode & 0o111).not.toBe(
+            0,
+          );
+        }
         expect(argAfter(calls[0]?.args ?? [], "--log-file")).toBe(
           NodePath.join(profileDirectory, "antigravity-acp", "t3-usage-cli.log"),
         );
