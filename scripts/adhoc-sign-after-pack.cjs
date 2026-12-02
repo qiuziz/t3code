@@ -77,6 +77,18 @@ module.exports = async (context) => {
   await require("./prepare-server-compile-cache.cjs")(context);
   if (context.electronPlatformName !== "darwin") return;
 
+  // Flip Electron fuses before signing and clear config.electronFuses so electron-builder's
+  // post-afterPack fuse pass does not run `codesign --sign - --deep` over our signature.
+  const packager = context.packager;
+  if (packager?.config?.electronFuses != null) {
+    const fuseConfig = await packager.generateFuseConfig({
+      ...packager.config.electronFuses,
+      resetAdHocDarwinSignature: false,
+    });
+    await packager.addElectronFuses(context, fuseConfig);
+    packager.config.electronFuses = null;
+  }
+
   const appPath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
   const { innerMachos, bundles } = collectNestedTargets(appPath);
 
