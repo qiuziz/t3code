@@ -95,6 +95,9 @@ const PEER_LINK_RENEWAL_STEP = Duration.days(1);
 const RENEWABLE_ACCESS_TOKEN_TTL = Duration.hours(1);
 const RENEWABLE_SESSION_WINDOW = Duration.days(30);
 const PAIRING_LINK_SUBJECT = "one-time-token";
+// A phone paired with a plain pairing link has no DPoP key to renew with, so its bearer
+// session must outlast daily use instead of ending 30 days after pairing.
+const PAIRED_BEARER_SESSION_TTL = Duration.days(365);
 
 export interface McpClientSession {
   readonly sessionId: AuthSessionId;
@@ -1172,6 +1175,11 @@ export const make = Effect.gen(function* () {
                 input?.proofKeyThumbprint !== undefined &&
                 grant.method === "one-time-token" &&
                 grant.subject === PAIRING_LINK_SUBJECT;
+              // Without a proof key the session cannot renew, so a paired phone gets a year.
+              const pairedBearer =
+                input?.proofKeyThumbprint === undefined &&
+                grant.method === "one-time-token" &&
+                grant.subject === PAIRING_LINK_SUBJECT;
               const issue = sessions
                 .issue({
                   method: input?.proofKeyThumbprint ? "dpop-access-token" : "bearer-access-token",
@@ -1182,7 +1190,9 @@ export const make = Effect.gen(function* () {
                         proofKeyThumbprint: input.proofKeyThumbprint,
                         ttl: renewable ? RENEWABLE_ACCESS_TOKEN_TTL : Duration.hours(1),
                       }
-                    : {}),
+                    : pairedBearer
+                      ? { ttl: PAIRED_BEARER_SESSION_TTL }
+                      : {}),
                   ...(renewable ? { renewalWindow: RENEWABLE_SESSION_WINDOW } : {}),
                   replaceActiveForSubjectAndMethod: grant.method === "desktop-bootstrap",
                   client: {

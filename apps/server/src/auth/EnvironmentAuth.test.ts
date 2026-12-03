@@ -530,6 +530,29 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
+    it.effect("gives a pairing link's bearer session a year when it has no DPoP key", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const pairing = yield* serverAuth.issuePairingCredential({
+          scopes: ["orchestration:read"],
+        });
+        const pairedAt = (yield* DateTime.now).epochMilliseconds;
+        const paired = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+          pairing.credential,
+          undefined,
+          requestMetadata,
+        );
+        const { sessionId } = yield* sessions.verify(paired.access_token);
+        const listed = (yield* serverAuth.listSessions()).find(
+          (session) => session.sessionId === sessionId,
+        );
+
+        expect(paired.expires_in).toBe(365 * 24 * 60 * 60);
+        expect(listed?.expiresAt.epochMilliseconds).toBe(pairedAt + 365 * 24 * 60 * 60 * 1000);
+      }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
+    );
+
     it.effect("renews a peer link's session while it is used, and no other MCP client's", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
