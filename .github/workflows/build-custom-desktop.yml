@@ -149,103 +149,11 @@ jobs:
       - name: Build desktop bundle
         run: vp run build:desktop:bundle
 
-      - name: Import macOS signing certificate
-        env:
-          MAC_SIGN_P12_BASE64: ${{ secrets.MAC_SIGN_P12_BASE64 }}
-          MAC_SIGN_P12_PASSWORD: ${{ secrets.MAC_SIGN_P12_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${MAC_SIGN_P12_BASE64:-}" || -z "${MAC_SIGN_P12_PASSWORD:-}" ]]; then
-            echo "MAC_SIGN_P12_BASE64 / MAC_SIGN_P12_PASSWORD not configured; falling back to ad-hoc signing."
-            exit 0
-          fi
-
-          keychain="$RUNNER_TEMP/t3-custom-signing.keychain-db"
-          cert_path="$RUNNER_TEMP/t3-custom-signing.p12"
-          wwdr_path="$RUNNER_TEMP/AppleWWDRCAG3.cer"
-          keychain_password="$(openssl rand -hex 16)"
-          echo "::add-mask::$keychain_password"
-
-          (umask 077 && printf '%s' "$MAC_SIGN_P12_BASE64" | base64 --decode > "$cert_path")
-
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$cert_path" -k "$keychain" -P "$MAC_SIGN_P12_PASSWORD" -f pkcs12 -T /usr/bin/codesign
-
-          if ! security find-identity -v -p codesigning "$keychain" | grep -qE '"(Developer ID Application|Apple Development): '; then
-            echo "No valid signing identity yet; importing Apple WWDR G3 intermediate certificate..."
-            curl -fsSL "https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer" -o "$wwdr_path"
-            security import "$wwdr_path" -k "$keychain" >/dev/null || true
-          fi
-
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
-
-          existing_keychains=()
-          while IFS= read -r line; do
-            kc="${line#"${line%%[![:space:]]*}"}"
-            kc="${kc%\"}"
-            kc="${kc#\"}"
-            [[ -n "$kc" ]] && existing_keychains+=("$kc")
-          done < <(security list-keychains -d user)
-          security list-keychains -d user -s "$keychain" "${existing_keychains[@]}"
-
-          identities="$(security find-identity -v -p codesigning "$keychain")"
-          printf '%s\n' "$identities"
-
-          identity_hash="$(
-            printf '%s\n' "$identities" | sed -nE 's/^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-Fa-f]{40})[[:space:]]+"Developer ID Application: .*/\1/p' | head -n 1
-          )"
-          if [[ -z "$identity_hash" ]]; then
-            identity_hash="$(
-              printf '%s\n' "$identities" | sed -nE 's/^[[:space:]]*[0-9]+\)[[:space:]]+([0-9A-Fa-f]{40})[[:space:]]+"Apple Development: .*/\1/p' | head -n 1
-            )"
-          fi
-          if [[ -z "$identity_hash" ]]; then
-            echo "::error::No valid Developer ID Application or Apple Development signing identity found in imported certificate."
-            exit 1
-          fi
-
-          {
-            echo "T3CODE_MAC_SIGN_IDENTITY=${identity_hash}"
-            echo "T3CODE_MAC_SIGN_KEYCHAIN=${keychain}"
-          } >> "$GITHUB_ENV"
-          echo "macOS certificate signing enabled (identity=${identity_hash})."
-
       - name: Package macOS arm64 DMG
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: ${{ steps.resource_monitor_cache.outputs.cache-hit == 'true' }}
         run: vp run dist:desktop:artifact --platform mac --target dmg --arch arm64 --skip-build --build-version "${{ steps.version.outputs.version }}"
-
-      - name: Verify packaged macOS app signature
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          zip_path="release/T3-Code-${VERSION}-arm64.zip"
-          verify_dir="$RUNNER_TEMP/verify-app"
-          trap 'rm -rf "$verify_dir"' EXIT
-          mkdir -p "$verify_dir"
-          ditto -xk "$zip_path" "$verify_dir"
-          app="$verify_dir/T3 Code Custom.app"
-
-          codesign --verify --deep --strict --verbose=2 "$app"
-          sig_info="$(codesign -dv --verbose=2 "$app" 2>&1)"
-          printf '%s\n' "$sig_info"
-          codesign -d -r- "$app"
-
-          if [[ -n "${T3CODE_MAC_SIGN_IDENTITY:-}" ]]; then
-            codesign --verify --deep --strict -R '=anchor apple generic and identifier "com.qiuz.t3code"' "$app"
-            if ! printf '%s\n' "$sig_info" | grep -qE '^TeamIdentifier=[A-Z0-9]{10}$'; then
-              echo "::error::Expected a 10-character Apple TeamIdentifier in packaged app signature."
-              exit 1
-            fi
-            if printf '%s\n' "$sig_info" | grep -q '^Signature=adhoc$'; then
-              echo "::error::Packaged app fell back to an ad-hoc signature."
-              exit 1
-            fi
-          fi
 
       # Headless CLI archive in the same format as the upstream t3-*-<platform>-<arch>.tar.gz,
       # so scripts/install.sh can install this fork's server runtime without the desktop app.
@@ -369,16 +277,8 @@ jobs:
               --latest \
               --target "$GITHUB_SHA" \
               --title "T3 Code Custom ${version}" \
-              --notes "Custom macOS arm64 build: telemetry removed, local proxy defaults, Iris badge-fix theme, com.qiuz.t3code bundle id, Apple code signing (with ad-hoc fallback), and latest-mac.yml for in-app updates."
+              --notes "Custom macOS arm64 build: telemetry removed, local proxy defaults, Iris badge-fix theme, com.qiuz.t3code bundle id, stable code-signing requirement, and latest-mac.yml for in-app updates."
           fi
           # The desktop release is the only one carrying latest-mac.yml, so it must stay
           # "latest" even when a Linux-only release for this commit exists.
           gh release edit "$tag" --latest
-
-      - name: Clean up macOS signing keychain
-        if: always()
-        run: |
-          if [[ -n "${T3CODE_MAC_SIGN_KEYCHAIN:-}" ]]; then
-            security delete-keychain "$T3CODE_MAC_SIGN_KEYCHAIN" >/dev/null 2>&1 || true
-          fi
-          rm -f "$RUNNER_TEMP/t3-custom-signing.p12" "$RUNNER_TEMP/AppleWWDRCAG3.cer"
