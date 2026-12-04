@@ -1,0 +1,13 @@
+build/
+.hvigor/
+oh_modules/
+.idea/
+local.properties
+entry/build/
+entry/.preview/
+entry/oh_modules/
+*.p12
+*.cer
+*.p7b
+*.password
+agconnect-services.json
