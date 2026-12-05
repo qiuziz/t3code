@@ -1,0 +1,276 @@
+import { T3HttpClient } from './HttpClient';
+import { buildQuery } from './UrlUtil';
+import { type PairedEnvironment } from '../auth/PairingAuth';
+
+const ORCHESTRATION_PROTOCOL_HEADER: string = 'x-t3-orchestration-protocol';
+const ORCHESTRATION_PROTOCOL_VERSION_TEXT: string = '2';
+
+export interface HttpEntry {
+  cwd: string;
+  directoryPath: string;
+}
+
+export interface FileEntry {
+  name: string;
+  relativePath: string;
+  kind: string;
+  size?: number;
+}
+
+export interface ReadFileResult {
+  contents: string;
+  truncated: boolean;
+  exists: boolean;
+}
+
+export interface ThreadHistoryItem {
+  id: string;
+  kind: string;
+}
+
+export interface ThreadHistoryPage {
+  items: ThreadHistoryItem[];
+  nextCursor: string | null;
+  hasMoreHistory: boolean;
+  snapshotSequence?: number;
+}
+
+interface RawShellProject {
+  id?: string;
+  title?: string;
+  workspaceRoot?: string;
+}
+
+interface RawShellHttpBody {
+  resumable?: boolean;
+  projects?: RawShellProject[];
+}
+
+interface RawProjectEntry {
+  path?: string;
+  kind?: string;
+}
+
+interface RawListEntriesResult {
+  entries?: RawProjectEntry[];
+}
+
+interface RawReadFileResult {
+  contents?: string;
+  truncated?: boolean;
+  exists?: boolean;
+}
+
+interface RawHistoryItem {
+  id?: string;
+  kind?: string;
+  item?: RawHistoryNestedItem;
+}
+
+interface RawHistoryNestedItem {
+  type?: string;
+}
+
+interface RawHistoryPage {
+  items?: object[];
+  nextCursor?: string | null;
+  hasMoreHistory?: boolean;
+  snapshotSequence?: number;
+}
+
+function endpointUrl(httpBaseUrl: string, path: string, query?: Record<string, string>): string {
+  let base: string = httpBaseUrl;
+  while (base.endsWith('/')) {
+    base = base.substring(0, base.length - 1);
+  }
+  const suffix: string = query !== undefined ? buildQuery(query) : '';
+  return `${base}${path}${suffix}`;
+}
+
+function basenameFromPath(path: string): string {
+  const normalized: string = path.replace(/\\/g, '/');
+  const slash: number = normalized.lastIndexOf('/');
+  if (slash < 0 || slash >= normalized.length - 1) {
+    return normalized;
+  }
+  return normalized.substring(slash + 1);
+}
+
+function parseProjectEntry(raw: RawProjectEntry): FileEntry | null {
+  const relativePath: string = typeof raw.path === 'string' ? raw.path.trim() : '';
+  const kind: string = typeof raw.kind === 'string' ? raw.kind : '';
+  if (relativePath.length === 0 || kind.length === 0) {
+    return null;
+  }
+  return {
+    name: basenameFromPath(relativePath),
+    relativePath: relativePath,
+    kind: kind,
+  };
+}
+
+export function parseListEntriesResult(raw: object, directoryPath: string): FileEntry[] {
+  const body: RawListEntriesResult = raw as RawListEntriesResult;
+  const wire: RawProjectEntry[] = body.entries !== undefined ? body.entries : [];
+  const parsed: FileEntry[] = [];
+  for (let index: number = 0; index < wire.length; index++) {
+    const entry: FileEntry | null = parseProjectEntry(wire[index]);
+    if (entry !== null) {
+      parsed.push(entry);
+    }
+  }
+  return parsed;
+}
+
+export function parseReadFileResult(raw: object): ReadFileResult {
+  const body: RawReadFileResult = raw as RawReadFileResult;
+  const contents: string = typeof body.contents === 'string' ? body.contents : '';
+  const truncated: boolean = body.truncated === true;
+  // packages/contracts project.ts:493 — older servers omit exists; treat as present.
+  const exists: boolean = body.exists !== false;
+  return { contents: contents, truncated: truncated, exists: exists };
+}
+
+function parseHistoryItem(raw: object): ThreadHistoryItem | null {
+  const wire: RawHistoryItem = raw as RawHistoryItem;
+  const id: string = typeof wire.id === 'string' ? wire.id : '';
+  let kind: string = typeof wire.kind === 'string' ? wire.kind : '';
+  if (kind.length === 0 && wire.item !== undefined && typeof wire.item.type === 'string') {
+    kind = wire.item.type;
+  }
+  if (id.length === 0) {
+    return null;
+  }
+  if (kind.length === 0) {
+    kind = 'unknown';
+  }
+  return { id: id, kind: kind };
+}
+
+export function parseThreadHistoryPage(raw: object): ThreadHistoryPage {
+  const body: RawHistoryPage = raw as RawHistoryPage;
+  const wireItems: object[] = body.items !== undefined ? body.items : [];
+  const items: ThreadHistoryItem[] = [];
+  for (let index: number = 0; index < wireItems.length; index++) {
+    const parsed: ThreadHistoryItem | null = parseHistoryItem(wireItems[index]);
+    if (parsed !== null) {
+      items.push(parsed);
+    }
+  }
+  let nextCursor: string | null = null;
+  if (body.nextCursor === null) {
+    nextCursor = null;
+  } else if (typeof body.nextCursor === 'string') {
+    nextCursor = body.nextCursor;
+  }
+  const hasMoreHistory: boolean = body.hasMoreHistory === true;
+  const page: ThreadHistoryPage = {
+    items: items,
+    nextCursor: nextCursor,
+    hasMoreHistory: hasMoreHistory,
+  };
+  if (typeof body.snapshotSequence === 'number') {
+    page.snapshotSequence = body.snapshotSequence;
+  }
+  return page;
+}
+
+export class EnvironmentApi {
+  private readonly http: T3HttpClient;
+  private readonly env: PairedEnvironment;
+
+  constructor(http: T3HttpClient, env: PairedEnvironment) {
+    this.http = http;
+    this.env = env;
+  }
+
+  private authHeaders(): Record<string, string> {
+    // ArkTS rejects computed keys and non-identifier property names in literals.
+    const headers: Record<string, string> = {};
+    headers['authorization'] = `Bearer ${this.env.accessToken}`;
+    headers['x-t3-orchestration-protocol'] = '2';
+    headers['content-type'] = 'application/json';
+    return headers;
+  }
+
+  private authGetHeaders(): Record<string, string> {
+    const headers: Record<string, string> = {};
+    headers['authorization'] = `Bearer ${this.env.accessToken}`;
+    headers['x-t3-orchestration-protocol'] = '2';
+    return headers;
+  }
+
+  /**
+   * The shell seed. Both trims are sent because the untrimmed snapshot for a busy account is
+   * several MB and the device cannot hold it; trimmed it is ~185 KB and lists the newest
+   * threads, with the rest counted in `olderSettled`.
+   */
+  async shellSnapshot(): Promise<object> {
+    const query: Record<string, string> = {};
+    query['omitIdleSubagents'] = '1';
+    query['omitOlderSettled'] = '1';
+    const url: string = endpointUrl(this.env.httpBaseUrl, '/api/orchestration/shell', query);
+    return await this.http.getJson(url, this.authGetHeaders());
+  }
+
+  async threadBoundedSnapshot(threadId: string): Promise<object> {
+    const trimmed: string = threadId.trim();
+    if (trimmed.length === 0) {
+      throw new Error('threadId 为空');
+    }
+    const url: string = endpointUrl(
+      this.env.httpBaseUrl,
+      `/api/orchestration/threads/${encodeURIComponent(trimmed)}/bounded`,
+    );
+    return await this.http.getJson(url, this.authGetHeaders());
+  }
+
+  async threadHistory(threadId: string, cursor: string, view?: string): Promise<ThreadHistoryPage> {
+    const trimmed: string = threadId.trim();
+    if (trimmed.length === 0) {
+      throw new Error('threadId 为空');
+    }
+    const query: Record<string, string> = {};
+    query['cursor'] = cursor;
+    if (view !== undefined && view.length > 0) {
+      query['view'] = view;
+    }
+    const url: string = endpointUrl(
+      this.env.httpBaseUrl,
+      `/api/orchestration/threads/${encodeURIComponent(trimmed)}/history`,
+      query,
+    );
+    const raw: object = await this.http.getJson(url, this.authGetHeaders());
+    return parseThreadHistoryPage(raw);
+  }
+
+  async threadTranscript(threadId: string): Promise<object> {
+    const trimmed: string = threadId.trim();
+    if (trimmed.length === 0) {
+      throw new Error('threadId 为空');
+    }
+    const url: string = endpointUrl(
+      this.env.httpBaseUrl,
+      `/api/orchestration/threads/${encodeURIComponent(trimmed)}/transcript`,
+    );
+    return await this.http.getJson(url, this.authGetHeaders());
+  }
+
+  async pullRequestDiff(body: object): Promise<object> {
+    const url: string = endpointUrl(this.env.httpBaseUrl, '/api/pull-requests/diff');
+    return await this.http.postJson(url, this.authHeaders(), body);
+  }
+
+  async voiceStatus(): Promise<object> {
+    const url: string = endpointUrl(this.env.httpBaseUrl, '/api/voice/status');
+    return await this.http.getJson(url, this.authGetHeaders());
+  }
+}
+
+export function parseShellProjects(raw: object): RawShellProject[] {
+  const body: RawShellHttpBody = raw as RawShellHttpBody;
+  if (body.resumable === true) {
+    return [];
+  }
+  return body.projects !== undefined ? body.projects : [];
+}

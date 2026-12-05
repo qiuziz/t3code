@@ -3,11 +3,55 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 
 const DOMAIN = 0x0000;
+const PENDING_PAIRING_KEY = 't3PendingPairingUrl';
+
+/** Reads `t3code://pair?pairingUrl=<encoded>`; the mobile app uses the same app link. */
+export function pairingUrlFromWant(want: Want): string {
+  const uri: string = typeof want.uri === 'string' ? want.uri : '';
+  if (uri.length === 0 || uri.toLowerCase().indexOf('t3code://pair') !== 0) {
+    return '';
+  }
+  const queryAt: number = uri.indexOf('?');
+  if (queryAt < 0) {
+    return '';
+  }
+  const body: string = uri.substring(queryAt + 1);
+  const segments: string[] = body.split('&');
+  for (let i: number = 0; i < segments.length; i++) {
+    const segment: string = segments[i];
+    const equalsAt: number = segment.indexOf('=');
+    if (equalsAt <= 0) {
+      continue;
+    }
+    if (segment.substring(0, equalsAt) !== 'pairingUrl') {
+      continue;
+    }
+    const raw: string = segment.substring(equalsAt + 1);
+    try {
+      return decodeURIComponent(raw);
+    } catch (_err) {
+      return raw;
+    }
+  }
+  return '';
+}
+
+function routePairingWant(want: Want): void {
+  const pairingUrl: string = pairingUrlFromWant(want);
+  if (pairingUrl.length > 0) {
+    AppStorage.setOrCreate(PENDING_PAIRING_KEY, pairingUrl);
+  }
+}
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    routePairingWant(want);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    routePairingWant(want);
   }
 
   onDestroy(): void {

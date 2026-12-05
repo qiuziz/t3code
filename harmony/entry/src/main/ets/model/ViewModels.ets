@@ -1,0 +1,97 @@
+export type AppScreen = 'connect' | 'threads' | 'chat';
+
+export type ConnectionPhase =
+  | 'idle'
+  | 'pairing'
+  | 'connecting'
+  | 'connected'
+  | 'disconnected'
+  | 'failed';
+
+export interface ConnectionViewState {
+  phase: ConnectionPhase;
+  serverUrl: string;
+  pairingUrl: string;
+  environmentId: string;
+  statusMessage: string;
+  errorMessage: string;
+  hasSavedCredential: boolean;
+}
+
+export interface ThreadMessageDisplay {
+  id: string;
+  role: string;
+  text: string;
+  createdAt: string;
+  pending: boolean;
+}
+
+export function formatErrorMessage(caught: Object): string {
+  if (typeof caught === 'string') {
+    return caught;
+  }
+  if (caught instanceof Error) {
+    return caught.message.length > 0 ? caught.message : `${caught}`;
+  }
+  return `${caught}`;
+}
+
+export function isThreadActiveStatus(status: string): boolean {
+  return (
+    status === 'preparing' ||
+    status === 'queued' ||
+    status === 'starting' ||
+    status === 'running' ||
+    status === 'waiting'
+  );
+}
+
+export function formatThreadStatusLabel(status: string): string {
+  switch (status) {
+    case 'idle':
+      return '空闲';
+    case 'preparing':
+      return '准备中';
+    case 'queued':
+      return '排队中';
+    case 'starting':
+      return '启动中';
+    case 'running':
+      return '运行中';
+    case 'waiting':
+      return '等待输入';
+    case 'completed':
+      return '已完成';
+    case 'failed':
+      return '失败';
+    case 'cancelled':
+      return '已取消';
+    case 'interrupted':
+      return '已中断';
+    case 'deleted':
+      return '已删除';
+    default:
+      return status.length > 0 ? status : '未知';
+  }
+}
+
+export function formatShortTimestamp(isoString: string): string {
+  const trimmed: string = isoString.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const parsedMs: number = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) {
+    return trimmed;
+  }
+  const date: Date = new Date(parsedMs);
+  const month: string = padTwo(date.getMonth() + 1);
+  const day: string = padTwo(date.getDate());
+  const hour: string = padTwo(date.getHours());
+  const minute: string = padTwo(date.getMinutes());
+  return `${month}-${day} ${hour}:${minute}`;
+}
+
+function padTwo(value: number): string {
+  return value < 10 ? `0${value}` : `${value}`;
+}

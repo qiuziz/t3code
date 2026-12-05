@@ -1,0 +1,878 @@
+import { ThreadSummary } from '../../state/ThreadStore';
+import { IosTheme } from './IosTheme';
+
+export const SETTLED_INITIAL_COUNT: number = 10;
+export const SETTLED_PAGE_COUNT: number = 25;
+
+/** Runtime statuses that mean a turn is still in flight. */
+const WORKING_RUNTIME_STATUSES: string[] = ['preparing', 'queued', 'starting', 'running', 'waiting'];
+
+export type ThreadListSectionKind = 'pinned' | 'active' | 'working' | 'snoozed' | 'settled';
+export type ThreadListRowVariant = 'card' | 'slim';
+export type ThreadListPane = 'sidebar' | 'screen';
+export type ThreadListEntryKind = 'section' | 'thread' | 'show-more';
+export type ThreadListStatusKind =
+  | 'approval'
+  | 'input'
+  | 'request'
+  | 'working'
+  | 'waiting'
+  | 'failed'
+  | 'limited'
+  | 'done'
+  | 'ready';
+
+export interface ThreadMetadata {
+  projectKey: string;
+  projectLabel: string;
+  environmentKey: string;
+  environmentLabel: string;
+  branch: string;
+  isPinned: boolean;
+  isSettled: boolean;
+  isSnoozed: boolean;
+  isArchived: boolean;
+  snoozedUntil: string;
+  lastError: string;
+  lastErrorClass: string;
+  /** The status the row badges on, after the iOS row-status downgrades. */
+  status: ThreadListStatusKind;
+  /** Working and waiting rows recede to 0.55 opacity. */
+  recede: boolean;
+  /** The working or waiting timer; empty when the row shows no timer. */
+  durationText: string;
+  /** The activity timestamp the row shows when no badge takes its place. */
+  activityAt: string;
+}
+
+export interface FilterOption {
+  key: string;
+  label: string;
+}
+
+export interface ThreadFilterOptionsResult {
+  environments: FilterOption[];
+  projects: FilterOption[];
+}
+
+export interface ThreadStatusBadge {
+  kind: ThreadListStatusKind;
+  /** Empty for the icon-only working and waiting badges. */
+  label: string;
+  color: string;
+  showLabel: boolean;
+}
+
+export interface ThreadListEntry {
+  kind: ThreadListEntryKind;
+  renderKey: string;
+  sectionKind: ThreadListSectionKind;
+  sectionLabel: string;
+  sectionCount: number;
+  sectionExpanded: boolean;
+  thread: ThreadSummary | null;
+  metadata: ThreadMetadata | null;
+  variant: ThreadListRowVariant;
+  pane: ThreadListPane;
+  selected: boolean;
+  showTrailingDivider: boolean;
+  hiddenSettledCount: number;
+}
+
+export interface ThreadListBuildInput {
+  threads: ThreadSummary[];
+  selectedThreadId: string;
+  selectedEnvironmentKey: string;
+  selectedProjectKey: string;
+  searchQuery: string;
+  settledLimit: number;
+  workingExpanded: boolean;
+  snoozedExpanded: boolean;
+  settledExpanded: boolean;
+  pane: ThreadListPane;
+  nowMs?: number;
+}
+
+export interface ThreadListBuildResult {
+  entries: ThreadListEntry[];
+  totalVisibleThreads: number;
+  totalSettled: number;
+  hiddenSettledCount: number;
+}
+
+export class ThreadListDataSource implements IDataSource {
+  private items: ThreadListEntry[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number {
+    return this.items.length;
+  }
+
+  getData(index: number): ThreadListEntry {
+    return this.items[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener);
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const idx: number = this.listeners.indexOf(listener);
+    if (idx >= 0) {
+      this.listeners.splice(idx, 1);
+    }
+  }
+
+  replaceData(nextItems: ThreadListEntry[]): void {
+    this.items = nextItems.slice();
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataReloaded();
+    }
+  }
+}
+
+function asNonEmptyString(value: string | null | undefined): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  return value.trim();
+}
+
+/** NaN marks an unparseable stamp, the way Date.parse does, so comparisons stay NaN-safe. */
+function parseTimestamp(iso: string): number {
+  if (iso.length === 0) {
+    return Number.NaN;
+  }
+  const ms: number = Date.parse(iso);
+  return Number.isNaN(ms) ? Number.NaN : ms;
+}
+
+function parseTimestampMs(iso: string): number {
+  const parsed: number = parseTimestamp(iso);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function compareIsoDesc(left: string, right: string): number {
+  const leftMs: number = parseTimestampMs(left);
+  const rightMs: number = parseTimestampMs(right);
+  if (leftMs !== 0 || rightMs !== 0) {
+    return rightMs - leftMs;
+  }
+  if (left === right) {
+    return 0;
+  }
+  return right > left ? 1 : -1;
+}
+
+/** The runtime request kind that means the agent is waiting for the user to answer. */
+const REQUEST_KIND_USER_INPUT: string = 'user_input';
+/** An auth refresh is a machine request, not something the user answers. */
+const REQUEST_KIND_AUTH_REFRESH: string = 'auth_refresh';
+
+function hasPendingApprovals(thread: ThreadSummary): boolean {
+  const kind: string = thread.pendingRuntimeRequestKind;
+  return kind.length > 0 && kind !== REQUEST_KIND_USER_INPUT && kind !== REQUEST_KIND_AUTH_REFRESH;
+}
+
+function hasPendingUserInput(thread: ThreadSummary): boolean {
+  return thread.pendingRuntimeRequestKind === REQUEST_KIND_USER_INPUT;
+}
+
+/**
+ * The moment a failure happened, or '' when the thread has not failed. Mirrors
+ * failureEdgeAt in packages/client-runtime/src/state/threadSettled.ts.
+ */
+function failureEdgeAt(thread: ThreadSummary): string {
+  if (thread.runtimeStatus !== 'failed' && thread.runtimeStatus !== 'error') {
+    return '';
+  }
+  if (thread.latestRunStatus === 'failed') {
+    return thread.latestRunCompletedAt;
+  }
+  return thread.updatedAt;
+}
+
+/**
+ * A snoozed thread wakes early when it needs the user or fails afresh.
+ * Mirrors threadRaisedHandWhileSnoozed in threadSettled.ts.
+ */
+function threadRaisedHandWhileSnoozed(thread: ThreadSummary): boolean {
+  if (hasPendingApprovals(thread)) {
+    return true;
+  }
+  if (hasPendingUserInput(thread)) {
+    const questionAt: number = parseTimestamp(thread.pendingRuntimeRequestCreatedAt);
+    const snoozedAt: number = parseTimestamp(thread.snoozedAt);
+    if (!(questionAt <= snoozedAt)) {
+      return true;
+    }
+  }
+  if (thread.pendingGuestMessageCount > 0) {
+    return true;
+  }
+  const failedAt: string = failureEdgeAt(thread);
+  if (failedAt.length === 0) {
+    return false;
+  }
+  const snoozedAt: number = parseTimestamp(thread.snoozedAt);
+  if (Number.isNaN(snoozedAt)) {
+    return true;
+  }
+  const failedAtMs: number = parseTimestamp(failedAt);
+  return Number.isNaN(failedAtMs) ? false : failedAtMs > snoozedAt;
+}
+
+/** A snooze only holds while its wake time is ahead and nothing asked for the user. */
+function isEffectivelySnoozed(thread: ThreadSummary, nowMs: number): boolean {
+  const until: string = thread.snoozedUntil;
+  if (until.length === 0) {
+    return false;
+  }
+  const wakeAtMs: number = parseTimestamp(until);
+  if (Number.isNaN(wakeAtMs) || wakeAtMs <= nowMs) {
+    return false;
+  }
+  return !threadRaisedHandWhileSnoozed(thread);
+}
+
+/** The status the runtime reports, before the row-status downgrades. */
+function resolveRuntimeStatus(thread: ThreadSummary): ThreadListStatusKind {
+  if (hasPendingApprovals(thread)) {
+    return 'approval';
+  }
+  if (hasPendingUserInput(thread)) {
+    return 'input';
+  }
+  if (thread.pendingGuestMessageCount > 0) {
+    return 'request';
+  }
+  if (thread.runtimeStatus === 'running' && thread.blockedOnThreadWait) {
+    return 'waiting';
+  }
+  if (WORKING_RUNTIME_STATUSES.indexOf(thread.runtimeStatus) >= 0) {
+    return 'working';
+  }
+  if (thread.runtimeStatus === 'idle') {
+    return 'waiting';
+  }
+  if (thread.runtimeStatus === 'failed') {
+    return thread.lastErrorClass === 'usage_limit' ? 'limited' : 'failed';
+  }
+  return 'ready';
+}
+
+/** The last timestamp a run can be dated by, newest source first. */
+function latestRunEndedAt(thread: ThreadSummary): string {
+  if (thread.latestRunCompletedAt.length > 0) {
+    return thread.latestRunCompletedAt;
+  }
+  if (thread.latestRunStartedAt.length > 0) {
+    return thread.latestRunStartedAt;
+  }
+  return thread.latestRunRequestedAt;
+}
+
+/** A failure the user already opened settles to ready, like Done. */
+function hasUnseenRunFailure(thread: ThreadSummary): boolean {
+  if (thread.latestRunStatus !== 'failed') {
+    return false;
+  }
+  if (thread.lastVisitedAt.length === 0) {
+    return true;
+  }
+  const failedAtMs: number = parseTimestampMs(latestRunEndedAt(thread));
+  const visitedAtMs: number = parseTimestampMs(thread.lastVisitedAt);
+  if (failedAtMs === 0 || visitedAtMs === 0) {
+    return true;
+  }
+  return failedAtMs > visitedAtMs;
+}
+
+/** A run that finished after the last visit is worth a Done badge. */
+function hasUnseenCompletion(thread: ThreadSummary): boolean {
+  if (thread.latestRunStatus.length === 0) {
+    return false;
+  }
+  if (thread.latestRunStatus === 'interrupted' || thread.latestRunStatus === 'cancelled') {
+    return false;
+  }
+  if (thread.latestRunCompletedAt.length === 0) {
+    return false;
+  }
+  if (thread.lastVisitedAt.length === 0) {
+    return false;
+  }
+  const completedAtMs: number = parseTimestampMs(thread.latestRunCompletedAt);
+  if (completedAtMs === 0) {
+    return false;
+  }
+  const visitedAtMs: number = parseTimestampMs(thread.lastVisitedAt);
+  if (visitedAtMs === 0) {
+    return true;
+  }
+  return completedAtMs > visitedAtMs;
+}
+
+function resolveRowStatus(thread: ThreadSummary): ThreadListStatusKind {
+  const status: ThreadListStatusKind = resolveRuntimeStatus(thread);
+  if (status !== 'failed') {
+    return status;
+  }
+  if (thread.latestRunStatus !== 'failed') {
+    return 'ready';
+  }
+  return hasUnseenRunFailure(thread) ? status : 'ready';
+}
+
+/** The clock a working row counts from. */
+function resolveWorkingStartedAt(thread: ThreadSummary): string {
+  if (thread.activityRunStartedAt.length > 0) {
+    return thread.activityRunStartedAt;
+  }
+  const runIsActive: boolean =
+    thread.activeRunId.length > 0 &&
+    thread.activeRunId === thread.latestRunId &&
+    thread.latestRunCompletedAt.length === 0;
+  if (!runIsActive) {
+    return '';
+  }
+  return thread.latestRunStartedAt.length > 0 ? thread.latestRunStartedAt : thread.latestRunRequestedAt;
+}
+
+/** The compact elapsed label iOS puts next to the working and waiting icons. */
+export function formatDurationLabel(elapsedMs: number): string {
+  const seconds: number = Math.max(0, Math.floor(elapsedMs / 1000));
+  if (seconds < 60) {
+    return `${seconds}s`;
+  }
+  const minutes: number = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** The compact relative time iOS shows in the row's trailing slot. */
+export function formatRelativeTimeLabel(isoString: string, nowMs: number = Date.now()): string {
+  const trimmed: string = isoString.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const ts: number = parseTimestamp(trimmed);
+  if (Number.isNaN(ts)) {
+    return '<1m';
+  }
+  const diffSec: number = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 60) {
+    return '<1m';
+  }
+  const diffMin: number = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    return `${diffMin}m`;
+  }
+  const diffHour: number = Math.floor(diffMin / 60);
+  if (diffHour < 24) {
+    return `${diffHour}h`;
+  }
+  return `${Math.floor(diffHour / 24)}d`;
+}
+
+/** The newest activity stamp the row can show; updatedAt is the floor. */
+function resolveActivityAt(thread: ThreadSummary): string {
+  let latest: string = thread.updatedAt;
+  let latestMs: number = parseTimestampMs(latest);
+  const candidates: string[] = [
+    thread.latestUserMessageAt,
+    thread.latestRunRequestedAt,
+    thread.latestRunStartedAt,
+    thread.latestRunCompletedAt,
+  ];
+  for (let i: number = 0; i < candidates.length; i++) {
+    const candidateMs: number = parseTimestampMs(candidates[i]);
+    if (candidateMs > latestMs) {
+      latest = candidates[i];
+      latestMs = candidateMs;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Aligns with STATUS_LABEL_BY_STATUS in apps/mobile/src/features/threads/thread-list-v2-items.tsx.
+ * Working and waiting carry only an icon and a timer, so their label stays empty.
+ */
+export function resolveThreadStatusBadge(status: ThreadListStatusKind): ThreadStatusBadge {
+  switch (status) {
+    case 'approval':
+      return { kind: status, label: 'Approval', color: IosTheme.WARNING_FG, showLabel: true };
+    case 'input':
+      return { kind: status, label: 'Input', color: IosTheme.INDIGO, showLabel: true };
+    case 'request':
+      return { kind: status, label: 'Request', color: IosTheme.FUCHSIA, showLabel: true };
+    case 'working':
+      return { kind: status, label: '', color: IosTheme.SKY, showLabel: false };
+    case 'waiting':
+      return { kind: status, label: '', color: IosTheme.FOREGROUND_TERTIARY, showLabel: false };
+    case 'failed':
+      return { kind: status, label: 'Failed', color: IosTheme.DANGER_FG, showLabel: true };
+    case 'limited':
+      return { kind: status, label: 'Limited', color: IosTheme.WARNING_FG, showLabel: true };
+    case 'done':
+      return { kind: status, label: 'Done', color: IosTheme.EMERALD, showLabel: true };
+    default:
+      return { kind: 'ready', label: '', color: IosTheme.FOREGROUND_TERTIARY, showLabel: false };
+  }
+}
+
+/**
+ * Reads the shell fields the list groups, badges and times on.
+ */
+export function extractThreadMetadata(thread: ThreadSummary, nowMs: number): ThreadMetadata {
+  const projectId: string = asNonEmptyString(thread.projectId);
+  const projectTitle: string = asNonEmptyString(thread.projectTitle);
+  const projectLabel: string = projectTitle.length > 0 ? projectTitle : projectId;
+  const projectKey: string = projectId.length > 0 ? projectId : projectLabel;
+  const environmentKey: string = asNonEmptyString(thread.environmentId);
+  const environmentLabel: string = asNonEmptyString(thread.environmentLabel);
+
+  const status: ThreadListStatusKind = resolveRowStatus(thread);
+  const badgeStatus: ThreadListStatusKind = status === 'ready' && hasUnseenCompletion(thread) ? 'done' : status;
+
+  let durationText: string = '';
+  if (badgeStatus === 'working') {
+    const startedAt: number = parseTimestampMs(resolveWorkingStartedAt(thread));
+    if (startedAt > 0) {
+      durationText = formatDurationLabel(nowMs - startedAt);
+    }
+  } else if (badgeStatus === 'waiting') {
+    const completedAt: number = parseTimestampMs(thread.latestRunCompletedAt);
+    if (completedAt > 0) {
+      durationText = formatDurationLabel(nowMs - completedAt);
+    }
+  }
+
+  return {
+    projectKey: projectKey,
+    projectLabel: projectLabel,
+    environmentKey: environmentKey,
+    environmentLabel: environmentLabel,
+    branch: asNonEmptyString(thread.branch),
+    isPinned: thread.pinnedAt.length > 0,
+    isSettled: thread.settledOverride === 'settled',
+    isSnoozed: isEffectivelySnoozed(thread, nowMs),
+    isArchived: thread.archivedAt.length > 0,
+    snoozedUntil: asNonEmptyString(thread.snoozedUntil),
+    lastError: asNonEmptyString(thread.lastError),
+    lastErrorClass: asNonEmptyString(thread.lastErrorClass),
+    status: badgeStatus,
+    recede: badgeStatus === 'working' || badgeStatus === 'waiting',
+    durationText: durationText,
+    activityAt: resolveActivityAt(thread),
+  };
+}
+
+export function collectFilterOptions(threads: ThreadSummary[], nowMs: number = Date.now()): ThreadFilterOptionsResult {
+  const envMap: Map<string, string> = new Map<string, string>();
+  const projectMap: Map<string, string> = new Map<string, string>();
+
+  for (let i: number = 0; i < threads.length; i++) {
+    const meta: ThreadMetadata = extractThreadMetadata(threads[i], nowMs);
+    if (meta.isArchived) {
+      continue;
+    }
+    if (meta.environmentKey.length > 0 && !envMap.has(meta.environmentKey)) {
+      envMap.set(meta.environmentKey, meta.environmentLabel);
+    }
+    if (meta.projectKey.length > 0 && !projectMap.has(meta.projectKey)) {
+      const label: string = meta.projectLabel.length > 0 ? meta.projectLabel : meta.projectKey;
+      projectMap.set(meta.projectKey, label);
+    }
+  }
+
+  const environments: FilterOption[] = [];
+  envMap.forEach((label: string, key: string) => {
+    environments.push({ key: key, label: label.length > 0 ? label : key });
+  });
+  const projects: FilterOption[] = [];
+  projectMap.forEach((label: string, key: string) => {
+    projects.push({ key: key, label: label });
+  });
+
+  return {
+    environments: environments,
+    projects: projects,
+  };
+}
+
+export function formatProjectInitial(thread: ThreadSummary, metadata: ThreadMetadata | null): string {
+  const source: string = metadata !== null && metadata.projectLabel.length > 0
+    ? metadata.projectLabel
+    : thread.title;
+  const trimmed: string = source.trim();
+  if (trimmed.length === 0) {
+    return 'T';
+  }
+  return trimmed.substring(0, 1).toUpperCase();
+}
+
+export function resolveAvatarBgColor(seed: string): string {
+  const palette: string[] = [
+    '#EEF2FF',
+    '#ECFEFF',
+    '#F0FDF4',
+    '#FFFBEB',
+    '#FDF2F8',
+    '#F4F4F5',
+  ];
+  let hash: number = 0;
+  for (let i: number = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) % 100000;
+  }
+  return palette[Math.abs(hash) % palette.length];
+}
+
+export function resolveAvatarTextColor(seed: string): string {
+  const palette: string[] = [
+    '#3730A3',
+    '#155E75',
+    '#166534',
+    '#92400E',
+    '#9D174D',
+    '#3F3F46',
+  ];
+  let hash: number = 0;
+  for (let i: number = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) % 100000;
+  }
+  return palette[Math.abs(hash) % palette.length];
+}
+
+interface ThreadWithMeta {
+  thread: ThreadSummary;
+  meta: ThreadMetadata;
+}
+
+function matchesSearchQuery(item: ThreadWithMeta, foldedQuery: string): boolean {
+  if (foldedQuery.length === 0) {
+    return true;
+  }
+  const t: ThreadSummary = item.thread;
+  const m: ThreadMetadata = item.meta;
+  if (t.title.toLowerCase().includes(foldedQuery)) {
+    return true;
+  }
+  if (t.id.toLowerCase().includes(foldedQuery)) {
+    return true;
+  }
+  if (m.branch.toLowerCase().includes(foldedQuery)) {
+    return true;
+  }
+  if (m.projectLabel.toLowerCase().includes(foldedQuery)) {
+    return true;
+  }
+  if (m.environmentLabel.toLowerCase().includes(foldedQuery)) {
+    return true;
+  }
+  return false;
+}
+
+function shelfLabel(sectionKind: ThreadListSectionKind): string {
+  switch (sectionKind) {
+    case 'working':
+      return 'Working';
+    case 'snoozed':
+      return 'Snoozed';
+    case 'settled':
+      return 'Settled';
+    default:
+      return '';
+  }
+}
+
+function buildThreadEntry(
+  sectionKind: ThreadListSectionKind,
+  item: ThreadWithMeta,
+  variant: ThreadListRowVariant,
+  pane: ThreadListPane,
+  selectedThreadId: string,
+  nowMs: number,
+  isLastInSection: boolean,
+): ThreadListEntry {
+  const t: ThreadSummary = item.thread;
+  const isSelected: boolean = t.id === selectedThreadId;
+  const timeKey: string = formatRelativeTimeLabel(item.meta.activityAt, nowMs);
+  return {
+    kind: 'thread',
+    renderKey:
+      `row:${sectionKind}:${variant}:${pane}:${t.id}:${t.title}:${t.status}:${t.updatedAt}:` +
+      `${timeKey}:${item.meta.status}:${isSelected ? '1' : '0'}:${isLastInSection ? '0' : '1'}`,
+    sectionKind: sectionKind,
+    sectionLabel: shelfLabel(sectionKind),
+    sectionCount: 0,
+    sectionExpanded: true,
+    thread: t,
+    metadata: item.meta,
+    variant: variant,
+    pane: pane,
+    selected: isSelected,
+    showTrailingDivider: !isLastInSection,
+    hiddenSettledCount: 0,
+  };
+}
+
+/**
+ * Builds one collapsible shelf: its header, then the rows it may list.
+ * A collapsed shelf keeps the selected row visible and hides the rest.
+ */
+function buildShelfEntries(
+  sectionKind: ThreadListSectionKind,
+  items: ThreadWithMeta[],
+  sectionCount: number,
+  expanded: boolean,
+  variant: ThreadListRowVariant,
+  pane: ThreadListPane,
+  selectedThreadId: string,
+  nowMs: number,
+): ThreadListEntry[] {
+  const out: ThreadListEntry[] = [];
+  if (items.length === 0 && sectionCount === 0) {
+    return out;
+  }
+  const label: string = shelfLabel(sectionKind);
+  out.push({
+    kind: 'section',
+    renderKey: `section:${sectionKind}:${expanded ? '1' : '0'}:${sectionCount}`,
+    sectionKind: sectionKind,
+    sectionLabel: expanded ? label : `${label} (${sectionCount})`,
+    sectionCount: sectionCount,
+    sectionExpanded: expanded,
+    thread: null,
+    metadata: null,
+    variant: variant,
+    pane: pane,
+    selected: false,
+    showTrailingDivider: false,
+    hiddenSettledCount: 0,
+  });
+  if (!expanded) {
+    for (let i: number = 0; i < items.length; i++) {
+      const entry: ThreadWithMeta = items[i];
+      if (entry.thread.id !== selectedThreadId) {
+        continue;
+      }
+      out.push(buildThreadEntry(sectionKind, entry, variant, pane, selectedThreadId, nowMs, true));
+    }
+    return out;
+  }
+  for (let i: number = 0; i < items.length; i++) {
+    const entry: ThreadWithMeta = items[i];
+    out.push(
+      buildThreadEntry(
+        sectionKind,
+        entry,
+        variant,
+        pane,
+        selectedThreadId,
+        nowMs,
+        i === items.length - 1,
+      ),
+    );
+  }
+  return out;
+}
+
+function appendEntries(target: ThreadListEntry[], source: ThreadListEntry[]): void {
+  for (let i: number = 0; i < source.length; i++) {
+    target.push(source[i]);
+  }
+}
+
+/**
+ * Mirrors apps/mobile/src/features/threads/threadListV2.ts grouping, sorting,
+ * search flattening, and settled 10+25 pagination.
+ */
+export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListBuildResult {
+  const nowMs: number = input.nowMs !== undefined ? input.nowMs : Date.now();
+  const foldedQuery: string = input.searchQuery.trim().toLowerCase();
+
+  const filtered: ThreadWithMeta[] = [];
+  for (let i: number = 0; i < input.threads.length; i++) {
+    const t: ThreadSummary = input.threads[i];
+    const meta: ThreadMetadata = extractThreadMetadata(t, nowMs);
+    if (meta.isArchived) {
+      continue;
+    }
+    if (input.selectedEnvironmentKey.length > 0 && meta.environmentKey !== input.selectedEnvironmentKey) {
+      continue;
+    }
+    if (input.selectedProjectKey.length > 0 && meta.projectKey !== input.selectedProjectKey) {
+      continue;
+    }
+    const paired: ThreadWithMeta = { thread: t, meta: meta };
+    if (!matchesSearchQuery(paired, foldedQuery)) {
+      continue;
+    }
+    filtered.push(paired);
+  }
+
+  // Search mode flattens across shelves ordered by updatedAt desc while preserving row variant.
+  if (foldedQuery.length > 0) {
+    const sortedSearch: ThreadWithMeta[] = filtered.slice();
+    sortedSearch.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
+    const searchEntries: ThreadListEntry[] = [];
+    for (let i: number = 0; i < sortedSearch.length; i++) {
+      const item: ThreadWithMeta = sortedSearch[i];
+      const variant: ThreadListRowVariant = (item.meta.isSettled || item.meta.isSnoozed) ? 'slim' : 'card';
+      const isLast: boolean = i === sortedSearch.length - 1;
+      const t: ThreadSummary = item.thread;
+      const timeKey: string = formatRelativeTimeLabel(item.meta.activityAt, nowMs);
+      const isSelected: boolean = t.id === input.selectedThreadId;
+      searchEntries.push({
+        kind: 'thread',
+        renderKey:
+          `search:${variant}:${input.pane}:${t.id}:${t.title}:${t.status}:${t.updatedAt}:` +
+          `${timeKey}:${item.meta.status}:${isSelected ? '1' : '0'}:${isLast ? '0' : '1'}`,
+        sectionKind: item.meta.isSettled ? 'settled' : 'active',
+        sectionLabel: '',
+        sectionCount: sortedSearch.length,
+        sectionExpanded: true,
+        thread: t,
+        metadata: item.meta,
+        variant: variant,
+        pane: input.pane,
+        selected: isSelected,
+        showTrailingDivider: !isLast,
+        hiddenSettledCount: 0,
+      });
+    }
+    return {
+      entries: searchEntries,
+      totalVisibleThreads: sortedSearch.length,
+      totalSettled: 0,
+      hiddenSettledCount: 0,
+    };
+  }
+
+  const pinned: ThreadWithMeta[] = [];
+  const active: ThreadWithMeta[] = [];
+  const working: ThreadWithMeta[] = [];
+  const snoozed: ThreadWithMeta[] = [];
+  const settled: ThreadWithMeta[] = [];
+
+  for (let i: number = 0; i < filtered.length; i++) {
+    const item: ThreadWithMeta = filtered[i];
+    if (item.meta.isSnoozed) {
+      snoozed.push(item);
+    } else if (item.meta.isSettled) {
+      settled.push(item);
+    } else if (item.meta.isPinned) {
+      pinned.push(item);
+    } else if (isWorkingThread(item)) {
+      working.push(item);
+    } else {
+      active.push(item);
+    }
+  }
+
+  pinned.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
+  active.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
+  working.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
+  snoozed.sort((a: ThreadWithMeta, b: ThreadWithMeta) => {
+    return parseTimestampMs(a.meta.snoozedUntil) - parseTimestampMs(b.meta.snoozedUntil);
+  });
+  settled.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
+
+  const limitedSettled: ThreadWithMeta[] = settled.length > input.settledLimit
+    ? settled.slice(0, input.settledLimit)
+    : settled;
+  const hiddenSettledCount: number = Math.max(0, settled.length - limitedSettled.length);
+
+  const entries: ThreadListEntry[] = [];
+
+  // Pinned and Active carry no header; only the shelves below them do.
+  appendEntries(entries, buildPinnedAndActiveEntries('pinned', pinned, input.pane, input.selectedThreadId, nowMs));
+  appendEntries(entries, buildPinnedAndActiveEntries('active', active, input.pane, input.selectedThreadId, nowMs));
+  appendEntries(entries, buildShelfEntries('working', working, working.length, input.workingExpanded, 'card', input.pane, input.selectedThreadId, nowMs));
+  appendEntries(entries, buildShelfEntries('snoozed', snoozed, snoozed.length, input.snoozedExpanded, 'slim', input.pane, input.selectedThreadId, nowMs));
+  appendEntries(entries, buildShelfEntries('settled', limitedSettled, settled.length, input.settledExpanded, 'slim', input.pane, input.selectedThreadId, nowMs));
+
+  if (input.settledExpanded && hiddenSettledCount > 0) {
+    entries.push({
+      kind: 'show-more',
+      renderKey: `show-more:${hiddenSettledCount}:${input.settledLimit}`,
+      sectionKind: 'settled',
+      sectionLabel: 'Settled',
+      sectionCount: settled.length,
+      sectionExpanded: true,
+      thread: null,
+      metadata: null,
+      variant: 'slim',
+      pane: input.pane,
+      selected: false,
+      showTrailingDivider: false,
+      hiddenSettledCount: hiddenSettledCount,
+    });
+  }
+
+  return {
+    entries: entries,
+    totalVisibleThreads: filtered.length,
+    totalSettled: settled.length,
+    hiddenSettledCount: hiddenSettledCount,
+  };
+}
+
+/** Pinned and Active rows carry no section header of their own. */
+function buildPinnedAndActiveEntries(
+  sectionKind: ThreadListSectionKind,
+  items: ThreadWithMeta[],
+  pane: ThreadListPane,
+  selectedThreadId: string,
+  nowMs: number,
+): ThreadListEntry[] {
+  const out: ThreadListEntry[] = [];
+  for (let i: number = 0; i < items.length; i++) {
+    out.push(
+      buildThreadEntry(
+        sectionKind,
+        items[i],
+        'card',
+        pane,
+        selectedThreadId,
+        nowMs,
+        i === items.length - 1,
+      ),
+    );
+  }
+  return out;
+}
+
+/**
+ * A thread belongs to the Working shelf while its runtime is live. A thread
+ * waiting on the user is not working, and a plan thread with an actionable plan
+ * has already stopped running.
+ */
+function isWorkingThread(item: ThreadWithMeta): boolean {
+  const thread: ThreadSummary = item.thread;
+  if (hasPendingApprovals(thread) || hasPendingUserInput(thread)) {
+    return false;
+  }
+  const runtimeLive: boolean = WORKING_RUNTIME_STATUSES.indexOf(thread.runtimeStatus) >= 0;
+  const runLive: boolean =
+    thread.activeRunId.length > 0 &&
+    thread.activeRunId === thread.latestRunId &&
+    WORKING_RUNTIME_STATUSES.indexOf(thread.latestRunStatus) >= 0;
+  if (!runtimeLive && !runLive) {
+    return false;
+  }
+  if (thread.interactionMode === 'plan' && thread.hasActionableProposedPlan) {
+    const runSettled: boolean =
+      thread.latestRunStatus.length > 0 &&
+      WORKING_RUNTIME_STATUSES.indexOf(thread.latestRunStatus) < 0 &&
+      thread.activeRunId !== thread.latestRunId;
+    return !runSettled;
+  }
+  return true;
+}
