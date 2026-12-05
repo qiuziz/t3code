@@ -763,12 +763,13 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
 
   for (let i: number = 0; i < filtered.length; i++) {
     const item: ThreadWithMeta = filtered[i];
-    if (item.meta.isSnoozed) {
+    // Pinned has highest priority, matching iOS shelf order.
+    if (item.meta.isPinned) {
+      pinned.push(item);
+    } else if (item.meta.isSnoozed) {
       snoozed.push(item);
     } else if (item.meta.isSettled) {
       settled.push(item);
-    } else if (item.meta.isPinned) {
-      pinned.push(item);
     } else if (isWorkingThread(item)) {
       working.push(item);
     } else {

@@ -49,27 +49,27 @@ export function isThreadActiveStatus(status: string): boolean {
 export function formatThreadStatusLabel(status: string): string {
   switch (status) {
     case 'idle':
-      return '空闲';
+      return 'Idle';
     case 'preparing':
-      return '准备中';
+      return 'Preparing';
     case 'queued':
-      return '排队中';
+      return 'Queued';
     case 'starting':
-      return '启动中';
+      return 'Starting';
     case 'running':
-      return '运行中';
+      return 'Working';
     case 'waiting':
-      return '等待输入';
+      return 'Waiting';
     case 'completed':
-      return '已完成';
+      return 'Done';
     case 'failed':
-      return '失败';
+      return 'Failed';
     case 'cancelled':
-      return '已取消';
+      return 'Cancelled';
     case 'interrupted':
-      return '已中断';
+      return 'Interrupted';
     case 'deleted':
-      return '已删除';
+      return 'Deleted';
     default:
       return status.length > 0 ? status : '未知';
   }

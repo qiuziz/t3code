@@ -19,11 +19,11 @@ function parentDirectory(path: string): string {
 
 function groupLabel(parent: string): string {
   if (parent.length === 0) {
-    return '项目';
+    return 'Project';
   }
   const segments: string[] = parent.split('/');
   const last: string = segments[segments.length - 1];
-  return last.length > 0 ? last : '项目';
+  return last.length > 0 ? last : 'Project';
 }
 
 /** Projects grouped by their parent folder, keeping the store's order inside a group. */
@@ -129,12 +129,12 @@ export struct NewTaskProjectPicker {
   build() {
     Column() {
       Row({ space: 12 }) {
-        Text('选择项目')
+        Text('Select project')
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
           .fontColor(IosTheme.FOREGROUND);
         Blank();
-        Text('取消')
+        Text('Cancel')
           .fontSize(15)
           .fontColor(IosTheme.PRIMARY)
           .onClick(() => {
@@ -162,7 +162,7 @@ export struct NewTaskProjectPicker {
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
             .fontColor(IosTheme.FOREGROUND);
-          Text('换个关键词再搜一次')
+          Text('Try another search')
             .fontSize(13)
             .fontColor(IosTheme.FOREGROUND_MUTED)
             .textAlign(TextAlign.Center);
@@ -215,7 +215,7 @@ export struct NewTaskProjectPicker {
                   .fontSize(18)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(IosTheme.FOREGROUND);
-                Text('在桌面端添加项目后再回来')
+                Text('Add a project on the desktop, then come back')
                   .fontSize(13)
                   .fontColor(IosTheme.FOREGROUND_MUTED)
                   .textAlign(TextAlign.Center);

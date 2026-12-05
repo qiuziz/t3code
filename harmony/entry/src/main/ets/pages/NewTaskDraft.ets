@@ -108,7 +108,7 @@ export struct NewTaskDraft {
   private ModelControl() {
     Row({ space: 6 }) {
       Column({ space: 1 }) {
-        Text(this.selectedModelLabel.length > 0 ? this.selectedModelLabel : '选择模型')
+        Text(this.selectedModelLabel.length > 0 ? this.selectedModelLabel : 'Choose model')
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.selectedModelLabel.length > 0 ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
@@ -179,7 +179,7 @@ export struct NewTaskDraft {
   @Builder
   private ComposerContent() {
     Row({ space: 6 }) {
-      TextArea({ placeholder: '描述你想做的事…', text: this.draftText })
+      TextArea({ placeholder: 'Ask anything', text: $$this.draftText })
         .layoutWeight(1)
         .fontSize(15)
         .fontColor(IosTheme.FOREGROUND)
@@ -236,7 +236,7 @@ export struct NewTaskDraft {
           .onClick(() => {
             this.onDismiss();
           });
-        Text('新建会话')
+        Text('New thread')
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
           .fontColor(IosTheme.FOREGROUND);

@@ -38,7 +38,7 @@ import {
 @Component
 export struct ThreadView {
   @Prop @Watch('onThreadChanged') threadId: string = '';
-  @Prop threadTitle: string = '会话';
+  @Prop threadTitle: string = 'Thread';
   @Prop threadStatus: string = 'idle';
   @Prop @Watch('onMessagesUpdated') messages: ThreadMessage[] = [];
   @Prop loading: boolean = false;
@@ -373,155 +373,70 @@ export struct ThreadView {
         },
       });
 
-      if (this.isComposerExpanded()) {
-        TextArea({ placeholder: 'Ask anything', text: this.draftText })
-          .width('100%')
+      // One input node for every state: swapping it on focus rebuilt the field and
+      // dismissed the keyboard, and a controlled `text` dropped the first keystrokes.
+      Row({ space: 2 }) {
+        ComposerAttachmentButton({
+          disabled: this.disconnected || this.sending || !this.canOperateThread,
+          usesLargeControls: this.usesLargeControls,
+          supportsFiles: this.supportsFiles,
+          onPickMedia: async (): Promise<void> => {
+            await this.onPickMedia();
+          },
+          onPickFiles: async (): Promise<void> => {
+            await this.onPickFiles();
+          },
+        });
+
+        TextArea({ placeholder: 'Ask anything', text: $$this.draftText })
+          .layoutWeight(1)
           .fontSize(15)
           .fontColor(IosTheme.FOREGROUND)
           .placeholderColor(IosTheme.FOREGROUND_MUTED)
           .backgroundColor(Color.Transparent)
-          .padding({ left: 10, right: 10, top: 8, bottom: 4 })
-          .constraintSize({ minHeight: 44, maxHeight: 132 })
+          .padding({ left: 4, right: 4, top: 8, bottom: 8 })
+          .constraintSize({ minHeight: 36, maxHeight: 132 })
           .enabled(!this.disconnected && !this.sending)
           .onFocus(() => {
             this.setEditorFocusedAnimated(true);
           })
           .onBlur(() => {
             this.setEditorFocusedAnimated(false);
-          })
-          .onChange((value: string) => {
-            this.draftText = value;
           });
 
-        Row({ space: 2 }) {
-          ComposerAttachmentButton({
-            disabled: this.disconnected || this.sending || !this.canOperateThread,
-            usesLargeControls: this.usesLargeControls,
-            supportsFiles: this.supportsFiles,
-            onPickMedia: async (): Promise<void> => {
-              await this.onPickMedia();
-            },
-            onPickFiles: async (): Promise<void> => {
-              await this.onPickFiles();
-            },
-          });
+        this.CompactHistoryControl();
 
-          this.CompactHistoryControl();
+        ComposerModelControl({
+          modelOption: this.activeModelOption(),
+          selection: this.localModelSelection,
+          disabled: this.disconnected,
+          usesLargeControls: this.usesLargeControls,
+          compactMode: true,
+          onPress: (): void => {
+            this.showModelPicker = true;
+          },
+        });
 
-          Row() {
-            ComposerModelControl({
-              modelOption: this.activeModelOption(),
-              selection: this.localModelSelection,
-              disabled: this.disconnected,
-              usesLargeControls: this.usesLargeControls,
-              compactMode: false,
-              onPress: (): void => {
-                this.showModelPicker = true;
-              },
-            });
-          }
-          .layoutWeight(1)
-          .justifyContent(FlexAlign.End);
 
-          ComposerMicButton({ usesLargeControls: this.usesLargeControls });
-
-          ComposerActionButton({
-            usesLargeControls: this.usesLargeControls,
-            kind: this.computeActionState().kind,
-            variant: this.computeActionState().variant,
-            disabled: this.computeActionState().disabled,
-            busy: this.sending || this.stopping || this.resumingQueue,
-            iconGlyph: this.computeActionState().iconGlyph,
-            offersFollowUpChoice: this.computeActionState().offersFollowUpChoice,
-            alternateKind: this.computeActionState().alternateKind,
-            onAction: (): void => {
-              this.handlePrimaryComposerAction(this.computeActionState());
-            },
-            onAlternateAction: (mode: ComposerFollowUpBehavior): void => {
-              this.handleSendWithMode(mode);
-            },
-          });
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center);
-      } else {
-        Row({ space: 2 }) {
-          ComposerAttachmentButton({
-            disabled: this.disconnected || this.sending || !this.canOperateThread,
-            usesLargeControls: this.usesLargeControls,
-            supportsFiles: this.supportsFiles,
-            onPickMedia: async (): Promise<void> => {
-              await this.onPickMedia();
-            },
-            onPickFiles: async (): Promise<void> => {
-              await this.onPickFiles();
-            },
-          });
-
-          TextArea({ placeholder: 'Ask anything', text: this.draftText })
-            .layoutWeight(1)
-            .fontSize(15)
-            .fontColor(IosTheme.FOREGROUND)
-            .placeholderColor(IosTheme.FOREGROUND_MUTED)
-            .backgroundColor(Color.Transparent)
-            .padding({ left: 4, right: 4, top: 8, bottom: 8 })
-            .constraintSize({ minHeight: 36, maxHeight: 120 })
-            .enabled(!this.disconnected && !this.sending)
-            .onFocus(() => {
-              this.setEditorFocusedAnimated(true);
-            })
-            .onBlur(() => {
-              this.setEditorFocusedAnimated(false);
-            })
-            .onChange((value: string) => {
-              const shouldExpand: boolean = value.includes('\n') || value.length > 24;
-              if (shouldExpand) {
-                this.getUIContext().animateTo(
-                  { duration: ComposerTokens.TRANSITION_DURATION_MS, curve: Curve.EaseOut },
-                  () => {
-                    this.draftText = value;
-                  },
-                );
-              } else {
-                this.draftText = value;
-              }
-            });
-
-          this.CompactHistoryControl();
-
-          ComposerModelControl({
-            modelOption: this.activeModelOption(),
-            selection: this.localModelSelection,
-            disabled: this.disconnected,
-            usesLargeControls: this.usesLargeControls,
-            compactMode: true,
-            onPress: (): void => {
-              this.showModelPicker = true;
-            },
-          });
-
-          ComposerMicButton({ usesLargeControls: this.usesLargeControls });
-
-          ComposerActionButton({
-            usesLargeControls: this.usesLargeControls,
-            kind: this.computeActionState().kind,
-            variant: this.computeActionState().variant,
-            disabled: this.computeActionState().disabled,
-            busy: this.sending || this.stopping || this.resumingQueue,
-            iconGlyph: this.computeActionState().iconGlyph,
-            offersFollowUpChoice: this.computeActionState().offersFollowUpChoice,
-            alternateKind: this.computeActionState().alternateKind,
-            onAction: (): void => {
-              this.handlePrimaryComposerAction(this.computeActionState());
-            },
-            onAlternateAction: (mode: ComposerFollowUpBehavior): void => {
-              this.handleSendWithMode(mode);
-            },
-          });
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Bottom);
+        ComposerActionButton({
+          usesLargeControls: this.usesLargeControls,
+          kind: this.computeActionState().kind,
+          variant: this.computeActionState().variant,
+          disabled: this.computeActionState().disabled,
+          busy: this.sending || this.stopping || this.resumingQueue,
+          iconGlyph: this.computeActionState().iconGlyph,
+          offersFollowUpChoice: this.computeActionState().offersFollowUpChoice,
+          alternateKind: this.computeActionState().alternateKind,
+          onAction: (): void => {
+            this.handlePrimaryComposerAction(this.computeActionState());
+          },
+          onAlternateAction: (mode: ComposerFollowUpBehavior): void => {
+            this.handleSendWithMode(mode);
+          },
+        });
       }
+      .width('100%')
+      .alignItems(VerticalAlign.Bottom);
     }
     .width('100%');
   }
@@ -536,14 +451,14 @@ export struct ThreadView {
   private buildMoreMenu(): MenuElement[] {
     const items: MenuElement[] = [];
     items.push({
-      value: '回到底部',
+      value: 'Scroll to bottom',
       action: (): void => {
         this.handleScrollToBottomAction();
       },
     });
     if (this.hasMoreHistory) {
       items.push({
-        value: '加载更早消息',
+        value: 'Load older messages',
         action: (): void => {
           this.onLoadOlderHistory();
         },
@@ -551,7 +466,7 @@ export struct ThreadView {
     }
     if (this.canStop && !this.stopping) {
       items.push({
-        value: '停止生成',
+        value: 'Stop generating',
         action: (): void => {
           this.handleStop();
         },
@@ -559,7 +474,7 @@ export struct ThreadView {
     }
     if (this.disconnected) {
       items.push({
-        value: '重新连接',
+        value: 'Reconnect',
         action: (): void => {
           this.onReconnect();
         },
@@ -606,7 +521,7 @@ export struct ThreadView {
         }
 
         Column({ space: 1 }) {
-          Text(this.threadTitle.length > 0 ? this.threadTitle : '会话')
+          Text(this.threadTitle.length > 0 ? this.threadTitle : 'Thread')
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor(IosTheme.FOREGROUND)
@@ -644,11 +559,11 @@ export struct ThreadView {
 
       if (this.disconnected) {
         Row({ space: 8 }) {
-          Text('连接已断开，点击重连以恢复实时消息')
+          Text('Disconnected. Tap Reconnect to resume live messages')
             .fontSize(12)
             .fontColor(IosTheme.WARNING_FG)
             .layoutWeight(1);
-          Button('重连')
+          Button('Reconnect')
             .height(26)
             .fontSize(12)
             .backgroundColor(IosTheme.WARNING_FG)
@@ -673,7 +588,7 @@ export struct ThreadView {
             .copyOption(CopyOptions.LocalDevice)
             .layoutWeight(1);
           if (this.disconnected) {
-            Text('重连')
+            Text('Reconnect')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(IosTheme.PRIMARY)
@@ -700,7 +615,7 @@ export struct ThreadView {
         Column() {
           if (this.hasMoreHistory) {
             Row() {
-              Button('加载更早消息')
+              Button('Load older messages')
                 .height(28)
                 .fontSize(12)
                 .backgroundColor(IosTheme.ROW_HOVER_BG)
@@ -720,7 +635,7 @@ export struct ThreadView {
                 .width(24)
                 .height(24)
                 .color(IosTheme.FOREGROUND_MUTED);
-              Text('正在加载会话消息…')
+              Text('Loading thread…')
                 .fontSize(14)
                 .fontColor(IosTheme.FOREGROUND_MUTED);
             }
@@ -729,11 +644,11 @@ export struct ThreadView {
             .justifyContent(FlexAlign.Center);
           } else if (this.messages.length === 0) {
             Column({ space: 6 }) {
-              Text('暂无对话')
+              Text('No messages yet')
                 .fontSize(16)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(IosTheme.FOREGROUND);
-              Text('在下方输入问题，让代理检查仓库、执行命令或继续当前任务')
+              Text('Ask anything below to inspect the repo, run commands, or continue the task')
                 .fontSize(13)
                 .fontColor(IosTheme.FOREGROUND_MUTED)
                 .textAlign(TextAlign.Center);

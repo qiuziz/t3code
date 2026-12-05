@@ -1,7 +1,6 @@
 import { ThreadSummary } from '../state/ThreadStore';
 import { IosTheme } from './components/IosTheme';
 import {
-  ThreadListFilterBar,
   ThreadListRowCard,
   ThreadListSectionHeader,
   ThreadListShowMoreRow,
@@ -22,7 +21,6 @@ import {
 @Component
 export struct ThreadList {
   @Prop @Watch('onPropsChanged') threads: ThreadSummary[] = [];
-  @Prop debugLabel: string = '';
   @Prop hasMore: boolean = false;
   onLoadMore: () => void = (): void => {};
   @Prop @Watch('onPropsChanged') selectedThreadId: string = '';
@@ -143,18 +141,14 @@ export struct ThreadList {
 
   build() {
     Column() {
-      // Keep debug diagnostics row intact for coordinator verification.
-      Text(this.debugLabel)
-        .fontSize(11)
-        .fontColor('#EF4444')
-        .width('100%')
-        .padding({ left: 12, right: 12, top: 4 });
-
       Row({ space: 8 }) {
-        Text('会话')
+        // Without a weight the title column collapsed and "Threads" wrapped per glyph.
+        Text('Threads')
           .fontSize(22)
           .fontWeight(FontWeight.Bold)
           .fontColor(IosTheme.FOREGROUND)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1);
 
         Row() {
@@ -195,20 +189,6 @@ export struct ThreadList {
           this.onCreateThread();
         });
 
-        Row() {
-          Text('换源')
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(IosTheme.FOREGROUND_MUTED);
-        }
-        .height(34)
-        .padding({ left: 10, right: 10 })
-        .borderRadius(17)
-        .backgroundColor(IosTheme.ROW_HOVER_BG)
-        .justifyContent(FlexAlign.Center)
-        .onClick(() => {
-          this.onSwitchConnection();
-        });
       }
       .width('100%')
       .padding({
@@ -223,7 +203,7 @@ export struct ThreadList {
         Row({ space: 10 }) {
           Row({ space: 8 }) {
             this.SearchIcon(IosTheme.FOREGROUND_TERTIARY);
-            TextInput({ placeholder: '搜索会话', text: this.searchQuery })
+            TextInput({ placeholder: 'Search threads', text: this.searchQuery })
               .layoutWeight(1)
               .fontSize(14)
               .fontColor(IosTheme.FOREGROUND)
@@ -254,7 +234,7 @@ export struct ThreadList {
           .backgroundColor(IosTheme.ROW_HOVER_BG)
           .alignItems(VerticalAlign.Center);
 
-          Text('取消')
+          Text('Cancel')
             .fontSize(14)
             .fontColor(IosTheme.PRIMARY)
             .onClick(() => {
@@ -276,40 +256,17 @@ export struct ThreadList {
         .backgroundColor(IosTheme.SCREEN_BG);
       }
 
-      ThreadListFilterBar({
-        environments: this.filterEnvironments,
-        projects: this.filterProjects,
-        selectedEnvironmentKey: this.selectedEnvironmentKey,
-        selectedProjectKey: this.selectedProjectKey,
-        onSelectEnvironment: (key: string): void => {
-          this.selectedEnvironmentKey = key;
-          this.settledLimit = SETTLED_INITIAL_COUNT;
-          this.rebuildListData();
-        },
-        onSelectProject: (key: string): void => {
-          this.selectedProjectKey = key;
-          this.settledLimit = SETTLED_INITIAL_COUNT;
-          this.rebuildListData();
-        },
-        onResetFilters: (): void => {
-          this.selectedEnvironmentKey = '';
-          this.selectedProjectKey = '';
-          this.settledLimit = SETTLED_INITIAL_COUNT;
-          this.rebuildListData();
-        },
-      });
-
       Divider()
         .strokeWidth('1px')
         .color(IosTheme.BORDER_SUBTLE);
 
       if (this.disconnected) {
         Row({ space: 8 }) {
-          Text('连接已断开，会话列表可能不是最新状态')
+          Text('Connection lost. Thread list may be outdated.')
             .fontSize(12)
             .fontColor(IosTheme.WARNING_FG)
             .layoutWeight(1);
-          Button('重连')
+          Button('Reconnect')
             .height(28)
             .fontSize(12)
             .backgroundColor(IosTheme.WARNING_FG)
@@ -338,21 +295,21 @@ export struct ThreadList {
 
       if (this.threads.length === 0) {
         Column({ space: 10 }) {
-          if (!this.isSynchronized && this.errorMessage.length === 0) {
+          if (!this.isSynchronized && this.threads.length === 0 && this.errorMessage.length === 0) {
             LoadingProgress()
               .width(26)
               .height(26)
               .color(IosTheme.FOREGROUND_MUTED);
-            Text('正在同步会话列表…')
+            Text('Loading threads')
               .fontSize(16)
               .fontWeight(FontWeight.Medium)
               .fontColor(IosTheme.FOREGROUND);
-            Text('正在从服务端拉取会话与项目快照')
+            Text('Fetching thread and project snapshot from server')
               .fontSize(13)
               .fontColor(IosTheme.FOREGROUND_MUTED)
               .textAlign(TextAlign.Center);
           } else if (this.errorMessage.length > 0) {
-            Text('会话加载失败')
+            Text('Could not load threads')
               .fontSize(16)
               .fontWeight(FontWeight.Bold)
               .fontColor(IosTheme.DANGER_FG);
@@ -361,7 +318,7 @@ export struct ThreadList {
               .fontColor(IosTheme.FOREGROUND_MUTED)
               .textAlign(TextAlign.Center)
               .copyOption(CopyOptions.LocalDevice);
-            Button('重新连接')
+            Button('Retry')
               .height(36)
               .fontSize(13)
               .backgroundColor(IosTheme.PRIMARY)
@@ -370,15 +327,15 @@ export struct ThreadList {
                 this.onReconnect();
               });
           } else {
-            Text('暂无会话')
+            Text('No threads yet')
               .fontSize(17)
               .fontWeight(FontWeight.Bold)
               .fontColor(IosTheme.FOREGROUND);
-            Text('点击右上角「+」新建会话；若无可用项目请先在桌面端创建')
+            Text('Tap "+" to create a thread. Add projects on desktop first if none exist.')
               .fontSize(13)
               .fontColor(IosTheme.FOREGROUND_MUTED)
               .textAlign(TextAlign.Center);
-            Button(this.creating ? '创建中…' : '新建会话')
+            Button(this.creating ? 'Creating…' : 'New thread')
               .height(36)
               .fontSize(13)
               .backgroundColor(IosTheme.PRIMARY)
@@ -395,19 +352,19 @@ export struct ThreadList {
         .padding(32);
       } else if (this.totalVisibleThreads === 0) {
         Column({ space: 10 }) {
-          Text(this.searchQuery.trim().length > 0 ? '无匹配结果' : '该筛选条件下暂无会话')
+          Text(this.searchQuery.trim().length > 0 ? 'No results' : 'No threads in this filter')
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
             .fontColor(IosTheme.FOREGROUND);
           Text(
             this.searchQuery.trim().length > 0
-              ? `未找到包含「${this.searchQuery.trim()}」的会话`
-              : '请尝试切换环境/项目或重置筛选条件',
+              ? `No threads matching "${this.searchQuery.trim()}"`
+              : 'Try switching environment/project or reset filters',
           )
             .fontSize(13)
             .fontColor(IosTheme.FOREGROUND_MUTED)
             .textAlign(TextAlign.Center);
-          Button('重置筛选')
+          Button('Reset filters')
             .height(34)
             .fontSize(13)
             .backgroundColor(IosTheme.ROW_HOVER_BG)

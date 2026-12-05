@@ -227,6 +227,11 @@ export struct ComposerModelControl {
     return this.usesLargeControls ? 20 : 16;
   }
 
+  /** iOS compact mode shows the model short name only; the provider sits in the full sheet. */
+  private compactLabel(): string {
+    return this.displayModelName();
+  }
+
   build() {
     Row({ space: 6 }) {
       Row() {

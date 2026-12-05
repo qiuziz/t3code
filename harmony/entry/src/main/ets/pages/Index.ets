@@ -88,7 +88,7 @@ struct Index {
 
   @State threads: ThreadSummary[] = [];
   @State selectedThreadId: string = '';
-  @State selectedThreadTitle: string = '会话';
+  @State selectedThreadTitle: string = 'Thread';
   @State selectedThreadStatus: string = 'idle';
   @State messages: ThreadMessage[] = [];
   @State shellSynchronized: boolean = false;
@@ -211,13 +211,13 @@ struct Index {
   private formatFoldStatus(foldStatus: display.FoldStatus): string {
     switch (foldStatus) {
       case display.FoldStatus.FOLD_STATUS_EXPANDED:
-        return '折叠屏展开态';
+        return 'Expanded';
       case display.FoldStatus.FOLD_STATUS_FOLDED:
-        return '折叠屏折叠态';
+        return 'Folded';
       case display.FoldStatus.FOLD_STATUS_HALF_FOLDED:
-        return '半折叠悬停态';
+        return 'Half-folded';
       default:
-        return '折叠屏未知态';
+        return 'Folded';
     }
   }
 
@@ -749,13 +749,6 @@ struct Index {
     this.showConnectView = true;
   }
 
-  private debugLabel(): string {
-    const store: ThreadStore | null = this.threadStore;
-    if (store === null) {
-      return 'DBG store=null';
-    }
-    return `DBG raw=${store.debugRawCount()} chunks=${store.debugChunks()} listed=${store.threads().length} more=${store.hasMoreThreads() ? 'y' : 'n'} txt=${WsDiagnostics.textFrames} bin=${WsDiagnostics.binaryFrames} parts=${WsDiagnostics.partFrames} max=${WsDiagnostics.maxFrameLength} seed=${store.debugSeedError().substring(0, 60)}`;
-  }
 
   build() {
     Column() {
@@ -883,7 +876,6 @@ struct Index {
         } else if (this.isWideLayout()) {
           GridCol({ span: { xs: 12, sm: 12, md: 4, lg: 4 } }) {
             ThreadList({
-              debugLabel: this.debugLabel(),
               hasMore: this.shellHasMore,
               pane: 'sidebar',
               onLoadMore: (): void => {
@@ -956,7 +948,7 @@ struct Index {
               });
             } else {
               Column({ space: 8 }) {
-                Text('请选择一个会话')
+                Text('Select a thread')
                   .fontSize(18)
                   .fontWeight(FontWeight.Medium)
                   .fontColor('#374151');
@@ -1021,8 +1013,7 @@ struct Index {
               });
             } else {
               ThreadList({
-                debugLabel: this.debugLabel(),
-                hasMore: this.shellHasMore,
+                  hasMore: this.shellHasMore,
                 pane: 'screen',
                 onLoadMore: (): void => {
                   this.handleLoadMoreThreads();

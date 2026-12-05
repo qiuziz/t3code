@@ -395,7 +395,7 @@ export struct ThreadListRowCard {
     .opacity(faded ? 0.4 : 1);
   }
 
-  /** Trailing slot: status badge, else the relative time. */
+  /** Trailing slot: status badge, else the relative time. Fixed width prevents title overlap. */
   @Builder
   private TrailingSlot() {
     Row({ space: 4 }) {
@@ -423,7 +423,9 @@ export struct ThreadListRowCard {
           .fontColor(this.mutedColor());
       }
     }
+    .width(this.isSidebarPane() ? 56 : 68)
     .height(22)
+    .justifyContent(FlexAlign.End)
     .alignItems(VerticalAlign.Center);
   }
 

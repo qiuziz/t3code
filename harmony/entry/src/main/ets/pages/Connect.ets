@@ -8,7 +8,7 @@ export struct Connect {
   @Prop statusMessage: string = '';
   @Prop errorMessage: string = '';
   @Prop hasSavedCredential: boolean = false;
-  @Prop foldLabel: string = '标准屏幕';
+  @Prop foldLabel: string = 'Standard display';
   @Prop currentBreakpoint: string = 'sm';
   @Prop wideLayout: boolean = false;
 
@@ -30,7 +30,7 @@ export struct Connect {
           .fontColor('#111827')
           .width('100%');
 
-        Text('HarmonyOS 原生客户端（配对后自动连接服务端）')
+        Text('Native HarmonyOS client — pair once, then connect automatically')
           .fontSize(13)
           .fontColor('#6B7280')
           .width('100%');
@@ -69,7 +69,7 @@ export struct Connect {
         }
         .width('100%');
 
-        Button(this.isBusy() ? '连接中…' : '连接')
+        Button(this.isBusy() ? 'Connecting…' : '连接')
           .width('100%')
           .enabled(!this.isBusy())
           .onClick(() => {
@@ -77,7 +77,7 @@ export struct Connect {
           });
 
         if (this.hasSavedCredential) {
-          Button('使用已保存凭据重连')
+          Button('Reconnect with saved credential')
             .width('100%')
             .type(ButtonType.Normal)
             .backgroundColor('#EEF2FF')
@@ -97,7 +97,7 @@ export struct Connect {
 
         if (this.errorMessage.length > 0) {
           Column({ space: 4 }) {
-            Text('连接错误')
+            Text('Connection error')
               .fontSize(12)
               .fontWeight(FontWeight.Bold)
               .fontColor('#B91C1C')
