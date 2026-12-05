@@ -279,7 +279,8 @@ export struct ThreadListRowCard {
   }
 
   private hasSubtitle(): boolean {
-    return this.branchLabel().length > 0 || this.envLabel().length > 0 || this.projectLabel().length > 0;
+    // The mobile client shows branch and environment; the project is the leading avatar.
+    return this.branchLabel().length > 0 || this.envLabel().length > 0;
   }
 
   /** Branch reads in monospace, the environment or project name beside it in body text. */
@@ -300,12 +301,14 @@ export struct ThreadListRowCard {
           .fontSize(12)
           .fontColor(this.mutedColor());
       }
-      Text(this.envLabel().length > 0 ? this.envLabel() : this.projectLabel())
-        .fontSize(12)
-        .fontColor(this.mutedColor())
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1);
+      if (this.envLabel().length > 0) {
+        Text(this.envLabel())
+          .fontSize(12)
+          .fontColor(this.mutedColor())
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1);
+      }
     }
     .width('100%')
     .alignItems(VerticalAlign.Center);
