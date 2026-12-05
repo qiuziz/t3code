@@ -1,3 +1,8 @@
+/**
+ * Pure presentation helpers for the thread list and the thread feed. Nothing
+ * here touches ArkUI, so the mappings stay runnable outside the app.
+ */
+
 import { ThreadSummary } from '../../state/ThreadStore';
 import { IosTheme } from './IosTheme';
 
@@ -35,6 +40,12 @@ export interface ThreadMetadata {
   snoozedUntil: string;
   lastError: string;
   lastErrorClass: string;
+  /** The provider instance the shell named; empty when it named none. */
+  providerInstanceId: string;
+  /** The provider name the row shows under the title. */
+  providerLabel: string;
+  /** The initials the provider chip draws. */
+  providerBadgeText: string;
   /** The status the row badges on, after the iOS row-status downgrades. */
   status: ThreadListStatusKind;
   /** Working and waiting rows recede to 0.55 opacity. */
@@ -43,6 +54,16 @@ export interface ThreadMetadata {
   durationText: string;
   /** The activity timestamp the row shows when no badge takes its place. */
   activityAt: string;
+}
+
+/** The trailing slot of a thread row; pin, badge and time never share it. */
+export interface RowTrailingSlot {
+  showPin: boolean;
+  showStatusIcon: boolean;
+  showBadge: boolean;
+  badgeLabel: string;
+  badgeColor: string;
+  timeText: string;
 }
 
 export interface FilterOption {
@@ -427,6 +448,180 @@ export function resolveThreadStatusBadge(status: ThreadListStatusKind): ThreadSt
 }
 
 /**
+ * The provider name the row shows. The shell snapshot carries the instance id
+ * only, so the id doubles as the name.
+ */
+export function formatProviderLabel(providerInstanceId: string): string {
+  return providerInstanceId.trim();
+}
+
+function isProviderWordChar(code: number): boolean {
+  if (code >= 0x30 && code <= 0x39) {
+    return true;
+  }
+  if (code >= 0x41 && code <= 0x5a) {
+    return true;
+  }
+  if (code >= 0x61 && code <= 0x7a) {
+    return true;
+  }
+  if (code >= 0x00c0 && code <= 0x024f) {
+    return true;
+  }
+  if (code >= 0x2e80 && code <= 0x9fff) {
+    return true;
+  }
+  if (code >= 0xf900 && code <= 0xfaff) {
+    return true;
+  }
+  if (code >= 0xff00 && code <= 0xffef) {
+    return true;
+  }
+  // An apostrophe inside a word keeps the word together, like "Theo's Codex".
+  return code === 0x27 || code === 0x2019;
+}
+
+/** Splits a provider name into words on punctuation and camel-case humps. */
+function splitProviderWords(label: string): string[] {
+  const words: string[] = [];
+  let current: string = '';
+  for (let i: number = 0; i < label.length; i++) {
+    const code: number = label.charCodeAt(i);
+    const isUpper: boolean = code >= 0x41 && code <= 0x5a;
+    const prevIsLower: boolean = i > 0 && label.charCodeAt(i - 1) >= 0x61 && label.charCodeAt(i - 1) <= 0x7a;
+    if (isUpper && prevIsLower && current.length > 0) {
+      words.push(current);
+      current = '';
+    }
+    if (isProviderWordChar(code)) {
+      current += label.charAt(i);
+    } else if (current.length > 0) {
+      words.push(current);
+      current = '';
+    }
+  }
+  if (current.length > 0) {
+    words.push(current);
+  }
+  return words;
+}
+
+/**
+ * Up to two initials for the provider chip. Punctuation and camel-case humps
+ * split words, so "Codex (hub)" reads CH and "ClaudeProx" reads CP.
+ */
+export function formatProviderBadgeText(label: string): string {
+  const words: string[] = splitProviderWords(label);
+  if (words.length === 0) {
+    return '';
+  }
+  if (words.length === 1) {
+    return words[0].substring(0, 2).toUpperCase();
+  }
+  return (words[0].substring(0, 1) + words[1].substring(0, 1)).toUpperCase();
+}
+
+/** A stable chip color so one provider always reads the same. */
+export function resolveProviderBadgeColor(label: string): string {
+  const palette: string[] = [
+    '#2563EB',
+    '#EA580C',
+    '#16A34A',
+    '#7C3AED',
+    '#0891B2',
+    '#DB2777',
+    '#B45309',
+    '#4F46E5',
+  ];
+  if (label.length === 0) {
+    return palette[0];
+  }
+  let hash: number = 0;
+  for (let i: number = 0; i < label.length; i++) {
+    hash = (hash * 31 + label.charCodeAt(i)) % 100000;
+  }
+  return palette[Math.abs(hash) % palette.length];
+}
+
+/**
+ * The trailing slot never mixes a pin with a badge: a pinned row shows the pin
+ * and the relative time, every other row shows its status or the time.
+ */
+export function resolveRowTrailingSlot(metadata: ThreadMetadata, nowMs: number): RowTrailingSlot {
+  const timeText: string = formatRelativeTimeLabel(metadata.activityAt, nowMs);
+  if (metadata.isPinned) {
+    return {
+      showPin: true,
+      showStatusIcon: false,
+      showBadge: false,
+      badgeLabel: '',
+      badgeColor: '',
+      timeText: timeText,
+    };
+  }
+  const badge: ThreadStatusBadge = resolveThreadStatusBadge(metadata.status);
+  if (metadata.status === 'working' || metadata.status === 'waiting') {
+    return {
+      showPin: false,
+      showStatusIcon: true,
+      showBadge: false,
+      badgeLabel: '',
+      badgeColor: badge.color,
+      timeText: metadata.durationText,
+    };
+  }
+  return {
+    showPin: false,
+    showStatusIcon: false,
+    showBadge: badge.showLabel,
+    badgeLabel: badge.label,
+    badgeColor: badge.color,
+    timeText: timeText,
+  };
+}
+
+/** The time an assistant turn took; empty when a stamp is missing. */
+export function formatWorkedDuration(startIso: string, endIso: string): string {
+  const startMs: number = Date.parse(startIso);
+  const endMs: number = Date.parse(endIso);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+    return '';
+  }
+  const seconds: number = Math.floor((endMs - startMs) / 1000);
+  if (seconds < 1) {
+    return '';
+  }
+  if (seconds < 60) {
+    return `${seconds}s`;
+  }
+  const minutes: number = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** iOS shows the month and day without padding, then the clock time. */
+export function formatMessageTimestamp(isoString: string): string {
+  const trimmed: string = isoString.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const parsedMs: number = Date.parse(trimmed);
+  if (Number.isNaN(parsedMs)) {
+    return trimmed;
+  }
+  const date: Date = new Date(parsedMs);
+  const month: number = date.getMonth() + 1;
+  const day: number = date.getDate();
+  const hour: number = date.getHours();
+  const minute: number = date.getMinutes();
+  const hourText: string = hour < 10 ? `0${hour}` : `${hour}`;
+  const minuteText: string = minute < 10 ? `0${minute}` : `${minute}`;
+  return `${month}/${day} ${hourText}:${minuteText}`;
+}
+
+/**
  * Reads the shell fields the list groups, badges and times on.
  */
 export function extractThreadMetadata(thread: ThreadSummary, nowMs: number): ThreadMetadata {
@@ -436,6 +631,8 @@ export function extractThreadMetadata(thread: ThreadSummary, nowMs: number): Thr
   const projectKey: string = projectId.length > 0 ? projectId : projectLabel;
   const environmentKey: string = asNonEmptyString(thread.environmentId);
   const environmentLabel: string = asNonEmptyString(thread.environmentLabel);
+  const providerInstanceId: string = asNonEmptyString(thread.providerInstanceId);
+  const providerLabel: string = formatProviderLabel(providerInstanceId);
 
   const status: ThreadListStatusKind = resolveRowStatus(thread);
   const badgeStatus: ThreadListStatusKind = status === 'ready' && hasUnseenCompletion(thread) ? 'done' : status;
@@ -466,6 +663,9 @@ export function extractThreadMetadata(thread: ThreadSummary, nowMs: number): Thr
     snoozedUntil: asNonEmptyString(thread.snoozedUntil),
     lastError: asNonEmptyString(thread.lastError),
     lastErrorClass: asNonEmptyString(thread.lastErrorClass),
+    providerInstanceId: providerInstanceId,
+    providerLabel: providerLabel,
+    providerBadgeText: formatProviderBadgeText(providerLabel),
     status: badgeStatus,
     recede: badgeStatus === 'working' || badgeStatus === 'waiting',
     durationText: durationText,

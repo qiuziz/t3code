@@ -165,6 +165,50 @@ export function resolveProviderBadgeText(driver: string, providerLabel: string):
   return 'M';
 }
 
+/**
+ * Up to two initials for the provider chip. Punctuation and camel-case humps
+ * split words, so "Codex (hub)" reads CH and "ClaudeProx" reads CP.
+ */
+export function formatProviderInitials(label: string): string {
+  const trimmed: string = label.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const words: string[] = [];
+  let current: string = '';
+  for (let i: number = 0; i < trimmed.length; i++) {
+    const code: number = trimmed.charCodeAt(i);
+    const isUpper: boolean = code >= 0x41 && code <= 0x5a;
+    const prevIsLower: boolean =
+      i > 0 && trimmed.charCodeAt(i - 1) >= 0x61 && trimmed.charCodeAt(i - 1) <= 0x7a;
+    if (isUpper && prevIsLower && current.length > 0) {
+      words.push(current);
+      current = '';
+    }
+    const isWordChar: boolean =
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      (code >= 0x2e80 && code <= 0x9fff);
+    if (isWordChar) {
+      current += trimmed.charAt(i);
+    } else if (current.length > 0) {
+      words.push(current);
+      current = '';
+    }
+  }
+  if (current.length > 0) {
+    words.push(current);
+  }
+  if (words.length === 0) {
+    return '';
+  }
+  if (words.length === 1) {
+    return words[0].substring(0, 2).toUpperCase();
+  }
+  return (words[0].substring(0, 1) + words[1].substring(0, 1)).toUpperCase();
+}
+
 export function formatCompactTokenCount(tokens: number): string {
   if (tokens >= 1000000) {
     const m: number = Math.round(tokens / 100000) / 10;
@@ -224,21 +268,29 @@ export struct ComposerModelControl {
   }
 
   private iconSize(): number {
+    if (this.compactMode) {
+      return 20;
+    }
     return this.usesLargeControls ? 20 : 16;
   }
 
-  /** iOS compact mode shows the model short name only; the provider sits in the full sheet. */
-  private compactLabel(): string {
-    return this.displayModelName();
+  /** The chip shows the provider initials; the driver letter is the fallback. */
+  private badgeText(): string {
+    const initials: string = formatProviderInitials(this.providerLabel());
+    if (initials.length > 0) {
+      return initials;
+    }
+    return resolveProviderBadgeText(this.driverName(), this.providerLabel());
   }
 
   build() {
     Row({ space: 6 }) {
       Row() {
-        Text(resolveProviderBadgeText(this.driverName(), this.providerLabel()))
-          .fontSize(this.usesLargeControls ? 11 : 10)
+        Text(this.badgeText())
+          .fontSize(this.usesLargeControls ? 11 : 9)
           .fontWeight(FontWeight.Bold)
-          .fontColor(IosTheme.PRIMARY_FOREGROUND);
+          .fontColor(IosTheme.PRIMARY_FOREGROUND)
+          .maxLines(1);
       }
       .width(this.iconSize())
       .height(this.iconSize())
@@ -247,21 +299,24 @@ export struct ComposerModelControl {
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center);
 
-      Text(this.displayModelName())
-        .fontSize(this.usesLargeControls ? 15 : 14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(IosTheme.FOREGROUND)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .constraintSize({ maxWidth: this.compactMode ? 76 : 150 });
-
-      if (!this.compactMode && this.summaryText().length > 0) {
-        Text(this.summaryText())
-          .fontSize(this.usesLargeControls ? 13 : 12)
-          .fontColor(IosTheme.FOREGROUND_MUTED)
+      // iOS shows the provider chip alone; the model name lives in the picker.
+      if (!this.compactMode) {
+        Text(this.displayModelName())
+          .fontSize(this.usesLargeControls ? 15 : 14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: 96 });
+          .constraintSize({ maxWidth: 150 });
+
+        if (this.summaryText().length > 0) {
+          Text(this.summaryText())
+            .fontSize(this.usesLargeControls ? 13 : 12)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 96 });
+        }
       }
 
       Text('▾')

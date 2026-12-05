@@ -1,6 +1,7 @@
 import { ThreadSummary } from '../state/ThreadStore';
 import { IosTheme } from './components/IosTheme';
 import {
+  ThreadListFilterBar,
   ThreadListRowCard,
   ThreadListSectionHeader,
   ThreadListShowMoreRow,
@@ -39,7 +40,7 @@ export struct ThreadList {
 
   @State workingExpanded: boolean = true;
   @State snoozedExpanded: boolean = false;
-  @State settledExpanded: boolean = true;
+  @State settledExpanded: boolean = false;
 
   @State filterEnvironments: FilterOption[] = [];
   @State filterProjects: FilterOption[] = [];
@@ -104,21 +105,21 @@ export struct ThreadList {
   private SearchIcon(color: string) {
     Stack({ alignContent: Alignment.Center }) {
       Column()
-        .width(12)
-        .height(12)
-        .borderRadius(6)
+        .width(13)
+        .height(13)
+        .borderRadius(6.5)
         .border({ width: 1.6, color: color })
-        .offset({ x: -1.5, y: -1.5 });
+        .offset({ x: -1.8, y: -1.8 });
       Column()
-        .width(5.5)
+        .width(6)
         .height(1.8)
         .borderRadius(1)
         .backgroundColor(color)
         .rotate({ angle: 45 })
-        .offset({ x: 4.5, y: 4.5 });
+        .offset({ x: 5, y: 5 });
     }
-    .width(18)
-    .height(18);
+    .width(20)
+    .height(20);
   }
 
   @Builder
@@ -141,22 +142,35 @@ export struct ThreadList {
 
   build() {
     Column() {
-      Row({ space: 8 }) {
-        // Without a weight the title column collapsed and "Threads" wrapped per glyph.
-        Text('Threads')
-          .fontSize(22)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(IosTheme.FOREGROUND)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1);
+      Row({ space: 10 }) {
+        // Without a weight the title column collapsed and the brand wrapped per glyph.
+        Row({ space: 6 }) {
+          Text('T3')
+            .fontSize(22)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(IosTheme.FOREGROUND);
+          Text('Code')
+            .fontSize(22)
+            .fontWeight(FontWeight.Normal)
+            .fontColor(IosTheme.FOREGROUND_MUTED);
+          Text('BETA')
+            .fontSize(10)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .borderRadius(6)
+            .backgroundColor(IosTheme.ROW_HOVER_BG)
+            .margin({ left: 2 });
+        }
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Center);
 
         Row() {
           this.SearchIcon(this.searchVisible ? IosTheme.PRIMARY : IosTheme.FOREGROUND);
         }
-        .width(34)
-        .height(34)
-        .borderRadius(17)
+        .width(40)
+        .height(40)
+        .borderRadius(20)
         .backgroundColor(this.searchVisible ? '#E0E6F7' : IosTheme.ROW_HOVER_BG)
         .justifyContent(FlexAlign.Center)
         .onClick(() => {
@@ -178,9 +192,9 @@ export struct ThreadList {
             this.PlusIcon(this.disconnected ? IosTheme.FOREGROUND_TERTIARY : IosTheme.FOREGROUND);
           }
         }
-        .width(34)
-        .height(34)
-        .borderRadius(17)
+        .width(40)
+        .height(40)
+        .borderRadius(20)
         .backgroundColor(IosTheme.ROW_HOVER_BG)
         .justifyContent(FlexAlign.Center)
         .enabled(!this.disconnected && !this.creating)
@@ -195,7 +209,7 @@ export struct ThreadList {
         left: IosTheme.LIST_HORIZONTAL_PADDING,
         right: 16,
         top: 10,
-        bottom: 10,
+        bottom: 6,
       })
       .backgroundColor(IosTheme.SCREEN_BG);
 
@@ -255,6 +269,26 @@ export struct ThreadList {
         })
         .backgroundColor(IosTheme.SCREEN_BG);
       }
+
+      ThreadListFilterBar({
+        environments: this.filterEnvironments,
+        projects: this.filterProjects,
+        selectedEnvironmentKey: this.selectedEnvironmentKey,
+        selectedProjectKey: this.selectedProjectKey,
+        onSelectEnvironment: (key: string): void => {
+          this.selectedEnvironmentKey = key;
+          this.settledLimit = SETTLED_INITIAL_COUNT;
+          this.rebuildListData();
+        },
+        onSelectProject: (key: string): void => {
+          this.selectedProjectKey = key;
+          this.settledLimit = SETTLED_INITIAL_COUNT;
+          this.rebuildListData();
+        },
+        onResetFilters: (): void => {
+          this.resetSearchAndFilters();
+        },
+      });
 
       Divider()
         .strokeWidth('1px')

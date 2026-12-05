@@ -89,6 +89,7 @@ struct Index {
   @State threads: ThreadSummary[] = [];
   @State selectedThreadId: string = '';
   @State selectedThreadTitle: string = 'Thread';
+  @State selectedThreadProjectTitle: string = '';
   @State selectedThreadStatus: string = 'idle';
   @State messages: ThreadMessage[] = [];
   @State shellSynchronized: boolean = false;
@@ -424,6 +425,7 @@ struct Index {
         if (nextThreads[i].id === this.selectedThreadId) {
           this.selectedThreadTitle = nextThreads[i].title;
           this.selectedThreadStatus = nextThreads[i].status;
+          this.selectedThreadProjectTitle = nextThreads[i].projectTitle;
           break;
         }
       }
@@ -461,6 +463,7 @@ struct Index {
       if (this.threads[i].id === threadId) {
         this.selectedThreadTitle = this.threads[i].title;
         this.selectedThreadStatus = this.threads[i].status;
+        this.selectedThreadProjectTitle = this.threads[i].projectTitle;
         break;
       }
     }
@@ -909,6 +912,8 @@ struct Index {
                 threadId: this.selectedThreadId,
                 threadTitle: this.selectedThreadTitle,
                 threadStatus: this.selectedThreadStatus,
+                projectLabel: this.selectedThreadProjectTitle,
+                hostLabel: this.environmentLabel(),
                 messages: this.messages,
                 loading: this.threadLoading,
                 canStop: this.canStopThread,
@@ -924,6 +929,9 @@ struct Index {
                 },
                 onUpdateRuntimeMode: (mode: string): void => {
                   this.handleThreadUpdateRuntimeMode(mode);
+                },
+                onCreateThread: (): void => {
+                  this.handleCreateThread();
                 },
                 onSendMessage: async (text: string): Promise<void> => {
                   if (this.threadStore === null) {
@@ -971,6 +979,8 @@ struct Index {
                 threadId: this.selectedThreadId,
                 threadTitle: this.selectedThreadTitle,
                 threadStatus: this.selectedThreadStatus,
+                projectLabel: this.selectedThreadProjectTitle,
+                hostLabel: this.environmentLabel(),
                 messages: this.messages,
                 loading: this.threadLoading,
                 canStop: this.canStopThread,
@@ -986,6 +996,9 @@ struct Index {
                 },
                 onUpdateRuntimeMode: (mode: string): void => {
                   this.handleThreadUpdateRuntimeMode(mode);
+                },
+                onCreateThread: (): void => {
+                  this.handleCreateThread();
                 },
                 onBack: (): void => {
                   this.selectedThreadId = '';

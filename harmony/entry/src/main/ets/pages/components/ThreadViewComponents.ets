@@ -1,6 +1,6 @@
 import { ThreadMessage } from '../../state/ThreadStore';
-import { formatShortTimestamp } from '../../model/ViewModels';
 import { IosTheme } from './IosTheme';
+import { formatMessageTimestamp } from './ThreadListModel';
 import {
   MarkdownBlock,
   MarkdownInlineSpan,
@@ -279,7 +279,28 @@ export struct UserMessageBubble {
     if (this.message === null || this.message.createdAt.length === 0) {
       return '';
     }
-    return formatShortTimestamp(this.message.createdAt);
+    return formatMessageTimestamp(this.message.createdAt);
+  }
+
+  /** Two overlapping sheets read as the copy action under the bubble. */
+  @Builder
+  private CopyGlyph(color: string) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width(9)
+        .height(11)
+        .borderRadius(1.5)
+        .border({ width: 1.1, color: color })
+        .offset({ x: 2.2, y: -1.8 });
+      Column()
+        .width(9)
+        .height(11)
+        .borderRadius(1.5)
+        .border({ width: 1.1, color: color })
+        .offset({ x: -2.2, y: 1.8 });
+    }
+    .width(16)
+    .height(16);
   }
 
   build() {
@@ -302,10 +323,10 @@ export struct UserMessageBubble {
       .width('100%');
 
       if (this.isPending() || this.timeLabel().length > 0) {
-        Row({ space: 6 }) {
+        Row({ space: 8 }) {
           Blank();
           if (this.isPending()) {
-            Text('发送中…')
+            Text('Sending…')
               .fontSize(11)
               .fontColor(IosTheme.FOREGROUND_MUTED);
           }
@@ -313,6 +334,7 @@ export struct UserMessageBubble {
             Text(this.timeLabel())
               .fontSize(11)
               .fontColor(IosTheme.FOREGROUND_MUTED);
+            this.CopyGlyph(IosTheme.FOREGROUND_MUTED);
           }
         }
         .width('100%')
@@ -329,6 +351,8 @@ export struct ReasoningBlock {
   @Prop message: ThreadMessage | null = null;
   // Expansion is controlled by the parent so it survives the list's per-update reloads.
   @Prop expanded: boolean = false;
+  /** How long the answer that follows took; empty when the stamps are missing. */
+  @Prop durationText: string = '';
   onToggle: (id: string) => void = (_id: string): void => {};
 
   private reasoningText(): string {
@@ -345,20 +369,45 @@ export struct ReasoningBlock {
 
   private statusLabel(): string {
     if (this.isStreaming()) {
-      return '思考中…';
+      return 'Thinking…';
     }
-    return '思考过程';
+    if (this.durationText.length > 0) {
+      return `Worked for ${this.durationText}`;
+    }
+    return 'Worked';
+  }
+
+  /** A stroked chevron pointing right, like the iOS row. */
+  @Builder
+  private ChevronGlyph(color: string, size: number) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width(size * 0.45)
+        .height(1.3)
+        .borderRadius(1)
+        .backgroundColor(color)
+        .rotate({ angle: 45 })
+        .offset({ x: -size * 0.16, y: size * 0.12 });
+      Column()
+        .width(size * 0.45)
+        .height(1.3)
+        .borderRadius(1)
+        .backgroundColor(color)
+        .rotate({ angle: -45 })
+        .offset({ x: size * 0.16, y: size * 0.12 });
+    }
+    .width(size)
+    .height(size)
+    .rotate({ angle: -90 });
   }
 
   build() {
     Column({ space: 6 }) {
-      Row({ space: 6 }) {
-        Text(this.expanded ? '▼' : '▶')
-          .fontSize(10)
-          .fontColor(IosTheme.FOREGROUND_MUTED);
+      Row({ space: 8 }) {
         Text(this.statusLabel())
-          .fontSize(11)
+          .fontSize(13)
           .fontColor(IosTheme.FOREGROUND_MUTED);
+        this.ChevronGlyph(IosTheme.FOREGROUND_MUTED, 12);
       }
       .width('100%')
       .padding({ left: 4, right: 4, top: 4, bottom: 4 })
@@ -408,7 +457,64 @@ export struct AssistantMessageView {
       return '';
     }
     const ts: string = resolveAssistantTimestamp(this.message);
-    return ts.length > 0 ? formatShortTimestamp(ts) : '';
+    return ts.length > 0 ? formatMessageTimestamp(ts) : '';
+  }
+
+  /** Two overlapping sheets read as the copy action under the answer. */
+  @Builder
+  private CopyGlyph(color: string) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width(9)
+        .height(11)
+        .borderRadius(1.5)
+        .border({ width: 1.1, color: color })
+        .offset({ x: 2.2, y: -1.8 });
+      Column()
+        .width(9)
+        .height(11)
+        .borderRadius(1.5)
+        .border({ width: 1.1, color: color })
+        .offset({ x: -2.2, y: 1.8 });
+    }
+    .width(16)
+    .height(16);
+  }
+
+  /** A stem with two nodes reads as the branch action. */
+  @Builder
+  private BranchGlyph(color: string) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width(1.1)
+        .height(11)
+        .backgroundColor(color)
+        .offset({ x: -3, y: 0 });
+      Column()
+        .width(1.1)
+        .height(6)
+        .backgroundColor(color)
+        .offset({ x: 3, y: -2 });
+      Column()
+        .width(6)
+        .height(1.1)
+        .backgroundColor(color)
+        .offset({ x: 0, y: -4 });
+      Column()
+        .width(3.6)
+        .height(3.6)
+        .borderRadius(2)
+        .border({ width: 1.1, color: color })
+        .offset({ x: -3, y: -5 });
+      Column()
+        .width(3.6)
+        .height(3.6)
+        .borderRadius(2)
+        .border({ width: 1.1, color: color })
+        .offset({ x: 3, y: -5 });
+    }
+    .width(16)
+    .height(16);
   }
 
   build() {
@@ -416,7 +522,7 @@ export struct AssistantMessageView {
       MarkdownMessageContent({ text: this.displayText() });
 
       if (this.streaming() || this.timeLabel().length > 0) {
-        Row({ space: 8 }) {
+        Row({ space: 10 }) {
           if (this.streaming()) {
             Row({ space: 4 }) {
               Column()
@@ -424,7 +530,7 @@ export struct AssistantMessageView {
                 .height(6)
                 .borderRadius(3)
                 .backgroundColor(IosTheme.STATUS_SKY);
-              Text('生成中')
+              Text('Generating')
                 .fontSize(11)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(IosTheme.STATUS_SKY);
@@ -432,6 +538,8 @@ export struct AssistantMessageView {
             .alignItems(VerticalAlign.Center);
           }
           if (this.timeLabel().length > 0) {
+            this.CopyGlyph(IosTheme.FOREGROUND_MUTED);
+            this.BranchGlyph(IosTheme.FOREGROUND_MUTED);
             Text(this.timeLabel())
               .fontSize(11)
               .fontColor(IosTheme.FOREGROUND_MUTED);
@@ -482,34 +590,34 @@ export struct FloatingWorkingBar {
 
   build() {
     if (this.canStop || this.stopping || this.showScrollToBottom) {
-      Row({ space: 10 }) {
+      Row({ space: 8 }) {
         if (this.canStop || this.stopping) {
           Row({ space: 0 }) {
-            Row({ space: 6 }) {
+            Row({ space: 5 }) {
               LoadingProgress()
-                .width(14)
-                .height(14)
+                .width(12)
+                .height(12)
                 .color(IosTheme.FOREGROUND_MUTED);
-              Text(this.stopping ? '停止中…' : '运行中…')
+              Text(this.stopping ? 'Stopping…' : 'Working…')
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(IosTheme.FOREGROUND);
             }
-            .padding({ left: 14, right: 10 });
+            .padding({ left: 12, right: 8 });
 
             Column()
               .width('1px')
-              .height(16)
+              .height(14)
               .backgroundColor(IosTheme.BORDER);
 
             Row() {
-              Text(this.stopping ? '停止中' : '停止')
+              Text(this.stopping ? 'Stopping' : 'Stop')
                 .fontSize(12)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(IosTheme.DANGER_FG);
             }
-            .height(38)
-            .padding({ left: 12, right: 14 })
+            .height(34)
+            .padding({ left: 10, right: 12 })
             .justifyContent(FlexAlign.Center)
             .enabled(!this.stopping && !this.disconnected)
             .opacity(this.stopping || this.disconnected ? 0.5 : 1)
@@ -517,8 +625,8 @@ export struct FloatingWorkingBar {
               this.onStop();
             });
           }
-          .height(38)
-          .borderRadius(19)
+          .height(34)
+          .borderRadius(17)
           .backgroundColor('#F2FFFFFF')
           .border({ width: 1, color: IosTheme.BORDER })
           .shadow({ radius: 12, color: '#18000000', offsetX: 0, offsetY: 3 });
@@ -530,14 +638,14 @@ export struct FloatingWorkingBar {
               .fontSize(14)
               .fontWeight(FontWeight.Bold)
               .fontColor(IosTheme.FOREGROUND);
-            Text('回到底部')
+            Text('Scroll to bottom')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(IosTheme.FOREGROUND);
           }
-          .height(38)
-          .padding({ left: 12, right: 12 })
-          .borderRadius(19)
+          .height(34)
+          .padding({ left: 10, right: 10 })
+          .borderRadius(17)
           .backgroundColor('#F2FFFFFF')
           .border({ width: 1, color: IosTheme.BORDER })
           .shadow({ radius: 12, color: '#18000000', offsetX: 0, offsetY: 3 })
@@ -547,8 +655,9 @@ export struct FloatingWorkingBar {
           });
         }
       }
-      .justifyContent(FlexAlign.Center)
-      .padding({ left: 16, right: 16, bottom: 10 });
+      .width('100%')
+      .justifyContent(FlexAlign.End)
+      .padding({ left: 16, right: 12, bottom: 10 });
     }
   }
 }

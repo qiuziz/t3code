@@ -26,6 +26,7 @@ import {
 } from './components/ComposerModelControl';
 import { ComposerSurface, ComposerTokens } from './components/ComposerSurface';
 import { ModelPickerSheet } from './components/ModelPickerSheet';
+import { formatWorkedDuration } from './components/ThreadListModel';
 import {
   AssistantMessageView,
   FloatingWorkingBar,
@@ -47,6 +48,10 @@ export struct ThreadView {
   @Prop disconnected: boolean = false;
   @Prop errorMessage: string = '';
   @Prop showBackButton: boolean = false;
+  /** The project the thread belongs to; shown under the title. */
+  @Prop projectLabel: string = '';
+  /** The host the thread runs on; shown under the title. */
+  @Prop hostLabel: string = '';
 
   // TODO(W-C): Wire these props from ThreadStore / Index.ets; defaults preserve existing callers.
   @Prop modelOptions: ModelOptionItem[] = [];
@@ -79,6 +84,7 @@ export struct ThreadView {
   @State expandedReasoningIds: string[] = [];
 
   onBack: () => void = (): void => {};
+  onCreateThread: () => void = (): void => {};
   onSendMessage: (text: string) => Promise<void> = async (_text: string): Promise<void> => {};
   onSendFollowUp: ((text: string, mode: ComposerFollowUpBehavior) => Promise<void>) | null = null;
   onStopThread: () => Promise<void> = async (): Promise<void> => {};
@@ -97,6 +103,57 @@ export struct ThreadView {
   private readonly scroller: Scroller = new Scroller();
   private readonly messageDataSource: ThreadMessageDataSource = new ThreadMessageDataSource();
   private userScrolledUp: boolean = false;
+  // How long the answer that follows each reasoning block took.
+  private workedDurations: Map<string, string> = new Map<string, string>();
+
+  /** The project and host name iOS puts under the thread title. */
+  private subtitleText(): string {
+    const project: string = this.projectLabel.trim();
+    const host: string = this.hostLabel.trim();
+    if (project.length > 0 && host.length > 0) {
+      return `${project} · ${host}`;
+    }
+    if (project.length > 0) {
+      return project;
+    }
+    if (host.length > 0) {
+      return host;
+    }
+    return formatThreadStatusLabel(this.threadStatus);
+  }
+
+  /** The answer after the reasoning block carries the time the turn took. */
+  private findWorkedDuration(reasoningIndex: number): string {
+    for (let j: number = reasoningIndex + 1; j < this.messages.length; j++) {
+      const candidate: ThreadMessage = this.messages[j];
+      if (candidate.role === 'user') {
+        return '';
+      }
+      if (candidate.role !== 'assistant') {
+        continue;
+      }
+      const endAt: string = candidate.updatedAt !== undefined ? candidate.updatedAt : candidate.createdAt;
+      return formatWorkedDuration(candidate.createdAt, endAt);
+    }
+    return '';
+  }
+
+  private rebuildWorkedDurations(): void {
+    const next: Map<string, string> = new Map<string, string>();
+    for (let i: number = 0; i < this.messages.length; i++) {
+      const current: ThreadMessage = this.messages[i];
+      if (current.role !== 'reasoning') {
+        continue;
+      }
+      next.set(current.id, this.findWorkedDuration(i));
+    }
+    this.workedDurations = next;
+  }
+
+  private workedDurationFor(messageId: string): string {
+    const found: string | undefined = this.workedDurations.get(messageId);
+    return found !== undefined ? found : '';
+  }
 
   private isReasoningExpanded(id: string): boolean {
     return this.expandedReasoningIds.indexOf(id) >= 0;
@@ -124,6 +181,7 @@ export struct ThreadView {
   aboutToAppear(): void {
     this.localModelSelection = this.currentModelSelection;
     this.localRuntimeMode = this.runtimeMode;
+    this.rebuildWorkedDurations();
     this.messageDataSource.replaceData(this.messages);
     this.scrollToBottomDeferred();
   }
@@ -148,6 +206,7 @@ export struct ThreadView {
   }
 
   onMessagesUpdated(): void {
+    this.rebuildWorkedDurations();
     this.messageDataSource.replaceData(this.messages);
     if (this.messages.length === 0) {
       this.showScrollToBottom = false;
@@ -436,7 +495,7 @@ export struct ThreadView {
         });
       }
       .width('100%')
-      .alignItems(VerticalAlign.Bottom);
+      .alignItems(VerticalAlign.Center);
     }
     .width('100%');
   }
@@ -493,261 +552,389 @@ export struct ThreadView {
     return IosTheme.FOREGROUND_MUTED;
   }
 
+  /** The subtitle carries the status colour only when it has no project or host. */
+  private subtitleColor(): string {
+    if (this.projectLabel.trim().length > 0 || this.hostLabel.trim().length > 0) {
+      return IosTheme.FOREGROUND_MUTED;
+    }
+    return this.statusColor();
+  }
+
   @Builder
-  private BackChevronIcon() {
-    Text('‹')
-      .fontSize(28)
-      .fontWeight(FontWeight.Regular)
-      .fontColor(IosTheme.FOREGROUND)
-      .lineHeight(28);
+  private SidebarPanelIcon() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column()
+        .width(17)
+        .height(13)
+        .borderRadius(3)
+        .border({ width: 1.3, color: IosTheme.FOREGROUND })
+        .offset({ x: 0, y: 0 });
+      Column()
+        .width(1.2)
+        .height(11)
+        .backgroundColor(IosTheme.FOREGROUND)
+        .offset({ x: 5.5, y: 1 });
+      Column()
+        .width(3)
+        .height(1)
+        .backgroundColor(IosTheme.FOREGROUND)
+        .offset({ x: 1.5, y: 3 });
+      Column()
+        .width(3)
+        .height(1)
+        .backgroundColor(IosTheme.FOREGROUND)
+        .offset({ x: 1.5, y: 5.8 });
+      Column()
+        .width(3)
+        .height(1)
+        .backgroundColor(IosTheme.FOREGROUND)
+        .offset({ x: 1.5, y: 8.6 });
+    }
+    .width(18)
+    .height(14);
+  }
+
+  /** A rounded square with a pencil crossing its corner reads as compose. */
+  @Builder
+  private ComposeIcon() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column()
+        .width(15)
+        .height(15)
+        .borderRadius(4)
+        .border({ width: 1.4, color: IosTheme.FOREGROUND })
+        .offset({ x: 1, y: 1 });
+      Column()
+        .width(1.6)
+        .height(9)
+        .borderRadius(1)
+        .backgroundColor(IosTheme.FOREGROUND)
+        .rotate({ angle: 45 })
+        .offset({ x: 9, y: 4 });
+    }
+    .width(18)
+    .height(18);
+  }
+
+  private readonly gearTeeth: number[] = [0, 60, 120, 180, 240, 300];
+
+  private gearToothX(angle: number): number {
+    return Math.sin((angle * Math.PI) / 180) * 10;
+  }
+
+  private gearToothY(angle: number): number {
+    return -Math.cos((angle * Math.PI) / 180) * 10;
+  }
+
+  /** A toothed ring reads as the floating settings button. */
+  @Builder
+  private GearGlyph() {
+    Stack({ alignContent: Alignment.Center }) {
+      ForEach(
+        this.gearTeeth,
+        (angle: number) => {
+          Column()
+            .width(3.4)
+            .height(6)
+            .borderRadius(1)
+            .backgroundColor('#FFFFFF')
+            .offset({ x: this.gearToothX(angle), y: this.gearToothY(angle) })
+            .rotate({ angle: angle });
+        },
+        (angle: number): string => `${angle}`,
+      );
+      Column()
+        .width(20)
+        .height(20)
+        .borderRadius(10)
+        .border({ width: 6, color: '#FFFFFF' });
+    }
+    .width(24)
+    .height(24);
   }
 
   build() {
-    Column() {
-      // iOS-style AppBar: back chevron + title/status + More menu
-      Row({ space: 8 }) {
-        if (this.showBackButton) {
-          Row() {
-            this.BackChevronIcon();
+    Stack({ alignContent: Alignment.BottomEnd }) {
+      Column() {
+        // iOS-style AppBar: sidebar toggle + title/subtitle + compose + More menu
+        Row({ space: 8 }) {
+          if (this.showBackButton) {
+            Row() {
+              this.SidebarPanelIcon();
+            }
+            .width(40)
+            .height(40)
+            .borderRadius(20)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              // The single column layout uses this button to leave the thread.
+              this.onBack();
+            });
           }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
+
+          Column({ space: 1 }) {
+            Text(this.threadTitle.length > 0 ? this.threadTitle : 'Thread')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(IosTheme.FOREGROUND)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%');
+            Text(this.subtitleText())
+              .fontSize(12)
+              .fontColor(this.subtitleColor())
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%');
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start);
+
+          Row() {
+            this.ComposeIcon();
+          }
+          .width(40)
+          .height(40)
+          .borderRadius(20)
+          .backgroundColor(IosTheme.ROW_HOVER_BG)
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
           .onClick(() => {
-            this.onBack();
+            this.onCreateThread();
           });
-        }
 
-        Column({ space: 1 }) {
-          Text(this.threadTitle.length > 0 ? this.threadTitle : 'Thread')
-            .fontSize(17)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(IosTheme.FOREGROUND)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%');
-          Text(formatThreadStatusLabel(this.threadStatus))
-            .fontSize(12)
-            .fontColor(this.statusColor())
-            .width('100%');
+          Row() {
+            Text('···')
+              .fontSize(18)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(IosTheme.FOREGROUND);
+          }
+          .width(40)
+          .height(40)
+          .borderRadius(20)
+          .backgroundColor(IosTheme.ROW_HOVER_BG)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .bindMenu(this.buildMoreMenu());
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-
-        Row() {
-          Text('···')
-            .fontSize(18)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(IosTheme.FOREGROUND);
-        }
-        .width(36)
-        .height(36)
-        .borderRadius(18)
-        .backgroundColor(IosTheme.ROW_HOVER_BG)
-        .justifyContent(FlexAlign.Center)
-        .bindMenu(this.buildMoreMenu());
-      }
-      .padding({ left: this.showBackButton ? 8 : 16, right: 14, top: 8, bottom: 8 })
-      .width('100%')
-      .backgroundColor(IosTheme.SCREEN_BG);
-
-      Divider()
-        .strokeWidth('1px')
-        .color(IosTheme.BORDER_SUBTLE);
-
-      if (this.disconnected) {
-        Row({ space: 8 }) {
-          Text('Disconnected. Tap Reconnect to resume live messages')
-            .fontSize(12)
-            .fontColor(IosTheme.WARNING_FG)
-            .layoutWeight(1);
-          Button('Reconnect')
-            .height(26)
-            .fontSize(12)
-            .backgroundColor(IosTheme.WARNING_FG)
-            .fontColor(IosTheme.PRIMARY_FOREGROUND)
-            .onClick(() => {
-              this.onReconnect();
-            });
-        }
-        .padding({ left: 16, right: 14, top: 6, bottom: 6 })
+        .padding({ left: 12, right: 14, top: 6, bottom: 6 })
         .width('100%')
-        .backgroundColor(IosTheme.WARNING_BG)
-        .onClick(() => {
-          this.onReconnect();
-        });
-      }
+        .backgroundColor(IosTheme.SCREEN_BG);
 
-      if (this.combinedError().length > 0) {
-        Row({ space: 8 }) {
-          Text(this.combinedError())
-            .fontSize(12)
-            .fontColor(IosTheme.DANGER_FG)
-            .copyOption(CopyOptions.LocalDevice)
-            .layoutWeight(1);
-          if (this.disconnected) {
-            Text('Reconnect')
+        Divider()
+          .strokeWidth('1px')
+          .color(IosTheme.BORDER_SUBTLE);
+
+        if (this.disconnected) {
+          Row({ space: 8 }) {
+            Text('Disconnected. Tap Reconnect to resume live messages')
               .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(IosTheme.PRIMARY)
+              .fontColor(IosTheme.WARNING_FG)
+              .layoutWeight(1);
+            Button('Reconnect')
+              .height(26)
+              .fontSize(12)
+              .backgroundColor(IosTheme.WARNING_FG)
+              .fontColor(IosTheme.PRIMARY_FOREGROUND)
               .onClick(() => {
                 this.onReconnect();
               });
-          } else if (this.localError.length > 0) {
-            Text('✕')
+          }
+          .padding({ left: 16, right: 14, top: 6, bottom: 6 })
+          .width('100%')
+          .backgroundColor(IosTheme.WARNING_BG)
+          .onClick(() => {
+            this.onReconnect();
+          });
+        }
+
+        if (this.combinedError().length > 0) {
+          Row({ space: 8 }) {
+            Text(this.combinedError())
               .fontSize(12)
               .fontColor(IosTheme.DANGER_FG)
-              .padding(4)
-              .onClick(() => {
-                this.localError = '';
-              });
-          }
-        }
-        .padding({ left: 16, right: 14, top: 6, bottom: 6 })
-        .width('100%')
-        .backgroundColor(IosTheme.DANGER_BG);
-      }
-
-      // Message feed + FloatingWorkingControl overlay
-      Stack({ alignContent: Alignment.Bottom }) {
-        Column() {
-          if (this.hasMoreHistory) {
-            Row() {
-              Button('Load older messages')
-                .height(28)
+              .copyOption(CopyOptions.LocalDevice)
+              .layoutWeight(1);
+            if (this.disconnected) {
+              Text('Reconnect')
                 .fontSize(12)
-                .backgroundColor(IosTheme.ROW_HOVER_BG)
-                .fontColor(IosTheme.FOREGROUND_MUTED)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(IosTheme.PRIMARY)
                 .onClick(() => {
-                  this.onLoadOlderHistory();
+                  this.onReconnect();
+                });
+            } else if (this.localError.length > 0) {
+              Text('✕')
+                .fontSize(12)
+                .fontColor(IosTheme.DANGER_FG)
+                .padding(4)
+                .onClick(() => {
+                  this.localError = '';
                 });
             }
-            .width('100%')
-            .justifyContent(FlexAlign.Center)
-            .padding({ top: 8, bottom: 4 });
           }
+          .padding({ left: 16, right: 14, top: 6, bottom: 6 })
+          .width('100%')
+          .backgroundColor(IosTheme.DANGER_BG);
+        }
 
-          if (this.loading && this.messages.length === 0) {
-            Column({ space: 8 }) {
-              LoadingProgress()
-                .width(24)
-                .height(24)
-                .color(IosTheme.FOREGROUND_MUTED);
-              Text('Loading thread…')
-                .fontSize(14)
-                .fontColor(IosTheme.FOREGROUND_MUTED);
+        // Message feed + FloatingWorkingControl overlay
+        Stack({ alignContent: Alignment.Bottom }) {
+          Column() {
+            if (this.hasMoreHistory) {
+              Row() {
+                Button('Load older messages')
+                  .height(28)
+                  .fontSize(12)
+                  .backgroundColor(IosTheme.ROW_HOVER_BG)
+                  .fontColor(IosTheme.FOREGROUND_MUTED)
+                  .onClick(() => {
+                    this.onLoadOlderHistory();
+                  });
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .padding({ top: 8, bottom: 4 });
             }
-            .width('100%')
-            .layoutWeight(1)
-            .justifyContent(FlexAlign.Center);
-          } else if (this.messages.length === 0) {
-            Column({ space: 6 }) {
-              Text('No messages yet')
-                .fontSize(16)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(IosTheme.FOREGROUND);
-              Text('Ask anything below to inspect the repo, run commands, or continue the task')
-                .fontSize(13)
-                .fontColor(IosTheme.FOREGROUND_MUTED)
-                .textAlign(TextAlign.Center);
-            }
-            .width('100%')
-            .layoutWeight(1)
-            .justifyContent(FlexAlign.Center)
-            .padding(28);
-          } else {
-            List({ space: 8, scroller: this.scroller }) {
-              LazyForEach(
-                this.messageDataSource,
-                (msg: ThreadMessage) => {
-                  ListItem() {
-                    if (msg.role === 'system') {
-                      SystemMessageView({ message: msg });
-                    } else if (msg.role === 'user') {
-                      UserMessageBubble({ message: msg });
-                    } else if (msg.role === 'reasoning') {
-                      ReasoningBlock({
-                        message: msg,
-                        expanded: this.isReasoningExpanded(msg.id),
-                        onToggle: (id: string): void => {
-                          this.toggleReasoning(id);
-                        },
-                      });
-                    } else {
-                      AssistantMessageView({ message: msg });
-                    }
-                  };
-                },
-                (msg: ThreadMessage): string => `${msg.id}:${msg.pending ? '1' : '0'}:${msg.text}`,
-              );
 
-              // Reserve clearance under the final message for the floating working/scroll bar.
-              ListItem() {
-                Column()
-                  .width('100%')
-                  .height(this.canStop || this.stopping || this.showScrollToBottom ? 48 : 8);
-              };
+            if (this.loading && this.messages.length === 0) {
+              Column({ space: 8 }) {
+                LoadingProgress()
+                  .width(24)
+                  .height(24)
+                  .color(IosTheme.FOREGROUND_MUTED);
+                Text('Loading thread…')
+                  .fontSize(14)
+                  .fontColor(IosTheme.FOREGROUND_MUTED);
+              }
+              .width('100%')
+              .layoutWeight(1)
+              .justifyContent(FlexAlign.Center);
+            } else if (this.messages.length === 0) {
+              Column({ space: 6 }) {
+                Text('No messages yet')
+                  .fontSize(16)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(IosTheme.FOREGROUND);
+                Text('Ask anything below to inspect the repo, run commands, or continue the task')
+                  .fontSize(13)
+                  .fontColor(IosTheme.FOREGROUND_MUTED)
+                  .textAlign(TextAlign.Center);
+              }
+              .width('100%')
+              .layoutWeight(1)
+              .justifyContent(FlexAlign.Center)
+              .padding(28);
+            } else {
+              List({ space: 8, scroller: this.scroller }) {
+                LazyForEach(
+                  this.messageDataSource,
+                  (msg: ThreadMessage) => {
+                    ListItem() {
+                      if (msg.role === 'system') {
+                        SystemMessageView({ message: msg });
+                      } else if (msg.role === 'user') {
+                        UserMessageBubble({ message: msg });
+                      } else if (msg.role === 'reasoning') {
+                        ReasoningBlock({
+                          message: msg,
+                          expanded: this.isReasoningExpanded(msg.id),
+                          durationText: this.workedDurationFor(msg.id),
+                          onToggle: (id: string): void => {
+                            this.toggleReasoning(id);
+                          },
+                        });
+                      } else {
+                        AssistantMessageView({ message: msg });
+                      }
+                    };
+                  },
+                  (msg: ThreadMessage): string => `${msg.id}:${msg.pending ? '1' : '0'}:${this.workedDurationFor(msg.id)}:${msg.text}`,
+                );
+
+                // Reserve clearance under the final message for the floating working/scroll bar.
+                ListItem() {
+                  Column()
+                    .width('100%')
+                    .height(this.canStop || this.stopping || this.showScrollToBottom ? 48 : 8);
+                };
+              }
+              .width('100%')
+              .layoutWeight(1)
+              .padding({ left: 16, right: 16, top: 12, bottom: 4 })
+              .backgroundColor(IosTheme.SCREEN_BG)
+              .edgeEffect(EdgeEffect.Spring)
+              .onScrollFrameBegin((offset: number, state: ScrollState): OnScrollFrameBeginHandlerResult => {
+                if (offset < -2 && state !== ScrollState.Idle) {
+                  this.userScrolledUp = true;
+                }
+                return { offsetRemain: offset };
+              })
+              .onScrollIndex((_start: number, end: number) => {
+                if (this.messages.length === 0) {
+                  return;
+                }
+                if (this.userScrolledUp && end < this.messages.length - 1) {
+                  this.isAtBottom = false;
+                  this.showScrollToBottom = true;
+                }
+              })
+              .onReachEnd(() => {
+                this.userScrolledUp = false;
+                this.isAtBottom = true;
+                this.showScrollToBottom = false;
+              })
+              .onAreaChange((_oldArea: Area, _newArea: Area) => {
+                // Keep the latest message visible above the keyboard when the viewport shrinks.
+                if (this.isAtBottom && !this.userScrolledUp && this.messages.length > 0) {
+                  this.scrollToBottomNow();
+                }
+              });
             }
-            .width('100%')
-            .layoutWeight(1)
-            .padding({ left: 16, right: 16, top: 12, bottom: 4 })
-            .backgroundColor(IosTheme.SCREEN_BG)
-            .edgeEffect(EdgeEffect.Spring)
-            .onScrollFrameBegin((offset: number, state: ScrollState): OnScrollFrameBeginHandlerResult => {
-              if (offset < -2 && state !== ScrollState.Idle) {
-                this.userScrolledUp = true;
-              }
-              return { offsetRemain: offset };
-            })
-            .onScrollIndex((_start: number, end: number) => {
-              if (this.messages.length === 0) {
-                return;
-              }
-              if (this.userScrolledUp && end < this.messages.length - 1) {
-                this.isAtBottom = false;
-                this.showScrollToBottom = true;
-              }
-            })
-            .onReachEnd(() => {
-              this.userScrolledUp = false;
-              this.isAtBottom = true;
-              this.showScrollToBottom = false;
-            })
-            .onAreaChange((_oldArea: Area, _newArea: Area) => {
-              // Keep the latest message visible above the keyboard when the viewport shrinks.
-              if (this.isAtBottom && !this.userScrolledUp && this.messages.length > 0) {
-                this.scrollToBottomNow();
-              }
-            });
           }
+          .width('100%')
+          .height('100%')
+          .backgroundColor(IosTheme.SCREEN_BG);
+
+          FloatingWorkingBar({
+            canStop: this.canStop,
+            stopping: this.stopping,
+            disconnected: this.disconnected,
+            showScrollToBottom: this.showScrollToBottom,
+            onStop: (): void => {
+              this.handleStop();
+            },
+            onScrollToBottom: (): void => {
+              this.handleScrollToBottomAction();
+            },
+          });
         }
         .width('100%')
-        .height('100%')
-        .backgroundColor(IosTheme.SCREEN_BG);
-
-        FloatingWorkingBar({
-          canStop: this.canStop,
-          stopping: this.stopping,
-          disconnected: this.disconnected,
-          showScrollToBottom: this.showScrollToBottom,
-          onStop: (): void => {
-            this.handleStop();
-          },
-          onScrollToBottom: (): void => {
-            this.handleScrollToBottomAction();
-          },
-        });
-      }
-      .width('100%')
-      .layoutWeight(1);
+        .layoutWeight(1);
 
       ComposerSurface({
         usesLargeControls: this.usesLargeControls,
       }) {
         this.ComposerContent();
       }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(IosTheme.SCREEN_BG);
+
+      // The floating settings button sits above the composer, bottom right.
+      Row() {
+        this.GearGlyph();
+      }
+      .width(44)
+      .height(44)
+      .borderRadius(22)
+      .backgroundColor('#738E8E93')
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .margin({ right: 12, bottom: 84 })
+      .bindMenu(this.buildMoreMenu());
     }
     .width('100%')
     .height('100%')

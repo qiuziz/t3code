@@ -32,6 +32,8 @@ export interface ThreadSummary {
   environmentId: string;
   environmentLabel: string;
   branch: string;
+  /** The provider instance the thread runs on; empty when the shell named none. */
+  providerInstanceId: string;
   pinnedAt: string;
   settledOverride: string;
   settledAt: string;
@@ -124,6 +126,8 @@ export interface ThreadMessage {
   role: ThreadMessageRole;
   text: string;
   createdAt: string;
+  /** When the message last changed; absent on optimistic sends. */
+  updatedAt?: string;
   pending: boolean;
 }
 
@@ -196,6 +200,7 @@ interface RawShellThread {
   updatedAt?: string;
   status?: string;
   projectId?: string;
+  providerInstanceId?: string;
   modelSelection?: object;
   runtimeMode?: string;
   interactionMode?: string;
@@ -510,6 +515,7 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
     environmentId: project !== undefined ? safeString(project.environmentId) : '',
     environmentLabel: project !== undefined ? safeString(project.environmentLabel) : '',
     branch: safeString(raw.branch),
+    providerInstanceId: safeString(raw.providerInstanceId),
     pinnedAt: safeString(raw.pinnedAt),
     settledOverride: safeString(raw.settledOverride),
     settledAt: safeString(raw.settledAt),
@@ -565,6 +571,7 @@ function extractTurnItemAsMessage(
   const createdAt: string = typeof rawItem.createdAt === 'string'
     ? rawItem.createdAt
     : (typeof rawItem.updatedAt === 'string' ? rawItem.updatedAt : fallbackCreatedAt);
+  const updatedAt: string = typeof rawItem.updatedAt === 'string' ? rawItem.updatedAt : createdAt;
   if (itemType === 'user_message') {
     const id: string = typeof rawItem.messageId === 'string' && rawItem.messageId.length > 0
       ? rawItem.messageId
@@ -575,7 +582,7 @@ function extractTurnItemAsMessage(
     const text: string = typeof rawItem.text === 'string' && rawItem.text.length > 0
       ? rawItem.text
       : (messageTextById.get(id) ?? '');
-    return { id: id, role: 'user', text: text, createdAt: createdAt, pending: false };
+    return { id: id, role: 'user', text: text, createdAt: createdAt, updatedAt: updatedAt, pending: false };
   }
   if (itemType === 'assistant_message') {
     const id: string = typeof rawItem.messageId === 'string' && rawItem.messageId.length > 0
@@ -592,6 +599,7 @@ function extractTurnItemAsMessage(
       role: 'assistant',
       text: text,
       createdAt: createdAt,
+      updatedAt: updatedAt,
       pending: rawItem.streaming === true,
     };
   }
@@ -606,6 +614,7 @@ function extractTurnItemAsMessage(
       role: 'assistant',
       text: markdown,
       createdAt: createdAt,
+      updatedAt: updatedAt,
       pending: rawItem.streaming === true,
     };
   }
@@ -617,7 +626,7 @@ function extractTurnItemAsMessage(
     if (id.length === 0 || detail.length === 0) {
       return null;
     }
-    return { id: id, role: 'system', text: `错误：${detail}`, createdAt: createdAt, pending: false };
+    return { id: id, role: 'system', text: `错误：${detail}`, createdAt: createdAt, updatedAt: updatedAt, pending: false };
   }
   if (itemType === 'system_notice') {
     const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
@@ -625,7 +634,7 @@ function extractTurnItemAsMessage(
     if (id.length === 0 || detail.length === 0) {
       return null;
     }
-    return { id: id, role: 'system', text: detail, createdAt: createdAt, pending: false };
+    return { id: id, role: 'system', text: detail, createdAt: createdAt, updatedAt: updatedAt, pending: false };
   }
   if (itemType === 'reasoning') {
     const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
@@ -639,6 +648,7 @@ function extractTurnItemAsMessage(
       role: 'reasoning',
       text: text,
       createdAt: createdAt,
+      updatedAt: updatedAt,
       pending: streaming,
     };
   }
@@ -1951,11 +1961,13 @@ export class ThreadStore {
         const role: ThreadMessageRole = normalizeMessageRole(m.role);
         const streaming: boolean = m.streaming === true;
         const pending: boolean = role === 'user' ? false : streaming;
+        const messageCreatedAt: string = typeof m.createdAt === 'string' ? m.createdAt : '';
         this.upsertMessage({
           id: m.id,
           role: role,
           text: typeof m.text === 'string' ? m.text : '',
-          createdAt: typeof m.createdAt === 'string' ? m.createdAt : '',
+          createdAt: messageCreatedAt,
+          updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : messageCreatedAt,
           pending: pending,
         });
       }
@@ -1990,11 +2002,13 @@ export class ThreadStore {
       const role: ThreadMessageRole = normalizeMessageRole(msg.role);
       const streaming: boolean = msg.streaming === true;
       const pending: boolean = role === 'user' ? false : streaming;
+      const eventCreatedAt: string = typeof msg.createdAt === 'string' ? msg.createdAt : occurredAt;
       this.upsertMessage({
         id: msg.id,
         role: role,
         text: typeof msg.text === 'string' ? msg.text : '',
-        createdAt: typeof msg.createdAt === 'string' ? msg.createdAt : occurredAt,
+        createdAt: eventCreatedAt,
+        updatedAt: typeof msg.updatedAt === 'string' ? msg.updatedAt : eventCreatedAt,
         pending: pending,
       });
       return true;
