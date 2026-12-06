@@ -218,22 +218,22 @@ interface AntigravityProviderOptions {
     EffectAcpErrors.AcpError | ProviderSetupError | AntigravityProbeIncompatibility
   >;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
-    /**
-     * The account this provider's token file holds and the account the ACP process actually
-     * authenticated as. agy prefers the shared OS keyring when it can read it, so a disagreement
-     * means the session left this provider's sign-in.
-     */
-    readonly accountIdentity?: {
-      readonly expectedEmail: Effect.Effect<string | undefined>;
-      readonly observedEmail: Effect.Effect<string | undefined>;
-    };
-    readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
-    readonly invalidateUsageCache?: Effect.Effect<void>;
-    readonly clearUsageHold?: Effect.Effect<void>;
-    readonly clearUsage?: Effect.Effect<void>;
-    readonly resolveMaintenance?: Effect.Effect<ProviderMaintenanceCapabilities>;
-    /** Republishes the snapshot when something `stampIdentity` reads besides the draft changes. */
-    readonly snapshotInputChanges?: Stream.Stream<unknown>;
+  /**
+   * The account this provider's token file holds and the account the ACP process actually
+   * authenticated as. agy prefers the shared OS keyring when it can read it, so a disagreement
+   * means the session left this provider's sign-in.
+   */
+  readonly accountIdentity?: {
+    readonly expectedEmail: Effect.Effect<string | undefined>;
+    readonly observedEmail: Effect.Effect<string | undefined>;
+  };
+  readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
+  readonly invalidateUsageCache?: Effect.Effect<void>;
+  readonly clearUsageHold?: Effect.Effect<void>;
+  readonly clearUsage?: Effect.Effect<void>;
+  readonly resolveMaintenance?: Effect.Effect<ProviderMaintenanceCapabilities>;
+  /** Republishes the snapshot when something `stampIdentity` reads besides the draft changes. */
+  readonly snapshotInputChanges?: Stream.Stream<unknown>;
   readonly auth?: { readonly type: string; readonly label: string };
   /** Modes the last session advertised, saved because initialize alone does not report them. */
   readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;

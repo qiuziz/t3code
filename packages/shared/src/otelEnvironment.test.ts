@@ -222,22 +222,21 @@ describe("OtelEnvironment", () => {
 
 describe("isRelayTracingEnabled", () => {
   it("is always false so relay traces never leave this build", () => {
-      assert.isFalse(OtelEnvironment.isRelayTracingEnabled({}));
-      assert.isFalse(
-        OtelEnvironment.isRelayTracingEnabled({
-          T3CODE_TELEMETRY_ENABLED: "true",
-          OTEL_SDK_DISABLED: "false",
-          T3CODE_OTEL_SDK_DISABLED: "false",
-        }),
-      );
-      assert.isFalse(
-        OtelEnvironment.isRelayTracingEnabled({
-          OTEL_SDK_DISABLED: "true",
-          T3CODE_OTEL_SDK_DISABLED: "false",
-        }),
-      );
-    });
-
+    assert.isFalse(OtelEnvironment.isRelayTracingEnabled({}));
+    assert.isFalse(
+      OtelEnvironment.isRelayTracingEnabled({
+        T3CODE_TELEMETRY_ENABLED: "true",
+        OTEL_SDK_DISABLED: "false",
+        T3CODE_OTEL_SDK_DISABLED: "false",
+      }),
+    );
+    assert.isFalse(
+      OtelEnvironment.isRelayTracingEnabled({
+        OTEL_SDK_DISABLED: "true",
+        T3CODE_OTEL_SDK_DISABLED: "false",
+      }),
+    );
+  });
 
   it.effect("product opt-out beats SDK enable without disabling user-configured tracing", () =>
     Effect.gen(function* () {
