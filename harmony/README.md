@@ -6,8 +6,9 @@
 
 ## 状态
 
-- **M0**：工程骨架 + 模拟器已跑通（qiuz1，`t3code_fold` / API 26）。
-- **进行中**：M1 连接、签名测试包、指定设备发布 manifest（见编排线程）。
+- **已交付 0.1.0（versionCode 1000000）**：device-test 签名 HAP + 已签名的企业 manifest + 安装页 + 二维码。
+- 协议层、认证层、状态层、列表/会话页均已接通真实 T3 Server（配对 → token → WebSocket → 会话 → 消息流）。
+- 签名与发布的完整命令见 [`docs/SESSION_HANDOFF_2026-12-04.md`](docs/SESSION_HANDOFF_2026-12-04.md)。
 
 ## 结构
 
@@ -41,7 +42,15 @@ npx -y @deveco/deveco-cli@stable emulator start t3code_fold
 npx -y @deveco/deveco-cli@stable run --device 127.0.0.1:5555 --build-mode debug
 ```
 
-hvigor：在已设置 `DEVECO_SDK_HOME` 时可用 `./hvigorw assembleHap`。
+hvigor：仓库里没有 `hvigorw` wrapper，用 DevEco 自带的：
+
+```bash
+export DEVECO_SDK_HOME=/Applications/DevEco-Studio.app/Contents/sdk
+export PATH=/Applications/DevEco-Studio.app/Contents/tools/node/bin:$PATH
+/Applications/DevEco-Studio.app/Contents/tools/hvigor/bin/hvigorw assembleHap
+```
+
+`assembleHap` 不会签名（`build-profile.json5` 的 `signingConfigs` 为空），签名与 manifest 步骤见交接文档。
 
 ## 签名（不入库）
 
@@ -60,4 +69,6 @@ hvigor：在已设置 `DEVECO_SDK_HOME` 时可用 `./hvigorw assembleHap`。
 
 ## 规划
 
-M0 连接 T3 Server → M1 线程/审批 → M2 Push/语音 → M3 Diff/终端/体验对齐。全量工期见交接文档。
+已交付：M0 工程骨架 + M1 连接/会话/列表/消息流 + 指定设备发布测试包。
+
+未交付：Push、语音输入、Diff/终端视图、附件上传、左滑手势、底部 tab 栏、深色主题。全量工期见交接文档。

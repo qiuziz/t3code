@@ -469,11 +469,6 @@ export struct ModelPickerSheet {
                 .fontSize(14)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(IosTheme.FOREGROUND_MUTED);
-              if (this.modelOptions.length === 0) {
-                Text('模型列表将在 ThreadStore.modelOptions 接入后显示')
-                  .fontSize(12)
-                  .fontColor(IosTheme.FOREGROUND_TERTIARY);
-              }
             }
             .width('100%')
             .padding({ top: 36, bottom: 24, left: 24, right: 24 })

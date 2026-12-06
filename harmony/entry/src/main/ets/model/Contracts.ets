@@ -127,6 +127,7 @@ export function decodeWebSocketTicketResult(raw: object): WebSocketTicketResult 
   };
 }
 
+/** Bound for a later milestone; no caller reaches it yet. */
 export function decodeShellStreamItem(raw: object): ShellStreamItem {
   const wire: ShellStreamItem = raw as ShellStreamItem;
   return {
@@ -139,6 +140,7 @@ export function decodeShellStreamItem(raw: object): ShellStreamItem {
   };
 }
 
+/** Bound for a later milestone; no caller reaches it yet. */
 export function decodeThreadStreamItem(raw: object): ThreadStreamItem {
   const wire: ThreadStreamItem = raw as ThreadStreamItem;
   return {

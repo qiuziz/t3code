@@ -57,7 +57,7 @@ export class DpopSigner {
       if (cached !== undefined) {
         return cached;
       }
-      throw new Error('DPoP 私钥无法在新进程中恢复，需要重新配对（等待 Crypto 提供 JWK 导入）');
+      throw new Error('The DPoP private key cannot be restored in a new process; pair again (waiting for Crypto to import a JWK)');
     }
     const keyPair: DpopKeyPair = await generateDpopKeyPair();
     return new DpopSigner(keyPair);

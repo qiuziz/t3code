@@ -16,6 +16,8 @@ const METHOD_GET_OLDER_SETTLED_THREADS: string = 'orchestration.getOlderSettledT
 const METHOD_DISPATCH_COMMAND: string = 'orchestration.dispatchCommand';
 const METHOD_FORCE_STOP_THREAD: string = 'orchestration.forceStopThread';
 const METHOD_LAUNCH_THREAD: string = 'orchestration.launchThread';
+/** Older messages are only reachable once the HTTP history endpoint is wired in. */
+const HISTORY_PAGING_SUPPORTED: boolean = false;
 // The only wire route to the provider + model catalog; `server.getSettings` has no models.
 const METHOD_GET_CONFIG: string = 'server.getConfig';
 const METHOD_ENSURE_SCRATCH: string = 'projects.ensureScratch';
@@ -486,7 +488,7 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
   }
   const title: string = typeof raw.title === 'string' && raw.title.trim().length > 0
     ? raw.title
-    : '未命名会话';
+    : 'Untitled thread';
   const updatedAt: string = safeString(raw.updatedAt);
   const status: string = typeof raw.status === 'string' && raw.status.length > 0 ? raw.status : 'idle';
   const projectId: string = safeString(raw.projectId);
@@ -626,7 +628,7 @@ function extractTurnItemAsMessage(
     if (id.length === 0 || detail.length === 0) {
       return null;
     }
-    return { id: id, role: 'system', text: `错误：${detail}`, createdAt: createdAt, updatedAt: updatedAt, pending: false };
+    return { id: id, role: 'system', text: `Error: ${detail}`, createdAt: createdAt, updatedAt: updatedAt, pending: false };
   }
   if (itemType === 'system_notice') {
     const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
@@ -896,7 +898,7 @@ function selectionIsOffered(options: ModelOption[], selection: ModelSelection): 
 function titleSeedFrom(text: string): string {
   const collapsed: string = text.replace(/\s+/g, ' ').trim();
   if (collapsed.length === 0) {
-    return '新会话';
+    return 'New thread';
   }
   return collapsed.length > 40 ? `${collapsed.substring(0, 40)}…` : collapsed;
 }
@@ -951,7 +953,7 @@ export class ThreadStore {
 
   async start(): Promise<void> {
     if (this.closed) {
-      throw new Error('ThreadStore 已关闭');
+      throw new Error('The thread store is closed');
     }
     if (this.shellSubscription !== null) {
       this.shellSubscription.interrupt();
@@ -1010,7 +1012,7 @@ export class ThreadStore {
       if (this.closed || this.shellSubscription !== sub) {
         return;
       }
-      this.emitError(`线程列表订阅中断：${formatErrorMessage(caught)}`);
+      this.emitError(`The thread list subscription dropped: ${formatErrorMessage(caught)}`);
     });
   }
 
@@ -1059,7 +1061,6 @@ export class ThreadStore {
       for (let i: number = 0; i < rows.length; i++) {
         const row: RawShellThread = rows[i];
         this.rememberShellThreadHint(row);
-        this.captureLaunchDefaultsFromThread(row);
         const summary: ThreadSummary | null = toThreadSummary(row, this.shellLaunchProjects);
         if (summary !== null && isListedShellThread(row)) {
           this.threadMap.set(summary.id, summary);
@@ -1085,7 +1086,7 @@ export class ThreadStore {
       }
       this.emitThreadsChanged();
     } catch (caught) {
-      this.emitError(`加载更早会话失败：${formatErrorMessage(caught as Object)}`);
+      this.emitError(`Failed to load older threads: ${formatErrorMessage(caught as Object)}`);
     } finally {
       this.loadingOlderSettled = false;
     }
@@ -1132,7 +1133,7 @@ export class ThreadStore {
 
   async openThread(threadId: string): Promise<void> {
     if (this.closed) {
-      throw new Error('ThreadStore 已关闭');
+      throw new Error('The thread store is closed');
     }
     this.openGeneration += 1;
     const generation: number = this.openGeneration;
@@ -1182,7 +1183,7 @@ export class ThreadStore {
       }
       this.threadLoadingValue = false;
       this.emitMessagesChanged();
-      this.emitError(`会话订阅中断：${formatErrorMessage(caught)}`);
+      this.emitError(`The thread subscription dropped: ${formatErrorMessage(caught)}`);
     });
   }
 
@@ -1239,7 +1240,7 @@ export class ThreadStore {
   getLaunchThreadBlockMessage(): string {
     this.refreshLaunchDefaultsFromSnapshot();
     if (this.projects().length === 0) {
-      return '无可用项目，请先在桌面端创建';
+      return 'No projects available. Create one in the desktop app first.';
     }
     return '';
   }
@@ -1363,7 +1364,7 @@ export class ThreadStore {
 
   async refreshModelOptions(): Promise<ModelOption[]> {
     if (this.closed) {
-      throw new Error('ThreadStore 已关闭');
+      throw new Error('The thread store is closed');
     }
     const raw: object = await this.client.request(METHOD_GET_CONFIG, EMPTY_PAYLOAD);
     const config: RawServerConfigEntry = raw as RawServerConfigEntry;
@@ -1412,15 +1413,15 @@ export class ThreadStore {
    */
   async launchThreadWithInitialMessage(input: LaunchThreadInput): Promise<string> {
     if (this.closed) {
-      throw new Error('ThreadStore 已关闭');
+      throw new Error('The thread store is closed');
     }
     const projectId: string = input.projectId.trim();
     if (projectId.length === 0) {
-      throw new Error('请选择项目');
+      throw new Error('Select a project');
     }
     const text: string = input.text.trim();
     if (text.length === 0) {
-      throw new Error('消息内容不能为空');
+      throw new Error('The message must not be empty');
     }
     const strategy: LaunchThreadWorkspaceStrategy = { type: 'root' };
     const attachments: object[] = [];
@@ -1452,7 +1453,7 @@ export class ThreadStore {
       if (typeof wire.threadId === 'string' && wire.threadId.length > 0) {
         return wire.threadId;
       }
-      throw new Error('launchThread 返回缺少 threadId');
+      throw new Error('launchThread returned no threadId');
     } catch (caught) {
       throw new Error(formatErrorMessage(caught as Object));
     }
@@ -1464,13 +1465,13 @@ export class ThreadStore {
    */
   async ensureScratchProject(): Promise<string> {
     if (this.closed) {
-      throw new Error('ThreadStore 已关闭');
+      throw new Error('The thread store is closed');
     }
     const raw: object = await this.client.request(METHOD_ENSURE_SCRATCH, EMPTY_PAYLOAD);
     const wire: EnsureScratchResultWire = raw as EnsureScratchResultWire;
     const projectId: string = typeof wire.projectId === 'string' ? wire.projectId.trim() : '';
     if (projectId.length === 0) {
-      throw new Error('ensureScratch 返回缺少 projectId');
+      throw new Error('ensureScratch returned no projectId');
     }
     if (!this.shellLaunchProjects.has(projectId)) {
       const hint: RawShellProject = { id: projectId, title: 'No project', workspaceRoot: '' };
@@ -1482,11 +1483,11 @@ export class ThreadStore {
   /** Switches the model of an existing thread; the server owns the change. */
   async setThreadModelSelection(threadId: string, modelSelection: ModelSelection): Promise<void> {
     if (this.closed) {
-      throw new Error('ThreadStore 已关闭');
+      throw new Error('The thread store is closed');
     }
     const trimmed: string = threadId.trim();
     if (trimmed.length === 0) {
-      throw new Error('threadId 不能为空');
+      throw new Error('threadId must not be empty');
     }
     const command: ModelSelectionCommand = {
       type: 'thread.model-selection.set',
@@ -1499,11 +1500,11 @@ export class ThreadStore {
 
   async setThreadRuntimeMode(threadId: string, runtimeMode: string): Promise<void> {
     if (this.closed) {
-      throw new Error('ThreadStore 已关闭');
+      throw new Error('The thread store is closed');
     }
     const trimmed: string = threadId.trim();
     if (trimmed.length === 0 || runtimeMode.length === 0) {
-      throw new Error('threadId 与 runtimeMode 不能为空');
+      throw new Error('threadId and runtimeMode must not be empty');
     }
     const command: RuntimeModeCommand = {
       type: 'thread.runtime-mode.set',
@@ -1519,7 +1520,9 @@ export class ThreadStore {
   }
 
   hasMoreHistory(): boolean {
-    return this.hasMoreHistoryValue;
+    // The bounded snapshot only carries the newest window and the HTTP history endpoint
+    // is not wired in, so the UI must not offer a control that cannot load anything.
+    return HISTORY_PAGING_SUPPORTED && this.hasMoreHistoryValue;
   }
 
   messages(): ThreadMessage[] {
@@ -1560,15 +1563,15 @@ export class ThreadStore {
 
   async sendMessage(text: string): Promise<void> {
     if (this.closed) {
-      throw new Error('ThreadStore 已关闭');
+      throw new Error('The thread store is closed');
     }
     const threadId: string | null = this.activeThreadId;
     if (threadId === null || threadId.length === 0) {
-      throw new Error('请先选择一个会话');
+      throw new Error('Select a thread first');
     }
     const trimmed: string = text.trim();
     if (trimmed.length === 0) {
-      throw new Error('消息内容不能为空');
+      throw new Error('The message must not be empty');
     }
     const commandId: string = randomUuidV4();
     const messageId: string = randomUuidV4();
@@ -1603,17 +1606,18 @@ export class ThreadStore {
 
   async stopThread(): Promise<void> {
     if (this.closed) {
-      throw new Error('ThreadStore 已关闭');
+      throw new Error('The thread store is closed');
     }
     const threadId: string | null = this.activeThreadId;
     if (threadId === null || threadId.length === 0) {
-      throw new Error('请先选择一个会话');
+      throw new Error('Select a thread first');
     }
     const payload: ForceStopThreadPayload = { threadId: threadId };
     await this.client.request(METHOD_FORCE_STOP_THREAD, payload);
   }
 
-  // TODO(history): M2 接入 HTTP `/api/orchestration/...` 历史分页接口后使用 historyCursor 加载更早消息。
+  // TODO(history): use historyCursor to load older messages once the HTTP history endpoint
+  // is wired in. Until then hasMoreHistory() stays false, so no control reaches this.
   async loadOlderHistory(): Promise<void> {
     if (this.historyCursorValue === null || !this.hasMoreHistoryValue) {
       return;
@@ -1656,18 +1660,48 @@ export class ThreadStore {
       if (raw.modelSelection !== undefined && raw.modelSelection !== null) {
         this.newestThreadSelection = raw.modelSelection;
       }
+      // The launch defaults follow the newest thread only. Any other row - a stale
+      // increment or an older page - would otherwise hand its runtime and interaction
+      // mode to the next thread the user creates.
+      if (typeof raw.runtimeMode === 'string' && raw.runtimeMode.length > 0) {
+        this.defaultRuntimeMode = raw.runtimeMode;
+      }
+      if (typeof raw.interactionMode === 'string' && raw.interactionMode.length > 0) {
+        this.defaultInteractionMode = raw.interactionMode;
+      }
     }
     if (raw.modelSelection !== undefined && raw.modelSelection !== null) {
       if (this.newestThreadSelection === null) {
         this.newestThreadSelection = raw.modelSelection;
       }
     }
-    if (typeof raw.runtimeMode === 'string' && raw.runtimeMode.length > 0) {
-      this.defaultRuntimeMode = raw.runtimeMode;
+  }
+
+  /**
+   * A renamed project changes the title every thread row shows, so the rows that belong
+   * to it have to be rebuilt from their raw shell thread.
+   */
+  private refreshThreadsForProject(project: RawShellProject): boolean {
+    const projectId: string = typeof project.id === 'string' ? project.id : '';
+    if (projectId.length === 0) {
+      return false;
     }
-    if (typeof raw.interactionMode === 'string' && raw.interactionMode.length > 0) {
-      this.defaultInteractionMode = raw.interactionMode;
-    }
+    let changed: boolean = false;
+    this.threadMap.forEach((summary: ThreadSummary, id: string) => {
+      if (summary.projectId !== projectId) {
+        return;
+      }
+      const raw: RawShellThread | undefined = this.shellLaunchThreadHints.get(id);
+      if (raw === undefined) {
+        return;
+      }
+      const next: ThreadSummary | null = toThreadSummary(raw, this.shellLaunchProjects);
+      if (next !== null && next.projectTitle !== summary.projectTitle) {
+        this.threadMap.set(id, next);
+        changed = true;
+      }
+    });
+    return changed;
   }
 
   private captureLaunchDefaultsFromProject(raw: RawShellProject): void {
@@ -1838,7 +1872,7 @@ export class ThreadStore {
       }
       this.captureLaunchDefaultsFromProject(raw.project);
       this.rememberShellProjectHint(raw.project);
-      return false;
+      return this.refreshThreadsForProject(raw.project);
     }
     return false;
   }

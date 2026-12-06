@@ -109,6 +109,11 @@ class T3WebSocketTransport implements RpcTransport, RpcControlSender {
     this.socket = ws;
   }
 
+  /** Drops a half-received frame so it cannot prefix the next connection's first frame. */
+  resetPartBuffer(): void {
+    this.partBuffer.length = 0;
+  }
+
   send(frame: RpcRequestFrame): void {
     const text: string = encodeRpcRequest(frame.id, frame.tag, frame.payload);
     this.sendRaw(text);
@@ -356,6 +361,8 @@ export class T3WebSocket {
     this.lostNotified = true;
     this.transport.notifyClosed();
     this.closeSocket();
+    // A half-received frame from the old connection must not be prefixed to the next one.
+    this.transport.resetPartBuffer();
   }
 
   private failConnect(message: string): void {

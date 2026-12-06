@@ -77,7 +77,7 @@ export class PairingAuth {
     const useDpop: boolean = options !== undefined && options.useDpop === true;
     const pairingToken: string = parsePairingCredential(pairingUrlInput);
     if (pairingToken.length === 0) {
-      throw new Error('配对链接缺少 token');
+      throw new Error('The pairing link carries no token');
     }
     const httpBaseUrl: string = parseOrigin(pairingUrlInput);
 
@@ -85,7 +85,7 @@ export class PairingAuth {
     const descriptor: ExecutionEnvironmentDescriptor = decodeEnvironmentDescriptor(descriptorRaw);
     if (descriptor.orchestrationProtocolVersion !== ORCHESTRATION_PROTOCOL_VERSION) {
       throw new Error(
-        `服务端编排协议版本不兼容：${descriptor.orchestrationProtocolVersion}，需要 ${ORCHESTRATION_PROTOCOL_VERSION}`,
+        `The server orchestration protocol version is not compatible: ${descriptor.orchestrationProtocolVersion} — this client needs ${ORCHESTRATION_PROTOCOL_VERSION}`,
       );
     }
 
@@ -176,12 +176,24 @@ export class PairingAuth {
     return environment;
   }
 
+  /**
+   * Whether a credential is stored but its access token has already expired. The server
+   * issues one-hour tokens and the client cannot renew them, so the user has to pair again.
+   */
+  async hasExpiredCredential(): Promise<boolean> {
+    const credential: StoredCredential | null = await this.store.load();
+    if (credential === null) {
+      return false;
+    }
+    return credential.expiresAtMs <= Date.now();
+  }
+
   async issueWebSocketTicket(env: PairedEnvironment): Promise<WebSocketTicketResult> {
     const url: string = endpointUrl(env.httpBaseUrl, '/api/auth/websocket-ticket/rpc');
     const headers: Record<string, string> = {};
     if (env.tokenType.toLowerCase() === 'dpop') {
       if (env.dpop === undefined) {
-        throw new Error('DPoP 会话缺少签名密钥，需要重新配对');
+        throw new Error('The DPoP session has no signing key; pair again');
       }
       headers['authorization'] = `DPoP ${env.accessToken}`;
       headers['dpop'] = await env.dpop.createProof({

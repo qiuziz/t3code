@@ -8,8 +8,6 @@ export struct Connect {
   @Prop statusMessage: string = '';
   @Prop errorMessage: string = '';
   @Prop hasSavedCredential: boolean = false;
-  @Prop foldLabel: string = 'Standard display';
-  @Prop currentBreakpoint: string = 'sm';
   @Prop wideLayout: boolean = false;
 
   onServerUrlChange: (value: string) => void = (_value: string): void => {};
@@ -69,7 +67,7 @@ export struct Connect {
         }
         .width('100%');
 
-        Button(this.isBusy() ? 'Connecting…' : '连接')
+        Button(this.isBusy() ? 'Connecting…' : 'Connect')
           .width('100%')
           .enabled(!this.isBusy())
           .onClick(() => {
@@ -115,12 +113,6 @@ export struct Connect {
           .border({ width: 1, color: '#FECACA' });
         }
 
-        if (!this.wideLayout) {
-          Text(`${this.foldLabel} · ${this.currentBreakpoint}`)
-            .fontSize(12)
-            .fontColor('#9CA3AF')
-            .width('100%');
-        }
       }
       .padding(24)
       .width('100%')

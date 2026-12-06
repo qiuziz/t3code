@@ -283,6 +283,11 @@ export struct ThreadListRowCard {
     return this.metadata !== null ? this.metadata.status : 'ready';
   }
 
+  /** The status before the "already seen" downgrade; iOS shows the error row for it. */
+  private rawStatusKind(): ThreadListStatusKind {
+    return this.metadata !== null ? this.metadata.rawStatus : 'ready';
+  }
+
   private isSidebarPane(): boolean {
     return this.pane === 'sidebar';
   }
@@ -600,10 +605,10 @@ export struct ThreadListRowCard {
       .alignItems(VerticalAlign.Top);
 
       Row({ space: 6 }) {
-        if ((this.statusKind() === 'failed' || this.statusKind() === 'limited') && this.lastErrorText().length > 0) {
+        if ((this.rawStatusKind() === 'failed' || this.rawStatusKind() === 'limited') && this.lastErrorText().length > 0) {
           Text(this.lastErrorText())
             .fontSize(12)
-            .fontColor(this.statusKind() === 'limited' ? IosTheme.WARNING_FG : IosTheme.DANGER_FG)
+            .fontColor(this.rawStatusKind() === 'limited' ? IosTheme.WARNING_FG : IosTheme.DANGER_FG)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);

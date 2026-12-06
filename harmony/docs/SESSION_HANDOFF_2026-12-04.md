@@ -63,7 +63,7 @@ npx @deveco/deveco-cli@stable ui screenshot --device 127.0.0.1:5555 -o /tmp/shot
 - 截图证据（本机 evidence，非仓内）：
   - `/Users/qiuz/work/brain-evidence/t3code/2026-12-04-harmony-emulator/t3code_fold.png`
   - `.../t3code_fold_half.png`
-- **尚未完成**：`build-profile.json5` 仍为空 `signingConfigs` 且 SDK 写死 `5.0.0(12)`；需在 qiuz1 对齐 **API 26** 并完成 **device-test 签名 HAP**。
+- **已交付（2026-12-06）**：`build-profile.json5` 的 `signingConfigs` 仍为空（签名走下面的独立工具链），SDK 版本 `5.0.0(12)`；**device-test 签名 HAP 0.1.0 / 1000000 已发布**，SHA256 `e823b88ecd95846f6924dfd2d02e67c1ff8e4ffbd682e94331c06b18e55e3308`。
 
 ## 签名与 AGC（路径在 qiuz1，同步到本机 ~/Documents）
 
@@ -83,7 +83,12 @@ SHA256：
 - release profile: `5bb181b27f0d1306d98b31b99642204b549741a7d147e0a00dda433a684b864a`
 - device-test profile: `fe53d5d5b0237f21342cf4e73cb497521bf19da971c58699fdb32f5480eaeb3a`
 
-签名工具：`/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar`
+签名工具（两个都要，**必须用 DevEco 自带 JBR 跑**，系统 JDK 不支持 HmacPBESHA256）：
+
+- HAP：`/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar`
+- manifest：`/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/lib/manifest-sign-tool-1.0.0.jar`
+
+manifest 里的 `sign` 字段就是 `manifest-sign-tool` 的签名结果；`packageHash` 填 HAP 的 SHA256。
 
 ### AGC 应用信息
 
@@ -106,6 +111,18 @@ SHA256：
 - 验证：`agc_release status --config config/t3code.json` → `STATUS_DONE`
 
 ### 指定设备发布（测试通道）
+
+2026-12-06 已发布的一版（地址随 CDN 内容哈希变化，重新发布后取最新）：
+
+| 资源 | 地址 |
+|---|---|
+| HAP | `https://pages.anjukestatic.com/fe/esf/img/0f53e9d6/t3code-harmony-device-test-release.hap` |
+| manifest | `https://pages.anjukestatic.com/fe/esf/img/cee0a293/manifest.json5` |
+| 安装页 | `https://pages.anjukestatic.com/fe/esf/img/158e6dd6/t3code-harmony-install.html` |
+| 二维码 | `https://pages.anjukestatic.com/fe/esf/img/3f9cb0e4/t3code-harmony-install-qr.png` |
+
+CDN 上传后有 404 传播延迟，**必须轮询到 HTTP 200 且 SHA256 与本地一致** 才算发完。
+
 
 - 不上架审核；自托管 **HTTPS** `manifest.json5` + HAP/HSP。
 - DeepLink：`store://enterprise/manifest?url=https://.../manifest.json5`（url 需 encode）

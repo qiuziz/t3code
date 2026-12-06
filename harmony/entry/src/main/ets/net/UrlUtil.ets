@@ -106,18 +106,8 @@ export function deriveWsBaseUrl(httpBase: string): string {
   throw new Error('Backend URL protocol is invalid');
 }
 
-/** T3 server exposes the RPC socket at `/ws` when the HTTP base has an empty path. */
-export function deriveWsPath(wsBaseUrl: string): string {
-  const trimmed: string = wsBaseUrl.trim();
-  const match: RegExpMatchArray | null =
-    trimmed.match(/^(ws|wss):\/\/[^/?#]*(\/[^?#]*)?(\?.*)?$/i);
-  if (match === null) {
-    return '/ws';
-  }
-  const path: string = match[2] !== undefined ? match[2] : '';
-  if (path.length === 0 || path === '/') {
-    return '/ws';
-  }
+/** T3 server exposes the RPC socket at `/ws`; the HTTP base path does not change it. */
+export function deriveWsPath(_wsBaseUrl: string): string {
   return '/ws';
 }
 

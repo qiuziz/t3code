@@ -48,6 +48,11 @@ export interface ThreadMetadata {
   providerBadgeText: string;
   /** The status the row badges on, after the iOS row-status downgrades. */
   status: ThreadListStatusKind;
+  /**
+   * The status before the "already seen" downgrade. iOS keeps the failure row visible
+   * after the user opened the thread, so the error line follows this one.
+   */
+  rawStatus: ThreadListStatusKind;
   /** Working and waiting rows recede to 0.55 opacity. */
   recede: boolean;
   /** The working or waiting timer; empty when the row shows no timer. */
@@ -634,6 +639,7 @@ export function extractThreadMetadata(thread: ThreadSummary, nowMs: number): Thr
   const providerInstanceId: string = asNonEmptyString(thread.providerInstanceId);
   const providerLabel: string = formatProviderLabel(providerInstanceId);
 
+  const rawStatus: ThreadListStatusKind = resolveRuntimeStatus(thread);
   const status: ThreadListStatusKind = resolveRowStatus(thread);
   const badgeStatus: ThreadListStatusKind = status === 'ready' && hasUnseenCompletion(thread) ? 'done' : status;
 
@@ -667,6 +673,7 @@ export function extractThreadMetadata(thread: ThreadSummary, nowMs: number): Thr
     providerLabel: providerLabel,
     providerBadgeText: formatProviderBadgeText(providerLabel),
     status: badgeStatus,
+    rawStatus: rawStatus,
     recede: badgeStatus === 'working' || badgeStatus === 'waiting',
     durationText: durationText,
     activityAt: resolveActivityAt(thread),

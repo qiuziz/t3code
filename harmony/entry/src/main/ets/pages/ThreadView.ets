@@ -176,6 +176,7 @@ export struct ThreadView {
       next.push(id);
     }
     this.expandedReasoningIds = next;
+    this.messageDataSource.replaceData(this.messages);
   }
 
   aboutToAppear(): void {
@@ -616,43 +617,6 @@ export struct ThreadView {
     .height(18);
   }
 
-  private readonly gearTeeth: number[] = [0, 60, 120, 180, 240, 300];
-
-  private gearToothX(angle: number): number {
-    return Math.sin((angle * Math.PI) / 180) * 10;
-  }
-
-  private gearToothY(angle: number): number {
-    return -Math.cos((angle * Math.PI) / 180) * 10;
-  }
-
-  /** A toothed ring reads as the floating settings button. */
-  @Builder
-  private GearGlyph() {
-    Stack({ alignContent: Alignment.Center }) {
-      ForEach(
-        this.gearTeeth,
-        (angle: number) => {
-          Column()
-            .width(3.4)
-            .height(6)
-            .borderRadius(1)
-            .backgroundColor('#FFFFFF')
-            .offset({ x: this.gearToothX(angle), y: this.gearToothY(angle) })
-            .rotate({ angle: angle });
-        },
-        (angle: number): string => `${angle}`,
-      );
-      Column()
-        .width(20)
-        .height(20)
-        .borderRadius(10)
-        .border({ width: 6, color: '#FFFFFF' });
-    }
-    .width(24)
-    .height(24);
-  }
-
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
@@ -850,7 +814,9 @@ export struct ThreadView {
                       }
                     };
                   },
-                  (msg: ThreadMessage): string => `${msg.id}:${msg.pending ? '1' : '0'}:${this.workedDurationFor(msg.id)}:${msg.text}`,
+                  (msg: ThreadMessage): string =>
+                      `${msg.id}:${msg.pending ? '1' : '0'}:${this.workedDurationFor(msg.id)}:` +
+                      `${this.isReasoningExpanded(msg.id) ? '1' : '0'}:${msg.text}`,
                 );
 
                 // Reserve clearance under the final message for the floating working/scroll bar.
@@ -923,18 +889,6 @@ export struct ThreadView {
       .height('100%')
       .backgroundColor(IosTheme.SCREEN_BG);
 
-      // The floating settings button sits above the composer, bottom right.
-      Row() {
-        this.GearGlyph();
-      }
-      .width(44)
-      .height(44)
-      .borderRadius(22)
-      .backgroundColor('#738E8E93')
-      .justifyContent(FlexAlign.Center)
-      .alignItems(VerticalAlign.Center)
-      .margin({ right: 12, bottom: 84 })
-      .bindMenu(this.buildMoreMenu());
     }
     .width('100%')
     .height('100%')

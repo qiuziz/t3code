@@ -71,7 +71,7 @@ export function formatThreadStatusLabel(status: string): string {
     case 'deleted':
       return 'Deleted';
     default:
-      return status.length > 0 ? status : '未知';
+      return status.length > 0 ? status : 'Unknown';
   }
 }
 

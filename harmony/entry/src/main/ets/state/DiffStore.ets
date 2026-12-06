@@ -47,7 +47,7 @@ interface RawTurnDiff {
 
 function normalizeNonNegativeInt(value: number, fieldName: string): number {
   if (!Number.isFinite(value) || value < 0 || Math.floor(value) !== value) {
-    throw new Error(`${fieldName} 必须为非负整数`);
+    throw new Error(`${fieldName} must be a non-negative integer`);
   }
   return value;
 }
@@ -93,12 +93,12 @@ export class DiffStore {
   async getTurnDiff(input: GetTurnDiffInput): Promise<TurnDiff> {
     const threadId: string = input.threadId.trim();
     if (threadId.length === 0) {
-      throw new Error('threadId 不能为空');
+      throw new Error('threadId must not be empty');
     }
     const fromTurnCount: number = normalizeNonNegativeInt(input.fromTurnCount, 'fromTurnCount');
     const toTurnCount: number = normalizeNonNegativeInt(input.toTurnCount, 'toTurnCount');
     if (fromTurnCount > toTurnCount) {
-      throw new Error('fromTurnCount 不能大于 toTurnCount');
+      throw new Error('fromTurnCount must not be greater than toTurnCount');
     }
     // ArkTS prohibits object spread, so optional ignoreWhitespace selects between explicit literals.
     let payload: GetTurnDiffPayload;
@@ -123,7 +123,7 @@ export class DiffStore {
   async getFullThreadDiff(input: GetFullThreadDiffInput): Promise<TurnDiff> {
     const threadId: string = input.threadId.trim();
     if (threadId.length === 0) {
-      throw new Error('threadId 不能为空');
+      throw new Error('threadId must not be empty');
     }
     const toTurnCount: number = normalizeNonNegativeInt(input.toTurnCount, 'toTurnCount');
     let payload: GetFullThreadDiffPayload;

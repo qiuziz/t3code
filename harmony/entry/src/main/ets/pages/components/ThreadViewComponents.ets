@@ -132,6 +132,18 @@ export struct MarkdownMessageContent {
       (align === 'right' ? HorizontalAlign.End : HorizontalAlign.Start));
   }
 
+  /** The rendered content of every table row, so a streamed table re-renders itself. */
+  private tableRowsKey(block: MarkdownBlock): string {
+    if (block.kind !== 'table') {
+      return String(block.rows.length);
+    }
+    const rows: string[] = [];
+    for (let i = 0; i < block.rows.length; i++) {
+      rows.push(block.rows[i].join('\u0001'));
+    }
+    return rows.join('\u0002');
+  }
+
   @Builder
   private TableBlock(block: MarkdownBlock, widths: number[]) {
     Scroll() {
@@ -255,7 +267,9 @@ export struct MarkdownMessageContent {
             this.InlineText(block.text, 15, 22, IosTheme.FOREGROUND, false);
           }
         },
-        (block: MarkdownBlock, index: number): string => `${index}:${block.kind}:${block.language}:${block.text}:${block.items.join('\n')}:${block.headers.join(',')}:${block.rows.length}`,
+        (block: MarkdownBlock, index: number): string =>
+          `${index}:${block.kind}:${block.language}:${block.text}:${block.items.join('\n')}:` +
+          `${block.headers.join(',')}:${this.tableRowsKey(block)}`,
       );
     }
     .width('100%')

@@ -213,10 +213,11 @@ export class EnvironmentApi {
     return await this.http.getJson(url, this.authGetHeaders());
   }
 
+  /** Bound for a later milestone; no caller reaches it yet. */
   async threadBoundedSnapshot(threadId: string): Promise<object> {
     const trimmed: string = threadId.trim();
     if (trimmed.length === 0) {
-      throw new Error('threadId 为空');
+      throw new Error('threadId is empty');
     }
     const url: string = endpointUrl(
       this.env.httpBaseUrl,
@@ -225,10 +226,11 @@ export class EnvironmentApi {
     return await this.http.getJson(url, this.authGetHeaders());
   }
 
+  /** Bound for a later milestone; no caller reaches it yet. */
   async threadHistory(threadId: string, cursor: string, view?: string): Promise<ThreadHistoryPage> {
     const trimmed: string = threadId.trim();
     if (trimmed.length === 0) {
-      throw new Error('threadId 为空');
+      throw new Error('threadId is empty');
     }
     const query: Record<string, string> = {};
     query['cursor'] = cursor;
@@ -244,10 +246,11 @@ export class EnvironmentApi {
     return parseThreadHistoryPage(raw);
   }
 
+  /** Bound for a later milestone; no caller reaches it yet. */
   async threadTranscript(threadId: string): Promise<object> {
     const trimmed: string = threadId.trim();
     if (trimmed.length === 0) {
-      throw new Error('threadId 为空');
+      throw new Error('threadId is empty');
     }
     const url: string = endpointUrl(
       this.env.httpBaseUrl,
@@ -256,11 +259,13 @@ export class EnvironmentApi {
     return await this.http.getJson(url, this.authGetHeaders());
   }
 
+  /** Bound for a later milestone; no caller reaches it yet. */
   async pullRequestDiff(body: object): Promise<object> {
     const url: string = endpointUrl(this.env.httpBaseUrl, '/api/pull-requests/diff');
     return await this.http.postJson(url, this.authHeaders(), body);
   }
 
+  /** Bound for a later milestone; no caller reaches it yet. */
   async voiceStatus(): Promise<object> {
     const url: string = endpointUrl(this.env.httpBaseUrl, '/api/voice/status');
     return await this.http.getJson(url, this.authGetHeaders());

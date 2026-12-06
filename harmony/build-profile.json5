@@ -1,5 +1,7 @@
 {
   "app": {
+    // Release signing is done out of band with the DevEco JBR and hap-sign-tool.jar;
+    // see docs/SESSION_HANDOFF_2026-12-04.md. hvigor therefore skips signing here.
     "signingConfigs": [],
     "products": [
       {

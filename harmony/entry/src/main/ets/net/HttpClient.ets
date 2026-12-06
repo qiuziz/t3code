@@ -38,7 +38,7 @@ export class T3HttpClient {
 
   private assertOpen(): void {
     if (this.closed) {
-      throw new Error('HttpClient 已关闭');
+      throw new Error('The HTTP client is closed');
     }
   }
 
@@ -105,12 +105,12 @@ export class T3HttpClient {
         throw new Error(`HTTP ${status} ${method} ${url}: ${preview(text)}`);
       }
       if (text.length === 0) {
-        throw new Error(`HTTP ${status} ${method} ${url}: 响应为空`);
+        throw new Error(`HTTP ${status} ${method} ${url}: the response was empty`);
       }
       try {
         return JSON.parse(text) as object;
       } catch (_caught) {
-        throw new Error(`HTTP ${status} ${method} ${url}: 响应不是 JSON: ${preview(text)}`);
+        throw new Error(`HTTP ${status} ${method} ${url}: the response is not JSON: ${preview(text)}`);
       }
     } finally {
       request.destroy();

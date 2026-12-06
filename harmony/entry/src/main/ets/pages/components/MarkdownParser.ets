@@ -116,12 +116,21 @@ export interface TableSeparatorInfo {
  */
 function parseTableSeparator(line: string): TableSeparatorInfo | null {
   const trimmed: string = line.trim();
-  if (!trimmed.startsWith('|')) {
-    return null;
+  let inner: string;
+  if (trimmed.startsWith('|')) {
+    inner = trimmed.endsWith('|')
+      ? trimmed.substring(1, trimmed.length - 1)
+      : trimmed.substring(1);
+  } else {
+    // GFM also allows the leading pipe to be omitted, but a one-column separator
+    // would turn any paragraph followed by "---" into a table.
+    if (!trimmed.includes('|')) {
+      return null;
+    }
+    inner = trimmed.endsWith('|')
+      ? trimmed.substring(0, trimmed.length - 1)
+      : trimmed;
   }
-  const inner: string = trimmed.endsWith('|')
-    ? trimmed.substring(1, trimmed.length - 1)
-    : trimmed.substring(1);
   const parts: string[] = inner.split('|');
   const aligns: TableAlign[] = [];
   for (let i: number = 0; i < parts.length; i++) {
@@ -165,16 +174,24 @@ function parseTableSeparator(line: string): TableSeparatorInfo | null {
 
 /**
  * Splits a table row like | cell1 | cell2 | into cells, handling escaped \|.
- * A leading pipe is required; a trailing pipe is optional.
+ * The leading pipe is optional - GFM also allows "cell1 | cell2" - but a pipe-less
+ * row has to carry at least one pipe to be a row at all. A trailing pipe is optional.
  */
 function splitTableRow(line: string): string[] {
   const trimmed: string = line.trim();
-  if (!trimmed.startsWith('|')) {
-    return [];
+  let inner: string;
+  if (trimmed.startsWith('|')) {
+    inner = trimmed.endsWith('|')
+      ? trimmed.substring(1, trimmed.length - 1)
+      : trimmed.substring(1);
+  } else {
+    if (!trimmed.includes('|')) {
+      return [];
+    }
+    inner = trimmed.endsWith('|')
+      ? trimmed.substring(0, trimmed.length - 1)
+      : trimmed;
   }
-  const inner: string = trimmed.endsWith('|')
-    ? trimmed.substring(1, trimmed.length - 1)
-    : trimmed.substring(1);
   const cells: string[] = [];
   let buffer: string = '';
   let escaped: boolean = false;
@@ -227,17 +244,20 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
     const line: string = lines[i];
     const trimmed: string = line.trim();
 
-    // Try table: header | sep | rows
-    if (trimmed.startsWith('|') && i + 1 < lines.length) {
+    // Try table: header | sep | rows. GFM allows the leading pipe to be omitted, but
+    // only a header with at least two columns may start such a table.
+    const headerHasPipe: boolean = trimmed.includes('|');
+    if ((trimmed.startsWith('|') || headerHasPipe) && i + 1 < lines.length) {
       const nextLine: string = lines[i + 1].trim();
       const sepInfo: TableSeparatorInfo | null = parseTableSeparator(nextLine);
-      if (sepInfo !== null) {
+      if (sepInfo !== null && (trimmed.startsWith('|') || sepInfo.count > 1)) {
         flushParagraph();
         const headers: string[] = splitTableRow(trimmed);
         if (headers.length === sepInfo.count) {
           const rows: string[][] = [];
           i += 2;
-          while (i < lines.length && lines[i].trim().startsWith('|')) {
+          while (i < lines.length && lines[i].trim().length > 0 &&
+            (trimmed.startsWith('|') ? lines[i].trim().startsWith('|') : lines[i].trim().includes('|'))) {
             const rowCells: string[] = splitTableRow(lines[i]);
             const paddedRow: string[] = [];
             for (let j: number = 0; j < sepInfo.count; j++) {

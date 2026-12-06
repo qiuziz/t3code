@@ -81,7 +81,7 @@ struct Index {
   @State serverUrl: string = 'https://t3.qiuz.site';
   @State pairingUrl: string = '';
   @State phase: ConnectionPhase = 'idle';
-  @State statusMessage: string = '请输入 Pairing URL 或使用已保存凭据连接';
+  @State statusMessage: string = 'Paste a pairing URL or connect with the saved credential';
   @State errorMessage: string = '';
   @State hasSavedCredential: boolean = false;
   @State showConnectView: boolean = true;
@@ -120,7 +120,6 @@ struct Index {
 
   @State currentBreakpoint: string = 'sm';
   @State isFoldableDevice: boolean = false;
-  @State foldStatusLabel: string = '标准屏幕';
 
   private httpClient: T3HttpClient | null = null;
   private credentialStore: CredentialStore | null = null;
@@ -130,15 +129,8 @@ struct Index {
   private threadStore: ThreadStore | null = null;
   private manualDisconnect: boolean = false;
 
-  private readonly onFoldStatusChange: (foldStatus: display.FoldStatus | undefined) => void =
-    (foldStatus: display.FoldStatus | undefined): void => {
-      if (foldStatus === undefined || foldStatus === null) {
-        return;
-      }
-      this.foldStatusLabel = this.formatFoldStatus(foldStatus);
-    };
-
-  @StorageLink('t3PendingPairingUrl') pendingPairingUrl: string = '';
+  @StorageLink('t3PendingPairingUrl') @Watch('onPendingPairingUrlChanged')
+  pendingPairingUrl: string = '';
 
   /**
    * HarmonyOS sends the system back gesture to the root page, which would drop the
@@ -175,14 +167,21 @@ struct Index {
     this.initAuthAndResume();
   }
 
-  aboutToDisappear(): void {
-    if (this.isFoldableDevice && canIUse('SystemCapability.Window.SessionManager')) {
-      try {
-        display.off('foldStatusChange', this.onFoldStatusChange);
-      } catch (_err) {
-        // Ignore listener teardown failures on unsupported devices.
-      }
+  /**
+   * A pairing link that arrives while the app is alive lands in AppStorage through
+   * EntryAbility.onNewWant, so the page has to watch it instead of reading it once.
+   */
+  private onPendingPairingUrlChanged(): void {
+    const incomingPairing: string = this.pendingPairingUrl;
+    if (incomingPairing.length === 0) {
+      return;
     }
+    this.pendingPairingUrl = '';
+    this.pairingUrl = incomingPairing;
+    this.handleConnectAction();
+  }
+
+  aboutToDisappear(): void {
     this.teardownSession();
     if (this.httpClient !== null) {
       this.httpClient.close();
@@ -195,30 +194,9 @@ struct Index {
       return;
     }
     try {
-      const foldable: boolean = display.isFoldable();
-      this.isFoldableDevice = foldable;
-      if (foldable) {
-        this.foldStatusLabel = this.formatFoldStatus(display.getFoldStatus());
-        display.on('foldStatusChange', this.onFoldStatusChange);
-      } else {
-        this.foldStatusLabel = '标准屏幕';
-      }
+      this.isFoldableDevice = display.isFoldable();
     } catch (_err) {
       this.isFoldableDevice = false;
-      this.foldStatusLabel = '标准屏幕';
-    }
-  }
-
-  private formatFoldStatus(foldStatus: display.FoldStatus): string {
-    switch (foldStatus) {
-      case display.FoldStatus.FOLD_STATUS_EXPANDED:
-        return 'Expanded';
-      case display.FoldStatus.FOLD_STATUS_FOLDED:
-        return 'Folded';
-      case display.FoldStatus.FOLD_STATUS_HALF_FOLDED:
-        return 'Half-folded';
-      default:
-        return 'Folded';
     }
   }
 
@@ -238,7 +216,7 @@ struct Index {
     if (this.credentialStore === null) {
       const hostContext: common.Context | undefined = this.getUIContext().getHostContext();
       if (hostContext === undefined) {
-        throw new Error('无法获取 AbilityContext 以初始化凭据存储');
+        throw new Error('Cannot get the AbilityContext to initialize the credential store');
       }
       this.credentialStore = CredentialStore.create(hostContext);
     }
@@ -254,6 +232,10 @@ struct Index {
       const resumed: PairedEnvironment | null = await auth.resume();
       if (resumed === null) {
         this.hasSavedCredential = false;
+        if (await auth.hasExpiredCredential()) {
+          this.statusMessage = 'Your saved credential has expired. Pair again to reconnect.';
+          this.errorMessage = '';
+        }
         return;
       }
       this.activeEnv = resumed;
@@ -263,7 +245,7 @@ struct Index {
     } catch (caught) {
       this.phase = 'failed';
       this.errorMessage = formatErrorMessage(caught as Object);
-      this.statusMessage = '恢复已保存凭据失败';
+      this.statusMessage = 'Failed to restore the saved credential';
       this.showConnectView = true;
     }
   }
@@ -299,7 +281,7 @@ struct Index {
       const pairInput: string = this.resolvePairingInput();
       if (pairInput.length > 0) {
         this.phase = 'pairing';
-        this.statusMessage = '正在完成配对并换取访问凭据…';
+        this.statusMessage = 'Completing pairing and exchanging the access credential…';
         const env: PairedEnvironment = await auth.pair(pairInput);
         this.activeEnv = env;
         this.hasSavedCredential = true;
@@ -312,11 +294,11 @@ struct Index {
         return;
       }
       this.phase = 'failed';
-      this.statusMessage = '缺少配对链接';
-      this.errorMessage = '请粘贴 Pairing URL（例如 https://t3.qiuz.site/pair#token=XXXX）';
+      this.statusMessage = 'Pairing link required';
+      this.errorMessage = 'Paste a pairing URL (for example https://t3.qiuz.site/pair#token=XXXX)';
     } catch (caught) {
       this.phase = 'failed';
-      this.statusMessage = '连接失败';
+      this.statusMessage = 'Connection failed';
       this.errorMessage = formatErrorMessage(caught as Object);
     }
   }
@@ -329,15 +311,20 @@ struct Index {
       if (resumed === null) {
         this.hasSavedCredential = false;
         this.phase = 'failed';
-        this.statusMessage = '没有可用的已保存凭据';
-        this.errorMessage = '已保存凭据不存在、已过期或需要重新配对';
+        if (await auth.hasExpiredCredential()) {
+          this.statusMessage = 'Your saved credential has expired. Pair again to reconnect.';
+          this.errorMessage = '';
+        } else {
+          this.statusMessage = 'No saved credential available';
+          this.errorMessage = 'The saved credential is missing, expired, or needs pairing again';
+        }
         return;
       }
       this.activeEnv = resumed;
       await this.connectWithEnvironment(resumed);
     } catch (caught) {
       this.phase = 'failed';
-      this.statusMessage = '重连失败';
+      this.statusMessage = 'Reconnect failed';
       this.errorMessage = formatErrorMessage(caught as Object);
     }
   }
@@ -347,7 +334,7 @@ struct Index {
     this.teardownSession();
     this.manualDisconnect = false;
     this.phase = 'connecting';
-    this.statusMessage = `正在连接 WebSocket（${env.wsBaseUrl}）…`;
+    this.statusMessage = `Connecting to WebSocket (${env.wsBaseUrl})…`;
     this.errorMessage = '';
 
     const socket: T3WebSocket = new T3WebSocket({
@@ -363,9 +350,9 @@ struct Index {
         return;
       }
       this.phase = 'disconnected';
-      this.statusMessage = 'WebSocket 连接已断开';
+      this.statusMessage = 'WebSocket disconnected';
       if (this.errorMessage.length === 0) {
-        this.errorMessage = '与服务端的 WebSocket 连接已断开，请点击重连';
+        this.errorMessage = 'The WebSocket connection to the server was lost. Tap reconnect.';
       }
     });
 
@@ -401,7 +388,7 @@ struct Index {
 
       await store.start();
       this.phase = 'connected';
-      this.statusMessage = '已连接';
+      this.statusMessage = 'Connected';
       this.showConnectView = false;
 
       if (this.selectedThreadId.length > 0) {
@@ -410,7 +397,7 @@ struct Index {
       }
     } catch (caught) {
       this.phase = this.showConnectView ? 'failed' : 'disconnected';
-      this.statusMessage = 'WebSocket 连接失败';
+      this.statusMessage = 'WebSocket connection failed';
       this.errorMessage = formatErrorMessage(caught as Object);
       this.teardownSession();
     }
@@ -454,7 +441,7 @@ struct Index {
 
   private async handleSelectThread(threadId: string): Promise<void> {
     if (this.threadStore === null) {
-      this.errorMessage = '当前未连接到服务端，无法打开会话';
+      this.errorMessage = 'Not connected to the server, cannot open a thread';
       return;
     }
     this.errorMessage = '';
@@ -549,7 +536,7 @@ struct Index {
   private async handleCreateThread(): Promise<void> {
     const store: ThreadStore | null = this.threadStore;
     if (store === null) {
-      this.errorMessage = '当前未连接到服务端，无法新建会话';
+      this.errorMessage = 'Not connected to the server, cannot create a thread';
       return;
     }
     if (this.creatingThread) {
@@ -568,7 +555,7 @@ struct Index {
       const projectId: string | null = store.preferredProjectId();
       if (projectId === null) {
         if (!store.isShellSynchronized() && store.projects().length === 0) {
-          this.errorMessage = '会话列表仍在同步，请稍候再点「新建」';
+          this.errorMessage = 'The thread list is still syncing. Try "New thread" again shortly.';
           return;
         }
         this.projectPickerVisible = true;
@@ -586,7 +573,7 @@ struct Index {
   private async openDraftForProject(projectId: string): Promise<void> {
     const store: ThreadStore | null = this.threadStore;
     if (store === null) {
-      throw new Error('会话存储未就绪');
+      throw new Error('The thread store is not ready');
     }
     const project: ProjectSummary | null = store.projectById(projectId);
     let options: ModelOption[] = [];
@@ -643,7 +630,7 @@ struct Index {
   private environmentLabel(): string {
     const env: PairedEnvironment | null = this.activeEnv;
     if (env === null) {
-      return '本机';
+      return 'This device';
     }
     const url: string = env.httpBaseUrl;
     const withoutScheme: string = url.replace(/^https?:\/\//, '');
@@ -673,7 +660,7 @@ struct Index {
   private async handleSelectNoProject(): Promise<void> {
     const store: ThreadStore | null = this.threadStore;
     if (store === null) {
-      this.errorMessage = '当前未连接到服务端，无法新建会话';
+      this.errorMessage = 'Not connected to the server, cannot create a thread';
       return;
     }
     this.errorMessage = '';
@@ -704,13 +691,13 @@ struct Index {
   private async handleSubmitDraft(text: string): Promise<void> {
     const store: ThreadStore | null = this.threadStore;
     if (store === null) {
-      throw new Error('会话存储未就绪');
+      throw new Error('The thread store is not ready');
     }
     if (this.draftModelInstanceId.length === 0 || this.draftModelName.length === 0) {
-      throw new Error('请选择一个模型');
+      throw new Error('Select a model');
     }
     if (this.draftProjectId.length === 0) {
-      throw new Error('请选择项目');
+      throw new Error('Select a project');
     }
     const selection: ModelSelection = {
       instanceId: this.draftModelInstanceId,
@@ -747,7 +734,7 @@ struct Index {
   private handleSwitchConnection(): void {
     this.teardownSession();
     this.phase = 'idle';
-    this.statusMessage = '可修改 Server URL 或粘贴新的 Pairing URL';
+    this.statusMessage = 'You can change the server URL or paste a new pairing URL';
     this.errorMessage = '';
     this.showConnectView = true;
   }
@@ -764,10 +751,7 @@ struct Index {
         },
       }) {
         if (this.showConnectView) {
-          GridCol({
-            span: { xs: 12, sm: 12, md: 6, lg: 5 },
-            offset: { xs: 0, sm: 0, md: 0, lg: 1 },
-          }) {
+          GridCol({ span: 12 }) {
             Scroll() {
               Connect({
                 serverUrl: this.serverUrl,
@@ -776,8 +760,6 @@ struct Index {
                 statusMessage: this.statusMessage,
                 errorMessage: this.errorMessage,
                 hasSavedCredential: this.hasSavedCredential,
-                foldLabel: this.foldStatusLabel,
-                currentBreakpoint: this.currentBreakpoint,
                 wideLayout: this.isWideLayout(),
                 onServerUrlChange: (value: string): void => {
                   this.serverUrl = value;
@@ -799,32 +781,6 @@ struct Index {
           }
           .height('100%')
 
-          if (this.isWideLayout()) {
-            GridCol({
-              span: { xs: 12, sm: 12, md: 6, lg: 5 },
-            }) {
-              Column({ space: 12 }) {
-                Text('折叠屏 / 宽屏工作区')
-                  .fontSize(18)
-                  .fontWeight(FontWeight.Medium);
-                Text('配对连接成功后，宽屏与折叠屏展开态将自动切换为左侧会话列表、右侧消息流双栏布局；折叠态保持单栏切换。')
-                  .fontSize(14)
-                  .fontColor('#6B7280');
-                Divider();
-                Text(`布局断点: ${this.currentBreakpoint}`)
-                  .fontSize(14);
-                Text(`屏幕形态: ${this.foldStatusLabel}`)
-                  .fontSize(14);
-                Text(`连接状态: ${this.phase}`)
-                  .fontSize(14);
-              }
-              .padding(24)
-              .width('100%')
-              .borderRadius(16)
-              .backgroundColor('#F5F6F8')
-              .alignItems(HorizontalAlign.Start);
-            }
-          }
         } else if (this.draftVisible || this.projectPickerVisible) {
           GridCol({ span: 12 }) {
             Stack({ alignContent: Alignment.TopStart }) {
@@ -935,13 +891,13 @@ struct Index {
                 },
                 onSendMessage: async (text: string): Promise<void> => {
                   if (this.threadStore === null) {
-                    throw new Error('会话存储未就绪');
+                    throw new Error('The thread store is not ready');
                   }
                   await this.threadStore.sendMessage(text);
                 },
                 onStopThread: async (): Promise<void> => {
                   if (this.threadStore === null) {
-                    throw new Error('会话存储未就绪');
+                    throw new Error('The thread store is not ready');
                   }
                   await this.threadStore.stopThread();
                 },
@@ -960,9 +916,6 @@ struct Index {
                   .fontSize(18)
                   .fontWeight(FontWeight.Medium)
                   .fontColor('#374151');
-                Text(`${this.foldStatusLabel} · ${this.currentBreakpoint}`)
-                  .fontSize(12)
-                  .fontColor('#9CA3AF');
               }
               .width('100%')
               .height('100%')
@@ -1005,13 +958,13 @@ struct Index {
                 },
                 onSendMessage: async (text: string): Promise<void> => {
                   if (this.threadStore === null) {
-                    throw new Error('会话存储未就绪');
+                    throw new Error('The thread store is not ready');
                   }
                   await this.threadStore.sendMessage(text);
                 },
                 onStopThread: async (): Promise<void> => {
                   if (this.threadStore === null) {
-                    throw new Error('会话存储未就绪');
+                    throw new Error('The thread store is not ready');
                   }
                   await this.threadStore.stopThread();
                 },
