@@ -10,7 +10,7 @@ T3 Code runs Google's official Antigravity ACP agent on your selected environmen
 
 - **Remote sign-in**: Paste the temporary code (or full URL) from Google's completion page into T3 Code's code field.
 - **Manual binary**: Install [Antigravity CLI](https://antigravity.google/docs/getting-started) and set **Binary path** to `agy`. Leave blank to use the managed runtime (or `PATH`).
-- **Updates**: Click **Update Antigravity** in provider settings. T3 Code requires Antigravity **1.5.1+** (1.5.12+ recommended); running threads finish on their original runtime.
+- **Updates**: An outdated managed runtime updates with your other providers from the sidebar **Update** button (see [Updating](updating.md)), or from **Update Antigravity** in provider settings. T3 Code requires Antigravity **1.5.1+** (1.5.22+ recommended); running threads finish on their original runtime.
 
 ### Sign-in methods
 
@@ -38,6 +38,7 @@ API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Goog
 
 - **Project skills**: Loaded in priority order from `.gemini/skills`, `.agents/skills`, then `.agent/skills`.
 - **Global skills**: Loaded from `~/.gemini/config/skills` or `~/.gemini/antigravity-cli/skills` (list `~/.agents/skills` in `~/.gemini/config/skills.json` or `.agents/skills.json` to include it).
+- **Global MCP servers**: Servers in `~/.gemini/config/mcp_config.json` are available in Antigravity threads. A new session waits up to 5 seconds for them to start before the first turn, so a broken server delays it. While that file lists servers, Antigravity does not write titles or commit messages, so T3 Code uses another provider for them when one is ready.
 - **Attachments**: Images and audio go directly to the model; PDFs and text files load as documents; videos and other files pass a saved file path (supported videos go natively to Gemini models).
 
 ## Multiple accounts and removal
@@ -52,9 +53,8 @@ Add a separate Antigravity instance in **Settings → Providers** for each Googl
 
 ## Usage and troubleshooting
 
-- **Usage → Limits** for Antigravity reads subscription quota windows from the official CLI (`agy -p /usage --output-format json`) using the same macOS keychain sign-in as your Antigravity threads.
-- Quota probes are **quiet and browser-free on macOS/Linux**: the child runs in the provider profile's `GEMINI_HOME`, waits for `agy` to finish (`--print-timeout 0s`), and gets a private PATH prefix whose `open` / `xdg-open` entries are no-ops, so a failed silent sign-in cannot open a Google sign-in page. While the probe runs, it is killed as soon as `agy` starts an interactive OAuth flow (the watcher covers the first ~2 minutes of the run). On Windows, `agy` opens the page through `rundll32`, which cannot be shadowed this way; quota checks only set a no-op `BROWSER` there, so a system browser may still open on sign-in failure.
-- If a probe cannot finish (keychain busy, proxy/TLS trouble, or a concurrent `agy` process), Limits shows the last successful snapshot when one exists, or stays unavailable—reopen it or use **Refresh provider status** later. No sign-in prompt is raised for quota checks.
-- Token and cost history still come from Antigravity’s local usage history on **Usage**; quota windows are separate from that history.
+- With a Google sign-in and Antigravity 1.5.22+, **Usage → Limits** shows your Gemini and Claude/GPT allowances, read with the official `agy usage` command. **Usage** shows tokens and cost from Antigravity's local history.
+- Quota checks are quiet: they run at most once every 10 minutes, back off for 5 minutes after a failed check, and keep the last successful reading on screen until a later check succeeds. A check that needs a sign-in waits for **Refresh provider status** instead of retrying on its own.
+- If a session signs in with a different Google account than the provider's saved sign-in, the provider shows a warning: sign in again in that provider so its threads and its quota stay on one account.
 - Use **Refresh provider status** (web/desktop) or **Refresh models** (mobile) to reload models and access.
 - For `SUBSCRIPTION_REQUIRED` or account restriction errors, see [Google's account plans](https://antigravity.google/docs/plans).
