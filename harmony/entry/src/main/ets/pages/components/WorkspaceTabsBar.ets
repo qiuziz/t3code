@@ -73,6 +73,7 @@ export struct WorkspaceTabsBar {
     .width('100%')
     .padding({ left: 18, right: 18, top: 4, bottom: 8 })
     .justifyContent(FlexAlign.Center)
-    .backgroundColor(IosTheme.SCREEN_BG);
+    // Transparent so the pill floats over the list like iOS.
+    .backgroundColor(Color.Transparent);
   }
 }

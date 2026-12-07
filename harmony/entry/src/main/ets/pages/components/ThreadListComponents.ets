@@ -359,7 +359,10 @@ export struct ThreadListRowCard {
     .backgroundColor(this.providerBadgeColor());
   }
 
-  /** The provider line sits under the title, right aligned like iOS. */
+  /**
+   * Provider initials chip used only in the trailing avatar (iOS list rows do not
+   * print the full provider label under the title).
+   */
   @Builder
   private ProviderLine() {
     Row({ space: 5 }) {
@@ -372,6 +375,30 @@ export struct ThreadListRowCard {
         .constraintSize({ maxWidth: 140 });
     }
     .alignItems(VerticalAlign.Center);
+  }
+
+  /** Small circular participant/provider avatar, matching iOS trailing chips. */
+  @Builder
+  private ParticipantAvatar() {
+    Stack({ alignContent: Alignment.Center }) {
+      Text(this.providerBadgeText().length > 0 ? this.providerBadgeText().substring(0, 2) : this.avatarInitial())
+        .fontSize(9)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(resolveAvatarTextColor(this.providerLabel().length > 0 ? this.providerLabel() : this.avatarSeed()));
+    }
+    .width(18)
+    .height(18)
+    .borderRadius(9)
+    .backgroundColor(resolveAvatarBgColor(this.providerLabel().length > 0 ? this.providerLabel() : this.avatarSeed()));
+  }
+
+  private showTrailingAvatar(): boolean {
+    if (!this.hasProvider()) {
+      return false;
+    }
+    // iOS shows the avatar on pinned / timed rows; working/done badges keep the status glyph alone.
+    const slot: RowTrailingSlot = this.trailing();
+    return slot.showPin || (!slot.showStatusIcon && !slot.showBadge);
   }
 
   /** The host line: the machine glyph plus the environment label, like iOS. */
@@ -447,7 +474,7 @@ export struct ThreadListRowCard {
     .opacity(faded ? 0.4 : 1);
   }
 
-  /** Trailing slot: pin, badge or time. Fixed width keeps the title clear of it. */
+  /** Trailing slot: pin, badge or time, then the participant avatar like iOS. */
   @Builder
   private TrailingSlot() {
     Row({ space: 4 }) {
@@ -473,8 +500,11 @@ export struct ThreadListRowCard {
           .fontSize(13)
           .fontColor(this.mutedColor());
       }
+      if (this.showTrailingAvatar()) {
+        this.ParticipantAvatar();
+      }
     }
-    .width(this.isSidebarPane() ? 56 : 68)
+    .constraintSize({ minWidth: this.isSidebarPane() ? 56 : 68, maxWidth: this.isSidebarPane() ? 84 : 96 })
     .height(22)
     .justifyContent(FlexAlign.End)
     .alignItems(VerticalAlign.Center);
@@ -500,15 +530,10 @@ export struct ThreadListRowCard {
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
-      if (this.hostLabel().length > 0 || this.hasProvider()) {
-        Row({ space: 6 }) {
-          if (this.hostLabel().length > 0) {
-            this.HostLine();
-          }
-          Blank();
-          if (this.hasProvider()) {
-            this.ProviderLine();
-          }
+      // iOS second line is host only; provider shows as a trailing avatar.
+      if (this.hostLabel().length > 0) {
+        Row() {
+          this.HostLine();
         }
         .width('100%');
       }
@@ -576,8 +601,7 @@ export struct ThreadListRowCard {
       .width('100%')
       .alignItems(VerticalAlign.Top);
 
-      // The second line pairs the host on the left with the provider on the right,
-      // like the iOS row; a failure replaces the host with its error text.
+      // iOS second line is host (or error) only; provider is a trailing avatar.
       Row({ space: 6 }) {
         if ((this.rawStatusKind() === 'failed' || this.rawStatusKind() === 'limited') && this.lastErrorText().length > 0) {
           Text(this.lastErrorText())
@@ -592,10 +616,7 @@ export struct ThreadListRowCard {
           }
           .layoutWeight(1);
         } else {
-          Blank();
-        }
-        if (this.hasProvider()) {
-          this.ProviderLine();
+          Blank().layoutWeight(1);
         }
       }
       .width('100%')

@@ -1375,18 +1375,19 @@ export struct ThreadRunFoldRow {
   onToggle: () => void = (): void => {};
 
   build() {
-    Row({ space: 6 }) {
+    // iOS: compact "Worked for Xs >" (chevron points right when closed).
+    Row({ space: 4 }) {
       Text(this.label)
         .fontSize(13)
         .fontColor(IosTheme.FOREGROUND_MUTED)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .flexShrink(1);
-      DisclosureChevron({ expanded: this.expanded, glyphSize: 11, pointsDownWhenClosed: true });
+      DisclosureChevron({ expanded: this.expanded, glyphSize: 11, pointsDownWhenClosed: false });
       Blank();
     }
     .width('100%')
-    .height(34)
+    .height(28)
     .padding({ left: 2, right: 2 })
     .accessibilityText(this.label)
     .onClick(() => {
