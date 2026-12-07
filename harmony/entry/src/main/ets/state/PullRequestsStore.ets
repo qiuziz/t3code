@@ -1520,6 +1520,70 @@ const PR_QA_FIXTURE_NUMBER: number = 9001;
 const PR_QA_FIXTURE_PROJECT: string = 'qa-fixture';
 const PR_QA_FIXTURE_REPO: string = 'qiuz/t3code-qa-fixture';
 
+interface PrQaFixtureCommentState {
+  id: string;
+  body: string;
+  createdAt: string;
+  kind: string;
+  reviewState: string;
+}
+
+const prQaFixtureCommentsLive: PrQaFixtureCommentState[] = [];
+
+function readPrQaFixtureComments(): PrQaFixtureCommentState[] {
+  if (prQaFixtureCommentsLive.length > 0) {
+    return prQaFixtureCommentsLive.slice();
+  }
+  return readPrQaFixtureCommentsFromStorage();
+}
+
+function readPrQaFixtureCommentsFromStorage(): PrQaFixtureCommentState[] {
+  const out: PrQaFixtureCommentState[] = [];
+  try {
+    const raw: string = AppStorage.get<string>('t3PrQaFixtureComments') ?? '';
+    if (raw.length === 0) {
+      return out;
+    }
+    const lines: string[] = raw.split('\n');
+    for (let i: number = 0; i < lines.length; i++) {
+      const line: string = lines[i];
+      if (line.length === 0) {
+        continue;
+      }
+      const parts: string[] = line.split('\t');
+      if (parts.length < 5) {
+        continue;
+      }
+      out.push({
+        id: parts[0],
+        body: parts[1],
+        createdAt: parts[2],
+        kind: parts[3],
+        reviewState: parts[4],
+      });
+    }
+  } catch (_caught) {
+  }
+  return out;
+}
+
+function writePrQaFixtureComments(items: PrQaFixtureCommentState[]): void {
+  const lines: string[] = [];
+  for (let i: number = 0; i < items.length; i++) {
+    const item: PrQaFixtureCommentState = items[i];
+    lines.push(`${item.id}\t${item.body}\t${item.createdAt}\t${item.kind}\t${item.reviewState}`);
+  }
+  try {
+    AppStorage.setOrCreate('t3PrQaFixtureComments', lines.join('\n'));
+  } catch (_caught) {
+  }
+}
+
+function appendPrQaFixtureComment(item: PrQaFixtureCommentState): void {
+  prQaFixtureCommentsLive.push(item);
+  writePrQaFixtureComments(prQaFixtureCommentsLive.slice());
+}
+
 function isPrQaFixtureEnabled(): boolean {
   try {
     return AppStorage.get<boolean>('t3PrQaFixture') === true;
@@ -1557,6 +1621,25 @@ function makePrQaFixtureEntry(): PullRequestEntryView {
     stackPosition: 0,
     stackSize: 0,
   };
+}
+
+function mapPrQaFixtureComments(): PullRequestCommentView[] {
+  const items: PrQaFixtureCommentState[] = prQaFixtureCommentsLive.length > 0 ?
+    prQaFixtureCommentsLive : readPrQaFixtureCommentsFromStorage();
+  const out: PullRequestCommentView[] = [];
+  for (let i: number = 0; i < items.length; i++) {
+    const item: PrQaFixtureCommentState = items[i];
+    out.push({
+      id: item.id,
+      kind: item.kind,
+      author: { login: 'qiuz', avatarUrl: '', isBot: false },
+      body: item.body,
+      createdAt: item.createdAt,
+      path: '',
+      reviewState: item.reviewState,
+    });
+  }
+  return out;
 }
 
 function makePrQaFixtureDetail(entry: PullRequestEntryView): PullRequestDetailData {
@@ -1616,8 +1699,8 @@ function makePrQaFixtureDetail(entry: PullRequestEntryView): PullRequestDetailDa
       updateMethods: [],
     },
     mergeCapabilities: { merge: false, squash: false, rebase: false, fastForward: false },
-    comments: [],
-    commentCount: 0,
+    comments: mapPrQaFixtureComments(),
+    commentCount: mapPrQaFixtureComments().length,
     commentsTruncated: false,
     reviewThreads: [],
     commits: [{ oid: 'fixtureheadsha0001', messageHeadline: 'fixture commit', committedDate: entry.createdAt, author: 'qiuz' }],
@@ -1962,6 +2045,13 @@ export class PullRequestsStore {
       throw new Error('Comment body is empty');
     }
     if (isPrQaFixtureRef(ref)) {
+      appendPrQaFixtureComment({
+        id: `qa-comment-${Date.now()}`,
+        body: trimmed,
+        createdAt: new Date().toISOString(),
+        kind: 'issue',
+        reviewState: '',
+      });
       return;
     }
     const payload: PullRequestCommentWire = {
@@ -1984,6 +2074,16 @@ export class PullRequestsStore {
     expectedHeadSha: string = '',
   ): Promise<void> {
     if (isPrQaFixtureRef(ref)) {
+      const stateLabel: string = verdict === 'approve' ? 'approved' :
+        (verdict === 'request-changes' ? 'changes_requested' : 'commented');
+      const summary: string = body.trim().length > 0 ? body.trim() : `QA review (${verdict})`;
+      appendPrQaFixtureComment({
+        id: `qa-review-${Date.now()}`,
+        body: summary,
+        createdAt: new Date().toISOString(),
+        kind: 'review',
+        reviewState: stateLabel,
+      });
       return;
     }
     const drafts: PullRequestReviewCommentDraftWire[] = [];

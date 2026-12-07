@@ -35,6 +35,8 @@ import { ProjectSummary } from '../state/ThreadStore';
 import { ServerSettingsPatch, SettingsStore } from '../state/SettingsStore';
 import { formatErrorMessage } from '../model/ViewModels';
 import { VOICE_RECORDING_LIMIT_SECONDS } from '../voice/VoiceInputTypes';
+import { getCachedPushRegistrationSnapshot } from '../push/PushRegistration';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { IosTheme } from './components/IosTheme';
 import {
   SettingsActionRow,
@@ -175,6 +177,7 @@ export struct SettingsView {
   @State colorSchemePreference: IosColorScheme = 'system';
   @State voiceQaFixture: boolean = false;
   @State prQaFixture: boolean = false;
+  @State pushTokenQaExport: string = '';
   @StorageLink('t3AppearanceDark') appearanceDark: boolean = false;
 
   onSwitchConnection: () => void = (): void => {};
@@ -537,7 +540,7 @@ export struct SettingsView {
       detailRow(
         'Push',
         this.pushStatusLabel.length > 0 ? this.pushStatusLabel : 'Not registered yet',
-        'AGC Push token on-device. Relay delivery for harmonyos still needs a Huawei Push sender.',
+        'AGC Push token on-device. Tap Copy below to export for QA smoke tests only.',
       ),
     ];
   }
@@ -1354,11 +1357,54 @@ export struct SettingsView {
     .align(Alignment.Top);
   }
 
+  private async copyPushToken(): Promise<void> {
+    const token: string = getCachedPushRegistrationSnapshot().token;
+    if (token.length === 0) {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: 'No AGC Push token on this device yet.' });
+      } catch (_caught) {
+      }
+      return;
+    }
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, token);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.pushTokenQaExport = token;
+      this.getUIContext().getPromptAction().showToast({ message: `Copied push token (${token.length} chars).` });
+    } catch (_caught) {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: 'Could not copy push token.' });
+      } catch (__caught) {
+      }
+    }
+  }
+
   @Builder
   private AboutBody() {
     Scroll() {
       Column({ space: 22 }) {
         this.DetailCard('App', this.aboutRows());
+        Column({ space: 0 }) {
+          SettingsActionRow({
+            title: 'Copy AGC Push token',
+            onTap: (): void => {
+              void this.copyPushToken();
+            },
+          });
+        }
+        .width('100%')
+        .borderRadius(12)
+        .clip(true)
+        .backgroundColor(SettingsTheme.GROUPED_CARD_BG);
+        if (this.pushTokenQaExport.length > 0) {
+          Text(this.pushTokenQaExport)
+            .fontSize(10)
+            .fontColor(IosTheme.FOREGROUND_TERTIARY)
+            .width('100%')
+            .padding({ left: 4, right: 4, top: 8 })
+            .copyOption(CopyOptions.LocalDevice)
+            .accessibilityText('qa-push-token');
+        }
         Text('Server details are read from server.getConfig on the paired environment.')
           .fontSize(12)
           .fontColor(IosTheme.FOREGROUND_TERTIARY)

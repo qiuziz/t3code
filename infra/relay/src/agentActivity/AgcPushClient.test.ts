@@ -120,4 +120,51 @@ describe("AGC Push client", () => {
       expect(String(requests[0]?.headers)).toContain("0");
     });
   });
+
+  it.effect("treats 80200001 as auth failure, not unregistered", () => {
+    return Effect.gen(function* () {
+      const account = yield* Effect.promise(() => generateServiceAccountJson());
+      const http = HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify({ code: "80200001", msg: "Authentication Error" }), {
+              status: 200,
+            }),
+          ),
+        ),
+      );
+      const result = yield* AgcPushClient.AgcPushClient.pipe(
+        Effect.flatMap((client) =>
+          client.send({
+            token: "device-token",
+            title: "x",
+            body: "y",
+            alert: true,
+            data: { t3_kind: "agent_activity" },
+          }),
+        ),
+        Effect.provide(
+          AgcPushClient.layer.pipe(
+            Layer.provide(AgcPushJwtSigner.layer),
+            Layer.provide(Layer.succeed(WebCrypto.WebCrypto, { subtle: globalThis.crypto.subtle })),
+            Layer.provide(
+              Layer.succeed(RelayConfiguration.RelayConfiguration, {
+                ...baseConfig,
+                agcPushServiceAccount: Redacted.make(account),
+                agcPushProjectId: "101653523866005927",
+              }),
+            ),
+            Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
+          ),
+        ),
+        Effect.either,
+      );
+      expect(result._tag).toBe("Left");
+      if (result._tag === "Left") {
+        expect(result.left).toBeInstanceOf(AgcPushClient.AgcPushClientError);
+        expect(result.left.code).toBe("80200001");
+      }
+    });
+  });
 });

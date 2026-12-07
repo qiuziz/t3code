@@ -138,11 +138,13 @@ const make = Effect.gen(function* () {
         return { unregistered: false };
       }
       // Token invalid / unregistered style codes (documented family 8030xxxx).
+      // 80200001 is Authentication Error (developer/SA auth), not an unregistered token.
       const unregistered =
         code === "80300007" ||
         code === "80300002" ||
-        code === "80200001" ||
-        /token/i.test(Option.isSome(decoded) ? (decoded.value.msg ?? "") : "");
+        /unregistered|invalid.?token|token.*(not|invalid)/i.test(
+          Option.isSome(decoded) ? (decoded.value.msg ?? "") : "",
+        );
       if (unregistered) return { unregistered: true };
       return yield* new AgcPushClientError({
         operation: "send",
