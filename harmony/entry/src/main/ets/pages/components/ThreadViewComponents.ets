@@ -20,7 +20,7 @@ interface MessageExtraFields {
 export interface ThreadTimelineItem {
   /** Stable row identity; a streaming update keeps it. */
   id: string;
-  /** `user` | `assistant` | `system` | `run-fold` | `work-group` | `work-row` | `thinking`. */
+  /** `user` | `assistant` | `system` | `run-fold` | `work-group` | `work-row` | `thinking` | `session-divider` | `subagent-card`. */
   kind: string;
   message: ThreadMessage | null;
   label: string;
@@ -702,10 +702,43 @@ export function buildThreadTimeline(
   while (i < messages.length) {
     const message: ThreadMessage = messages[i];
     if (!isThreadWorkMessage(message)) {
+      const updatedAt: string = message.updatedAt !== undefined ? message.updatedAt : '';
+      const itemType: string = message.itemType !== undefined ? message.itemType : '';
+      if (itemType === 'subagent') {
+        const title: string = message.subagentTitle !== undefined && message.subagentTitle.length > 0
+          ? message.subagentTitle
+          : message.text;
+        const status: string = message.subagentStatus !== undefined ? message.subagentStatus : '';
+        rows.push({
+          id: `subagent:${message.id}`,
+          kind: 'subagent-card',
+          message: message,
+          label: title,
+          detail: status,
+          expanded: false,
+          pending: message.pending,
+          runKey: message.runId !== undefined ? message.runId : '',
+          revision: `subagent|${title}|${status}|${message.pending ? '1' : '0'}`,
+        });
+        i += 1;
+        continue;
+      }
+      if (message.role === 'user' && message.freshContext === true) {
+        rows.push({
+          id: `session:${message.id}`,
+          kind: 'session-divider',
+          message: null,
+          label: 'New session',
+          detail: '',
+          expanded: false,
+          pending: false,
+          runKey: '',
+          revision: 'session-divider',
+        });
+      }
       const kind: string = message.role === 'user'
         ? 'user'
         : (message.role === 'system' ? 'system' : 'assistant');
-      const updatedAt: string = message.updatedAt !== undefined ? message.updatedAt : '';
       rows.push({
         id: `message:${message.id}`,
         kind: kind,
@@ -716,7 +749,7 @@ export function buildThreadTimeline(
         pending: message.pending,
         runKey: '',
         revision: `${message.pending ? '1' : '0'}|${message.status ?? ''}|${message.text.length}|${message.createdAt}|${updatedAt}` +
-          `|${attachmentsKey(message)}`,
+          `|${attachmentsKey(message)}|${message.freshContext === true ? '1' : '0'}`,
       });
       i += 1;
       continue;
@@ -1540,6 +1573,10 @@ export struct ThreadWorkGroupRow {
 
   build() {
     Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.wrench_and_screwdriver'))
+        .fontSize(13)
+        .fontColor([IosTheme.FOREGROUND_MUTED])
+        .accessibilityLevel('no');
       Text(this.label)
         .fontSize(13)
         .fontColor(IosTheme.FOREGROUND_MUTED)
@@ -1551,7 +1588,7 @@ export struct ThreadWorkGroupRow {
     }
     .width('100%')
     .height(30)
-    .padding({ left: 2, right: 2 })
+    .padding({ left: 18, right: 2 })
     .accessibilityText(this.label)
     .onClick(() => {
       this.onToggle();
@@ -1585,7 +1622,7 @@ export struct ThreadWorkRow {
       case 'command_execution':
         return $r('sys.symbol.code_square');
       case 'file_change':
-        return $r('sys.symbol.square_and_pencil');
+        return $r('sys.symbol.doc_text');
       case 'file_search':
       case 'web_search':
         return $r('sys.symbol.magnifyingglass');
@@ -1663,7 +1700,115 @@ export struct ThreadWorkRow {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
-    .padding({ top: 1, bottom: 1 });
+    .padding({ left: 18, right: 2, top: 1, bottom: 1 });
+  }
+}
+
+
+/** iOS ThreadContextDivider — centered label with hairlines (New session). */
+@Component
+export struct ThreadContextDivider {
+  @Prop label: string = 'New session';
+
+  build() {
+    Row({ space: 10 }) {
+      Divider()
+        .layoutWeight(1)
+        .color(IosTheme.SEPARATOR)
+        .strokeWidth(1);
+      Row({ space: 6 }) {
+        Text(this.label)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND_MUTED);
+      }
+      Divider()
+        .layoutWeight(1)
+        .color(IosTheme.SEPARATOR)
+        .strokeWidth(1);
+    }
+    .width('100%')
+    .padding({ left: 4, right: 4, top: 8, bottom: 10 })
+    .alignItems(VerticalAlign.Center)
+    .accessibilityText(this.label);
+  }
+}
+
+/** Nested subagent / child-session card inside a parent timeline (iOS SubagentRow). */
+@Component
+export struct ThreadSubagentCard {
+  @Prop title: string = 'Subagent';
+  @Prop status: string = '';
+  @Prop pending: boolean = false;
+
+  private statusLabel(): string {
+    if (this.status.length === 0) {
+      return this.pending ? 'Running' : 'Done';
+    }
+    if (this.status === 'completed' || this.status === 'succeeded') {
+      return 'Done';
+    }
+    if (this.status === 'failed' || this.status === 'error') {
+      return 'Failed';
+    }
+    if (this.status === 'running' || this.status === 'in_progress' || this.pending) {
+      return 'Running';
+    }
+    return this.status;
+  }
+
+  private statusColor(): string {
+    const label: string = this.statusLabel();
+    if (label === 'Failed') {
+      return IosTheme.DANGER_FG;
+    }
+    if (label === 'Running') {
+      return IosTheme.PRIMARY;
+    }
+    return IosTheme.FOREGROUND_MUTED;
+  }
+
+  build() {
+    Row({ space: 10 }) {
+      Column()
+        .width(8)
+        .height(8)
+        .borderRadius(4)
+        .backgroundColor(this.statusColor())
+        .margin({ top: 6 });
+      Column({ space: 4 }) {
+        Row({ space: 6 }) {
+          Text(this.title)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(IosTheme.FOREGROUND)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
+          Text(this.statusLabel())
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.statusColor());
+        }
+        .width('100%');
+        Text('Subagent session')
+          .fontSize(12)
+          .fontColor(IosTheme.FOREGROUND_MUTED);
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(12)
+        .fontColor([IosTheme.FOREGROUND_MUTED]);
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+    .borderRadius(14)
+    .backgroundColor(IosTheme.CARD_BG)
+    .borderWidth(1)
+    .borderColor(IosTheme.BORDER)
+    .alignItems(VerticalAlign.Top)
+    .accessibilityText(`${this.title} ${this.statusLabel()}`);
   }
 }
 

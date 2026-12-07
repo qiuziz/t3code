@@ -63,6 +63,8 @@ import {
   ThreadTimelineDataSource,
   ThreadTimelineItem,
   ThreadTimelineOptions,
+  ThreadContextDivider,
+  ThreadSubagentCard,
   ThreadWorkGroupRow,
   ThreadWorkRow,
   UserMessageBubble,
@@ -1621,7 +1623,15 @@ export struct ThreadView {
                   this.timelineDataSource,
                   (row: ThreadTimelineItem) => {
                     ListItem() {
-                      if (row.kind === 'user') {
+                      if (row.kind === 'session-divider') {
+                        ThreadContextDivider({ label: row.label.length > 0 ? row.label : 'New session' });
+                      } else if (row.kind === 'subagent-card') {
+                        ThreadSubagentCard({
+                          title: row.label.length > 0 ? row.label : 'Subagent',
+                          status: row.detail,
+                          pending: row.pending,
+                        });
+                      } else if (row.kind === 'user') {
                         UserMessageBubble({
                           message: row.message,
                           resolveAttachmentUrl: this.resolveAttachmentUrl,

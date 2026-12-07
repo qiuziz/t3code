@@ -163,6 +163,12 @@ export interface ThreadMessage {
   scheduledTaskId?: string;
   /** Agent sender thread id for nested/subagent attributions. */
   senderThreadId?: string;
+  /** True when this user prompt starts a fresh context (iOS "New session" divider). */
+  freshContext?: boolean;
+  /** Subagent card title when itemType is subagent. */
+  subagentTitle?: string;
+  /** Subagent status label. */
+  subagentStatus?: string;
   /** Official turn-item type for a work row (`command_execution`, `dynamic_tool`, ...). */
   itemType?: string;
   /** The thread the turn item belongs to; inherited rows read from their source thread. */
@@ -642,6 +648,7 @@ interface RawConversationMessage {
   creationSource?: string;
   scheduledTaskId?: string;
   senderThreadId?: string;
+  freshContext?: boolean;
 }
 
 /** `packages/contracts` ChatAttachment, as the wire carries it. */
@@ -662,6 +669,8 @@ interface RawTurnItem {
   creationSource?: string;
   scheduledTaskId?: string;
   senderThreadId?: string;
+  freshContext?: boolean;
+  childThreadId?: string;
   id?: string;
   threadId?: string;
   type?: string;
@@ -1057,6 +1066,11 @@ function applyMessageAttribution(target: ThreadMessage, raw: Object): void {
   if (senderThreadId.length > 0) {
     target.senderThreadId = senderThreadId;
   }
+  const asTurn: RawTurnItem = raw as RawTurnItem;
+  const asMessage: RawConversationMessage = raw as RawConversationMessage;
+  if (asTurn.freshContext === true || asMessage.freshContext === true) {
+    target.freshContext = true;
+  }
 }
 
 function normalizeMessageRole(raw: string | undefined): ThreadMessageRole {
@@ -1403,6 +1417,9 @@ function extractTurnItemAsMessage(
     if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
       message.runId = rawItem.runId;
     }
+    if (rawItem.freshContext === true) {
+      message.freshContext = true;
+    }
     applyMessageAttribution(message, rawItem);
     const attachments: ThreadAttachment[] = toThreadAttachments(rawItem.attachments);
     if (attachments.length > 0) {
@@ -1466,6 +1483,39 @@ function extractTurnItemAsMessage(
       return null;
     }
     return { id: id, role: 'system', text: detail, createdAt: createdAt, updatedAt: updatedAt, pending: false };
+  }
+
+  if (itemType === 'subagent') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    if (id.length === 0) {
+      return null;
+    }
+    const title: string = typeof rawItem.title === 'string' && rawItem.title.length > 0
+      ? rawItem.title
+      : (typeof rawItem.text === 'string' ? rawItem.text : 'Subagent');
+    const status: string = typeof rawItem.status === 'string' ? rawItem.status : '';
+    const message: ThreadMessage = {
+      id: id,
+      role: 'system',
+      text: title,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      pending: isActiveTurnItemStatus(status),
+      itemType: 'subagent',
+      subagentTitle: title,
+      subagentStatus: status,
+    };
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      message.runId = rawItem.runId;
+    }
+    if (typeof rawItem.childThreadId === 'string' && rawItem.childThreadId.length > 0) {
+      message.senderThreadId = rawItem.childThreadId;
+    }
+    if (typeof rawItem.threadId === 'string' && rawItem.threadId.length > 0) {
+      message.sourceThreadId = rawItem.threadId;
+    }
+    attachRunInfo(message, runMap);
+    return message;
   }
   if (itemType === 'reasoning') {
     const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
@@ -4217,12 +4267,17 @@ export class ThreadStore {
         continue;
       }
       this.captureRequestItem(entry.item);
-      const extracted: ThreadMessage | null = extractTurnItemAsMessage(
-        entry.item,
-        '',
-        messageTextById,
-        this.runMap,
-      );
+      let extracted: ThreadMessage | null = null;
+      try {
+        extracted = extractTurnItemAsMessage(
+          entry.item,
+          '',
+          messageTextById,
+          this.runMap,
+        );
+      } catch (_caught) {
+        extracted = null;
+      }
       if (extracted !== null) {
         this.upsertMessage(extracted);
       }
