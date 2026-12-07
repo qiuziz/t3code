@@ -1,4 +1,9 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import {
+  applyAppearanceTokens,
+  applyApplicationColorMode,
+  readStoredColorScheme,
+} from '../pages/components/AppearancePrefs';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 
@@ -48,7 +53,9 @@ function routePairingWant(want: Want): void {
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    const scheme = readStoredColorScheme();
+    applyAppearanceTokens(scheme);
+    applyApplicationColorMode(scheme, this.context.getApplicationContext());
     AppStorage.setOrCreate(APP_FOREGROUND_KEY, true);
     routePairingWant(want);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');

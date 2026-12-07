@@ -1,4 +1,9 @@
 import { IosTheme } from './components/IosTheme';
+import {
+  applyAppearanceTokens,
+  applyApplicationColorMode,
+  readStoredColorScheme,
+} from './components/AppearancePrefs';
 import { display, KeyboardAvoidMode } from '@kit.ArkUI';
 import { EnvironmentApi } from '../net/EnvironmentApi';
 import { randomUuidV4 } from '../net/Crypto';
@@ -317,6 +322,8 @@ struct Index {
   @State terminalPendingScriptCommand: string = '';
   @State terminalPendingScriptNonce: number = 0;
   @State archiveVisible: boolean = false;
+  @StorageLink('t3AppearanceEpoch') appearanceEpoch: number = 0;
+  @StorageLink('t3AppearanceDark') appearanceDark: boolean = false;
   @State workspacePage: string = '';
   @State filesWorkspaceRoot: string = '';
   @State connectionEpoch: number = 0;
@@ -463,6 +470,13 @@ struct Index {
   }
 
   aboutToAppear(): void {
+    applyAppearanceTokens(readStoredColorScheme());
+    try {
+      const ability: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      applyApplicationColorMode(readStoredColorScheme(), ability.getApplicationContext());
+    } catch (_caught) {
+    }
+
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
     PersistentStorage.persistProp('t3FollowUpBehavior', 'queue');
     PersistentStorage.persistProp('t3UsesLargeControls', false);

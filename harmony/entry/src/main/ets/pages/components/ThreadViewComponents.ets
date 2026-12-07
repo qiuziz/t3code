@@ -1573,10 +1573,8 @@ export struct ThreadWorkGroupRow {
 
   build() {
     Row({ space: 6 }) {
-      SymbolGlyph($r('sys.symbol.wrench_and_screwdriver'))
-        .fontSize(13)
-        .fontColor([IosTheme.FOREGROUND_MUTED])
-        .accessibilityLevel('no');
+      // iOS mixed/tool summary uses hammer; Harmony maps WORK_TOOL → wrench_and_screwdriver.
+      NativeIcon({ name: NativeIcons.WORK_TOOL, glyphSize: 13, color: IosTheme.FOREGROUND_MUTED });
       Text(this.label)
         .fontSize(13)
         .fontColor(IosTheme.FOREGROUND_MUTED)
@@ -1588,7 +1586,7 @@ export struct ThreadWorkGroupRow {
     }
     .width('100%')
     .height(30)
-    .padding({ left: 18, right: 2 })
+    .padding({ left: 16, right: 2 })
     .accessibilityText(this.label)
     .onClick(() => {
       this.onToggle();
@@ -1614,31 +1612,38 @@ export struct ThreadWorkRow {
       this.message.itemType === 'command_execution';
   }
 
-  private workIcon(): Resource {
-    if (this.message?.role === 'reasoning' || this.message?.itemType === 'reasoning') {
-      return $r('sys.symbol.lightbulb');
+  /** Semantic key aligned with apps/mobile thread-work-log workKindIcons. */
+  private workIconName(): string {
+    if (this.message === null) {
+      return NativeIcons.WORK_TOOL;
     }
-    switch (this.message?.itemType) {
-      case 'command_execution':
-        return $r('sys.symbol.code_square');
-      case 'file_change':
-        return $r('sys.symbol.doc_text');
-      case 'file_search':
-      case 'web_search':
-        return $r('sys.symbol.magnifyingglass');
-      default:
-        return $r('sys.symbol.wrench_and_screwdriver');
+    if (this.message.role === 'reasoning' || this.message.itemType === 'reasoning') {
+      // iOS: brain. Harmony has no brain SF; lightbulb is the mapped WORK_THINKING glyph.
+      return NativeIcons.WORK_THINKING;
     }
+    const itemType: string = this.message.itemType !== undefined ? this.message.itemType : '';
+    if (itemType === 'command_execution') {
+      // iOS: terminal → NativeIcons.TERMINAL (code_slash).
+      return NativeIcons.TERMINAL;
+    }
+    if (itemType === 'file_change') {
+      return NativeIcons.WORK_FILE;
+    }
+    if (itemType === 'file_search') {
+      return NativeIcons.WORK_SEARCH;
+    }
+    if (itemType === 'web_search') {
+      return NativeIcons.WORK_WEB;
+    }
+    // dynamic_tool / mixed / other → hammer on iOS; WORK_TOOL on Harmony.
+    return NativeIcons.WORK_TOOL;
   }
 
   build() {
     Column({ space: 4 }) {
       Row({ space: 6 }) {
         Row({ space: 6 }) {
-          SymbolGlyph(this.workIcon())
-            .fontSize(14)
-            .fontColor([IosTheme.FOREGROUND_MUTED])
-            .accessibilityLevel('no');
+          NativeIcon({ name: this.workIconName(), glyphSize: 14, color: IosTheme.FOREGROUND_MUTED });
           Text(this.label)
             .fontSize(13)
             .fontColor(this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
@@ -1700,7 +1705,7 @@ export struct ThreadWorkRow {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
-    .padding({ left: 18, right: 2, top: 1, bottom: 1 });
+    .padding({ left: 22, right: 2, top: 1, bottom: 1 });
   }
 }
 

@@ -7,17 +7,29 @@
 import { IosTheme } from './IosTheme';
 
 export class SettingsTheme {
-  /** generated-uniwind-themes.css (default light): --color-grouped-card */
-  static readonly GROUPED_CARD_BG: string = '#F4F4F5';
+  /** generated-uniwind-themes.css: --color-grouped-card */
+  static GROUPED_CARD_BG: string = '#F4F4F5';
   /** MOBILE_SHAPE.group.ios */
   static readonly CARD_RADIUS: number = 24;
   static readonly ROW_HEIGHT: number = 52;
   static readonly ROW_PADDING_LEFT: number = 16;
   static readonly ROW_PADDING_RIGHT: number = 14;
-  static readonly SECTION_TITLE_COLOR: string = '#6F6F79';
+  static SECTION_TITLE_COLOR: string = '#6F6F79';
   /** --color-chevron with its 0.42 alpha */
-  static readonly CHEVRON_COLOR: string = '#8C71717B';
+  static CHEVRON_COLOR: string = '#8C71717B';
   static readonly SEPARATOR_INSET: number = 52;
+
+  static applyScheme(dark: boolean): void {
+    if (dark) {
+      SettingsTheme.GROUPED_CARD_BG = '#1A1B1B';
+      SettingsTheme.SECTION_TITLE_COLOR = '#838383';
+      SettingsTheme.CHEVRON_COLOR = '#8C818181';
+      return;
+    }
+    SettingsTheme.GROUPED_CARD_BG = '#F4F4F5';
+    SettingsTheme.SECTION_TITLE_COLOR = '#6F6F79';
+    SettingsTheme.CHEVRON_COLOR = '#8C71717B';
+  }
 }
 
 @Component

@@ -48,6 +48,13 @@ import {
   SettingsValueRow,
 } from './components/SettingsComponents';
 import {
+  applyApplicationColorMode,
+  persistColorScheme,
+  readStoredColorScheme,
+} from './components/AppearancePrefs';
+import { common } from '@kit.AbilityKit';
+import { IosColorScheme } from './components/IosTheme';
+import {
   SettingsProviderItem,
   SettingsSnapshot,
   SettingsValues,
@@ -163,6 +170,8 @@ export struct SettingsView {
   /** On-device preferences; AppStorage is the source of truth across mounts. */
   @State followUpBehavior: string = 'queue';
   @State usesLargeControls: boolean = false;
+  @State colorSchemePreference: IosColorScheme = 'system';
+  @StorageLink('t3AppearanceDark') appearanceDark: boolean = false;
 
   onSwitchConnection: () => void = (): void => {};
   /** Opens the archived-threads destination; a no-op until the owner wires it. */
@@ -183,6 +192,7 @@ export struct SettingsView {
     this.appVersion = readAppVersion();
     this.followUpBehavior = readFollowUpBehavior();
     this.usesLargeControls = AppStorage.get<boolean>(LARGE_CONTROLS_KEY) === true;
+    this.colorSchemePreference = readStoredColorScheme();
     this.registerBackHandler((): boolean => this.handleInnerBack());
     this.rebuildSections();
     this.reload();
@@ -1081,10 +1091,59 @@ export struct SettingsView {
     .align(Alignment.Top);
   }
 
+  private schemeLabel(scheme: IosColorScheme): string {
+    if (scheme === 'light') {
+      return 'Light';
+    }
+    if (scheme === 'dark') {
+      return 'Dark';
+    }
+    return 'System';
+  }
+
+  private setColorSchemePreference(scheme: IosColorScheme): void {
+    this.colorSchemePreference = scheme;
+    persistColorScheme(scheme);
+    try {
+      const ability: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      applyApplicationColorMode(scheme, ability.getApplicationContext());
+    } catch (_caught) {
+      // Tokens already applied; system chrome updates on next launch if this fails.
+    }
+    AppStorage.setOrCreate<number>('t3AppearanceEpoch', Date.now());
+  }
+
+  @Builder
+  SchemeChip(id: string) {
+    Button(this.schemeLabel(id as IosColorScheme))
+      .fontSize(14)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.colorSchemePreference === id ? IosTheme.PRIMARY_FOREGROUND : IosTheme.FOREGROUND)
+      .backgroundColor(this.colorSchemePreference === id ? IosTheme.PRIMARY : SettingsTheme.GROUPED_CARD_BG)
+      .borderRadius(10)
+      .height(40)
+      .layoutWeight(1)
+      .onClick((): void => {
+        this.setColorSchemePreference(id as IosColorScheme);
+      });
+  }
+
   @Builder
   private AppearanceBody() {
     Scroll() {
       Column({ space: 22 }) {
+        Column({ space: 0 }) {
+          SettingsSectionTitle({ title: 'Theme' });
+          Row({ space: 8 }) {
+            this.SchemeChip('system');
+            this.SchemeChip('light');
+            this.SchemeChip('dark');
+          }
+          .width('100%')
+          .padding({ left: 4, right: 4, bottom: 8 });
+        }
+        .width('100%');
+
         Column() {
           SettingsToggleRow({
             title: 'Large composer controls',
@@ -1099,7 +1158,7 @@ export struct SettingsView {
         .backgroundColor(SettingsTheme.GROUPED_CARD_BG)
         .borderRadius(SettingsTheme.CARD_RADIUS)
         .clip(true);
-        Text('Stored on this device and applied to the composer on this client.')
+        Text('Theme and controls are stored on this device. Dark tokens follow the iOS uniwind dark variant.')
           .fontSize(12)
           .fontColor(IosTheme.FOREGROUND_TERTIARY)
           .width('100%')
@@ -1111,7 +1170,8 @@ export struct SettingsView {
     .width('100%')
     .layoutWeight(1)
     .scrollBar(BarState.Off)
-    .align(Alignment.Top);
+    .align(Alignment.Top)
+    .backgroundColor(IosTheme.SCREEN_BG);
   }
 
   @Builder
