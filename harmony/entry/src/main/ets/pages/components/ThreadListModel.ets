@@ -622,7 +622,8 @@ export function formatWorkedDuration(startIso: string, endIso: string): string {
 }
 
 /** iOS shows the month and day without padding, then the clock time. */
-export function formatMessageTimestamp(isoString: string): string {
+/** Time only for today's messages; older ones lead with the day and month (iOS parity). */
+export function formatMessageTimestamp(isoString: string, nowMs: number = Date.now()): string {
   const trimmed: string = isoString.trim();
   if (trimmed.length === 0) {
     return '';
@@ -632,13 +633,25 @@ export function formatMessageTimestamp(isoString: string): string {
     return trimmed;
   }
   const date: Date = new Date(parsedMs);
-  const month: number = date.getMonth() + 1;
-  const day: number = date.getDate();
+  const now: Date = new Date(nowMs);
   const hour: number = date.getHours();
   const minute: number = date.getMinutes();
   const hourText: string = hour < 10 ? `0${hour}` : `${hour}`;
   const minuteText: string = minute < 10 ? `0${minute}` : `${minute}`;
-  return `${month}/${day} ${hourText}:${minuteText}`;
+  const timeText: string = `${hourText}:${minuteText}`;
+  const sameDay: boolean =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return timeText;
+  }
+  const month: number = date.getMonth() + 1;
+  const day: number = date.getDate();
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${month}/${day} ${timeText}`;
+  }
+  return `${month}/${day}/${date.getFullYear()} ${timeText}`;
 }
 
 function padTwoDigits(value: number): string {

@@ -1230,12 +1230,11 @@ export struct ThreadView {
         .alignItems(VerticalAlign.Center);
       }
 
-      // One input node for every state: swapping it on focus rebuilt the field and
-      // dismissed the keyboard, and a controlled `text` dropped the first keystrokes.
-      // Dictation hides the editor instead of unmounting it, so its draft and controller
-      // survive; the voice button itself is always mounted for the same reason.
+      // Keep a single TextArea mounted across compact↔expanded so focus/IME survive.
+      // Compact: one row (attach | editor | history | model-icon | mic | send).
+      // Expanded (iOS): editor on its own row; toolbar row with full model chip.
       Row({ space: 2 }) {
-        if (!this.voiceActive) {
+        if (!this.voiceActive && !this.isComposerExpanded()) {
           ComposerAttachmentButton({
             disabled: this.disconnected || this.sending || !this.canOperateThread,
             usesLargeControls: this.usesLargeControls,
@@ -1278,7 +1277,7 @@ export struct ThreadView {
           })
           .visibility(this.voiceActive ? Visibility.None : Visibility.Visible);
 
-        if (!this.voiceActive) {
+        if (!this.voiceActive && !this.isComposerExpanded()) {
           this.CompactHistoryControl();
 
           ComposerModelControl({
@@ -1294,31 +1293,32 @@ export struct ThreadView {
         }
 
         // Always mounted: dictation keeps its engine and the draft owner stable.
-        Row() {
-          VoiceInputButton({
-            ownerKey: this.voiceOwnerKey(),
-            disabled: this.disconnected || this.sending || !this.canOperateThread,
-            usesLargeControls: this.usesLargeControls,
-            readDraft: (): VoiceDraftSnapshot | null => this.readVoiceDraft(),
-            commitDraft: (text: string, cursor: number): void => {
-              this.commitVoiceDraft(text, cursor);
-            },
-            onActiveChange: (active: boolean): void => {
-              this.handleVoiceActiveChange(active);
-            },
-            onBusyChange: (busy: boolean): void => {
-              this.handleVoiceBusyChange(busy);
-            },
-            onErrorChange: (error: string): void => {
-              this.voiceError = error;
-            },
-          });
+        if (!this.isComposerExpanded() || this.voiceActive) {
+          Row() {
+            VoiceInputButton({
+              ownerKey: this.voiceOwnerKey(),
+              disabled: this.disconnected || this.sending || !this.canOperateThread,
+              usesLargeControls: this.usesLargeControls,
+              readDraft: (): VoiceDraftSnapshot | null => this.readVoiceDraft(),
+              commitDraft: (text: string, cursor: number): void => {
+                this.commitVoiceDraft(text, cursor);
+              },
+              onActiveChange: (active: boolean): void => {
+                this.handleVoiceActiveChange(active);
+              },
+              onBusyChange: (busy: boolean): void => {
+                this.handleVoiceBusyChange(busy);
+              },
+              onErrorChange: (error: string): void => {
+                this.voiceError = error;
+              },
+            });
+          }
+          .layoutWeight(this.voiceActive ? 1 : 0);
         }
-        .layoutWeight(this.voiceActive ? 1 : 0);
 
-        // Dictation hides send (its toolbar owns confirm), but a running turn keeps the
-        // red stop square reachable, as on iOS.
-        if (!this.voiceActive || this.computeActionState().kind === 'stop') {
+        if ((!this.voiceActive || this.computeActionState().kind === 'stop') &&
+          !this.isComposerExpanded()) {
           ComposerActionButton({
             usesLargeControls: this.usesLargeControls,
             kind: this.computeActionState().kind,
@@ -1341,9 +1341,86 @@ export struct ThreadView {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
+
+      if (this.isComposerExpanded() && !this.voiceActive) {
+        Row({ space: 2 }) {
+          ComposerAttachmentButton({
+            disabled: this.disconnected || this.sending || !this.canOperateThread,
+            usesLargeControls: this.usesLargeControls,
+            supportsFiles: this.supportsFiles,
+            onPickMedia: async (): Promise<void> => {
+              await this.onPickMedia();
+            },
+            onPickFiles: async (): Promise<void> => {
+              await this.onPickFiles();
+            },
+          });
+
+          this.CompactHistoryControl();
+
+          Row() {
+            ComposerModelControl({
+              modelOption: this.activeModelOption(),
+              selection: this.localModelSelection,
+              disabled: this.disconnected,
+              usesLargeControls: this.usesLargeControls,
+              compactMode: false,
+              onPress: (): void => {
+                this.showModelPicker = true;
+              },
+            });
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.End);
+
+          VoiceInputButton({
+            ownerKey: this.voiceOwnerKey(),
+            disabled: this.disconnected || this.sending || !this.canOperateThread,
+            usesLargeControls: this.usesLargeControls,
+            readDraft: (): VoiceDraftSnapshot | null => this.readVoiceDraft(),
+            commitDraft: (text: string, cursor: number): void => {
+              this.commitVoiceDraft(text, cursor);
+            },
+            onActiveChange: (active: boolean): void => {
+              this.handleVoiceActiveChange(active);
+            },
+            onBusyChange: (busy: boolean): void => {
+              this.handleVoiceBusyChange(busy);
+            },
+            onErrorChange: (error: string): void => {
+              this.voiceError = error;
+            },
+          });
+
+          if (!this.voiceActive || this.computeActionState().kind === 'stop') {
+            ComposerActionButton({
+              usesLargeControls: this.usesLargeControls,
+              kind: this.computeActionState().kind,
+              variant: this.computeActionState().variant,
+              disabled: this.computeActionState().kind === 'stop'
+                ? this.computeActionState().disabled
+                : this.computeActionState().disabled || this.voiceBusy,
+              busy: this.sending || this.resumingQueue,
+              iconGlyph: this.computeActionState().iconGlyph,
+              offersFollowUpChoice: this.computeActionState().offersFollowUpChoice,
+              alternateKind: this.computeActionState().alternateKind,
+              onAction: (): void => {
+                this.handlePrimaryComposerAction(this.computeActionState());
+              },
+              onAlternateAction: (mode: ComposerFollowUpBehavior): void => {
+                this.handleSendWithMode(mode);
+              },
+            });
+          }
+        }
+        .width('100%')
+        .padding({ top: 2, bottom: 2 })
+        .alignItems(VerticalAlign.Center);
+      }
     }
     .width('100%');
   }
+
 
   private combinedError(): string {
     if (this.localError.length > 0 && this.errorMessage.length > 0) {

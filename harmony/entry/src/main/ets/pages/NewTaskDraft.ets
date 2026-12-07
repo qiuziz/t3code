@@ -71,6 +71,7 @@ export struct NewTaskDraft {
   @State voiceActive: boolean = false;
   @State voiceBusy: boolean = false;
   @State voiceError: string = '';
+  @State editorFocused: boolean = false;
   /** One sheet host: 'model' or 'branch'; empty while closed. */
   @State activeSheet: string = '';
   @State sheetVisible: boolean = false;
@@ -566,6 +567,27 @@ export struct NewTaskDraft {
     }
   }
 
+  private isComposerExpanded(): boolean {
+    return (
+      this.editorFocused ||
+      this.sheetVisible ||
+      this.draftText.includes('\n') ||
+      this.draftText.length > 24
+    );
+  }
+
+  private setEditorFocusedAnimated(focused: boolean): void {
+    if (this.editorFocused === focused) {
+      return;
+    }
+    this.getUIContext().animateTo(
+      { duration: ComposerTokens.TRANSITION_DURATION_MS, curve: Curve.EaseOut },
+      () => {
+        this.editorFocused = focused;
+      },
+    );
+  }
+
   @Builder
   private SendActionButton() {
     Row() {
@@ -636,7 +658,7 @@ export struct NewTaskDraft {
       }
 
       Row({ space: 2 }) {
-        if (!this.voiceActive) {
+        if (!this.voiceActive && !this.isComposerExpanded()) {
           ComposerAttachmentButton({
             disabled: this.submitting,
             usesLargeControls: this.usesLargeControls,
@@ -671,9 +693,15 @@ export struct NewTaskDraft {
             this.draftText = value;
             this.emitDraftTextIfChanged(value);
           })
+          .onFocus(() => {
+            this.setEditorFocusedAnimated(true);
+          })
+          .onBlur(() => {
+            this.setEditorFocusedAnimated(false);
+          })
           .visibility(this.voiceActive ? Visibility.None : Visibility.Visible);
 
-        if (!this.voiceActive) {
+        if (!this.voiceActive && !this.isComposerExpanded()) {
           ComposerModelControl({
             modelOption: this.activeModelOption(),
             selection: this.effectiveModelSelection(),
@@ -687,8 +715,67 @@ export struct NewTaskDraft {
           });
         }
 
-        // Always mounted: dictation keeps its engine and this draft as the owner.
-        Row() {
+        if (!this.isComposerExpanded() || this.voiceActive) {
+          Row() {
+            VoiceInputButton({
+              ownerKey: this.voiceOwnerKey(),
+              disabled: this.submitting,
+              usesLargeControls: this.usesLargeControls,
+              readDraft: (): VoiceDraftSnapshot | null => this.readVoiceDraft(),
+              commitDraft: (text: string, cursor: number): void => {
+                this.commitVoiceDraft(text, cursor);
+              },
+              onActiveChange: (active: boolean): void => {
+                this.voiceActive = active;
+              },
+              onBusyChange: (busy: boolean): void => {
+                this.voiceBusy = busy;
+              },
+              onErrorChange: (error: string): void => {
+                this.voiceError = error;
+              },
+            });
+          }
+          .layoutWeight(this.voiceActive ? 1 : 0);
+        }
+
+        if (!this.voiceActive && !this.isComposerExpanded()) {
+          this.SendActionButton();
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+
+      if (this.isComposerExpanded() && !this.voiceActive) {
+        Row({ space: 2 }) {
+          ComposerAttachmentButton({
+            disabled: this.submitting,
+            usesLargeControls: this.usesLargeControls,
+            supportsFiles: this.supportsFiles,
+            onPickMedia: async (): Promise<void> => {
+              await this.onPickMedia();
+            },
+            onPickFiles: async (): Promise<void> => {
+              await this.onPickFiles();
+            },
+          });
+
+          Row() {
+            ComposerModelControl({
+              modelOption: this.activeModelOption(),
+              selection: this.effectiveModelSelection(),
+              disabled: this.submitting,
+              usesLargeControls: this.usesLargeControls,
+              compactMode: false,
+              onPress: (): void => {
+                this.activeSheet = 'model';
+                this.sheetVisible = true;
+              },
+            });
+          }
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.End);
+
           VoiceInputButton({
             ownerKey: this.voiceOwnerKey(),
             disabled: this.submitting,
@@ -707,18 +794,17 @@ export struct NewTaskDraft {
               this.voiceError = error;
             },
           });
-        }
-        .layoutWeight(this.voiceActive ? 1 : 0);
 
-        if (!this.voiceActive) {
           this.SendActionButton();
         }
+        .width('100%')
+        .padding({ top: 2, bottom: 2 })
+        .alignItems(VerticalAlign.Center);
       }
-      .width('100%')
-      .alignItems(VerticalAlign.Center);
     }
     .width('100%');
   }
+
 
   build() {
     Column() {

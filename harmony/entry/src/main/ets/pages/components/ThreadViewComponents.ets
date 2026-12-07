@@ -1908,6 +1908,9 @@ export struct AssistantMessageView {
             .alignItems(VerticalAlign.Center);
           }
           if (this.timeLabel().length > 0) {
+            Text(this.timeLabel())
+              .fontSize(11)
+              .fontColor(IosTheme.FOREGROUND_MUTED);
             Row() {
               SymbolGlyph($r('sys.symbol.doc_filled_on_doc'))
                 .fontSize(14)
@@ -1939,9 +1942,6 @@ export struct AssistantMessageView {
                 }
               });
             }
-            Text(this.timeLabel())
-              .fontSize(11)
-              .fontColor(IosTheme.FOREGROUND_MUTED);
           }
         }
         .width('100%')

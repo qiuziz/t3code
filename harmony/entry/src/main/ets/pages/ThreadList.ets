@@ -98,6 +98,7 @@ export struct ThreadList {
   @State snoozePresets: SnoozePresetOption[] = [];
 
   private readonly dataSource: ThreadListDataSource = new ThreadListDataSource();
+  private readonly searchController: TextInputController = new TextInputController();
   private readonly listScroller: ListScroller = new ListScroller();
 
   onSelectThread: (threadId: string) => void = (_threadId: string): void => {};
@@ -265,23 +266,46 @@ export struct ThreadList {
     Row({ space: 10 }) {
       Row({ space: 8 }) {
         NativeIcon({ name: NativeIcons.SEARCH, glyphSize: 16, color: IosTheme.FOREGROUND_MUTED });
-        TextInput({ placeholder: 'Search threads', text: this.searchQuery })
+        TextInput({
+          placeholder: 'Search threads',
+          text: this.searchQuery,
+          controller: this.searchController,
+        })
           .layoutWeight(1)
           .fontSize(16)
           .fontColor(IosTheme.FOREGROUND)
           .placeholderColor(IosTheme.FOREGROUND_MUTED)
           .backgroundColor(Color.Transparent)
-          .padding({ left: 0, right: 0, top: 4, bottom: 4 })
+          .padding({ left: 0, right: 0, top: 6, bottom: 6 })
+          .enterKeyType(EnterKeyType.Search)
+          .defaultFocus(true)
+          .onSubmit(() => {
+            // Soft-keyboard Search key; filtering already runs onChange.
+          })
           .onChange((value: string) => {
             this.searchQuery = value;
             this.settledLimit = SETTLED_INITIAL_COUNT;
             this.rebuildListData();
           });
+        if (this.searchQuery.length > 0) {
+          Row() {
+            NativeIcon({ name: NativeIcons.CLOSE, glyphSize: 14, color: IosTheme.FOREGROUND_MUTED });
+          }
+          .width(28)
+          .height(28)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .accessibilityText('Clear search')
+          .onClick(() => {
+            this.clearSearchQuery();
+          });
+        }
       }
       .layoutWeight(1)
-      .height(44)
-      .padding({ left: 14, right: 10, bottom: 1 })
-      .borderRadius(22)
+      .constraintSize({ minHeight: 48 })
+      .height(48)
+      .padding({ left: 14, right: 10 })
+      .borderRadius(24)
       .backgroundColor(IosTheme.CARD_BG)
       .border({ width: 1, color: IosTheme.BORDER })
       .alignItems(VerticalAlign.Center);
@@ -289,9 +313,9 @@ export struct ThreadList {
       Row() {
         NativeIcon({ name: NativeIcons.CLOSE, glyphSize: 16, color: IosTheme.FOREGROUND });
       }
-      .width(44)
-      .height(44)
-      .borderRadius(22)
+      .width(48)
+      .height(48)
+      .borderRadius(24)
       .backgroundColor(IosTheme.CARD_BG)
       .border({ width: 1, color: IosTheme.BORDER })
       .justifyContent(FlexAlign.Center)
