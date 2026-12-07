@@ -1,22 +1,55 @@
-import { display } from '@kit.ArkUI';
-import { WsDiagnostics } from '../net/T3WebSocket';
+import { display, KeyboardAvoidMode } from '@kit.ArkUI';
 import { EnvironmentApi } from '../net/EnvironmentApi';
+import { randomUuidV4 } from '../net/Crypto';
 import { common } from '@kit.AbilityKit';
 import { CredentialStore } from '../auth/CredentialStore';
 import { PairedEnvironment, PairingAuth } from '../auth/PairingAuth';
 import { T3HttpClient } from '../net/HttpClient';
 import { T3WebSocket } from '../net/T3WebSocket';
 import { parseOrigin } from '../net/UrlUtil';
+import { RpcClient } from '../rpc/RpcClient';
 import {
+  DraftLaunchWorkspace,
+  DraftWorkspaceMode,
+  DraftWorkspaceSelection,
+} from '../state/DraftWorkspaceStore';
+import {
+  ApprovalDecision,
+  CommandExecutionItemView,
   LaunchThreadInput,
   ModelOption,
   ModelSelection,
+  PendingRuntimeRequestView,
+  ProjectScriptSummary,
   ProjectSummary,
+  ProposedPlanView,
+  QueuedRunView,
+  SendMessageMode,
+  ThreadAttachment,
   ThreadMessage,
   ThreadStore,
   ThreadSummary,
+  ThreadTurnItemDetailOutcome,
+  TodoStepView,
 } from '../state/ThreadStore';
-import { ConnectionPhase, formatErrorMessage } from '../model/ViewModels';
+import { RecentThreads, RecentThreadSnapshot, RECENT_THREADS_SCHEMA_VERSION } from '../state/RecentThreads';
+import { DiffStore } from '../state/DiffStore';
+import { ThreadHeaderStore } from '../state/ThreadHeaderStore';
+import { FilesStore, resolveAssetUrl } from '../state/FilesStore';
+import { TerminalOutputStore } from '../state/TerminalOutputStore';
+import { PtyTerminalSessionInfo, PtyTerminalStore } from '../state/PtyTerminalStore';
+import { UnsentDraftsStore, UnsentTaskDraft } from '../state/UnsentDraftsStore';
+import {
+  AttachmentUploadStore,
+  UploadedChatAttachment,
+  toChatAttachmentPayloads,
+  toComposerContextChips,
+} from '../state/AttachmentUploadStore';
+import { UsageStore } from '../state/UsageStore';
+import { PullRequestEntryView, PullRequestsStore } from '../state/PullRequestsStore';
+import { ConnectionPhase, formatErrorMessage, isThreadActiveStatus } from '../model/ViewModels';
+import { ComposerFollowUpBehavior } from './components/ComposerActionButton';
+import { ComposerContextChipItem } from './components/ComposerContextChips';
 import {
   ModelOptionItem,
   ModelSelectionPayload,
@@ -25,8 +58,60 @@ import {
 import { Connect } from './Connect';
 import { ThreadList } from './ThreadList';
 import { ThreadView } from './ThreadView';
+import { ThreadFiles } from './ThreadFiles';
+import { ThreadDiffView } from './ThreadDiffView';
+import { TerminalCommandChoice, ThreadTerminalView } from './ThreadTerminalView';
+import { ArchivedThreadsView } from './ArchivedThreadsView';
+import { UsageView } from './UsageView';
+import { SettingsView } from './SettingsView';
+import { PullRequestProjectOption, PullRequestsView } from './PullRequestsView';
+import { WorkspaceTabsBar } from './components/WorkspaceTabsBar';
+import { sweepStalePdfPreviewCacheOnce } from './components/PdfPreviewDownload';
+import { ProjectScriptView, TerminalSessionSummaryView } from './components/ThreadHeaderTerminalMenu';
 import { NewTaskDraft } from './NewTaskDraft';
 import { NewTaskProjectPicker } from './NewTaskProjectPicker';
+
+const RECENT_THREAD_LIMIT: number = 16;
+const MAX_RECONNECT_DELAY_MS: number = 30_000;
+const RECENT_THREADS_SAVE_DELAY_MS: number = 1_000;
+const ATTACHMENT_URL_CACHE_TTL_MS: number = 15 * 60 * 1000;
+const ATTACHMENT_URL_CACHE_MAX_ENTRIES: number = 128;
+
+interface CachedAttachmentUrl {
+  url: string;
+  expiresAtMs: number;
+}
+
+function toProjectScriptViews(scripts: ProjectScriptSummary[]): ProjectScriptView[] {
+  const out: ProjectScriptView[] = [];
+  for (let i: number = 0; i < scripts.length; i++) {
+    const script: ProjectScriptSummary = scripts[i];
+    out.push({
+      id: script.id,
+      name: script.name,
+      command: script.command,
+      icon: script.icon,
+      runOnWorktreeCreate: script.runOnWorktreeCreate,
+      runOnSettle: script.runOnSettle,
+    });
+  }
+  return out;
+}
+
+function toTerminalSessionViews(sessions: PtyTerminalSessionInfo[]): TerminalSessionSummaryView[] {
+  const out: TerminalSessionSummaryView[] = [];
+  for (let i: number = 0; i < sessions.length; i++) {
+    const session: PtyTerminalSessionInfo = sessions[i];
+    out.push({
+      terminalId: session.terminalId,
+      status: session.status,
+      cwd: session.cwd,
+      hasRunningSubprocess: false,
+      label: session.label,
+    });
+  }
+  return out;
+}
 
 /** ThreadStore's option shape is a superset of the composer's; copy the fields it reads. */
 function toModelOptionItems(options: ModelOption[]): ModelOptionItem[] {
@@ -75,33 +160,163 @@ function toSelectionPayload(selection: ModelSelection | null): ModelSelectionPay
   };
 }
 
+function normalizeApprovalDecision(raw: string): ApprovalDecision {
+  if (
+    raw === 'accept' ||
+    raw === 'acceptForSession' ||
+    raw === 'acceptAlways' ||
+    raw === 'decline' ||
+    raw === 'cancel'
+  ) {
+    return raw;
+  }
+  return 'decline';
+}
+
+/** Same merge rule as iOS mergeComposerDraftText: keep text typed during a send. */
+function mergeComposerDraftText(existing: string, incoming: string): string {
+  if (incoming.length === 0) {
+    return existing;
+  }
+  if (existing.length === 0) {
+    return incoming;
+  }
+  if (existing === incoming || existing.endsWith(`\n\n${incoming}`)) {
+    return existing;
+  }
+  return `${existing}\n\n${incoming}`;
+}
+
+/** Restore a failed send's attachments without duplicating chips already present. */
+function appendUniqueAttachments(
+  current: UploadedChatAttachment[],
+  incoming: UploadedChatAttachment[],
+): UploadedChatAttachment[] {
+  const next: UploadedChatAttachment[] = current.slice();
+  const seen: string[] = [];
+  for (let i: number = 0; i < next.length; i++) {
+    seen.push(next[i].id);
+  }
+  for (let i: number = 0; i < incoming.length; i++) {
+    if (seen.indexOf(incoming[i].id) < 0) {
+      next.push(incoming[i]);
+      seen.push(incoming[i].id);
+    }
+  }
+  return next;
+}
+
+function draftWorkspaceSelectionFromDraft(draft: UnsentTaskDraft): DraftWorkspaceSelection | null {
+  const mode: DraftWorkspaceMode = draft.workspaceMode === 'worktree' ? 'worktree' : 'local';
+  const branch: string = typeof draft.workspaceBranch === 'string' ? draft.workspaceBranch : '';
+  const worktreePath: string =
+    mode === 'local' && typeof draft.workspaceWorktreePath === 'string'
+      ? draft.workspaceWorktreePath
+      : '';
+  const startFromOrigin: boolean = mode === 'worktree' && draft.workspaceStartFromOrigin === true;
+  if (mode === 'local' && branch.length === 0 && worktreePath.length === 0 && !startFromOrigin) {
+    return null;
+  }
+  return {
+    mode: mode,
+    branch: branch,
+    worktreePath: worktreePath,
+    startFromOrigin: startFromOrigin,
+  };
+}
+
+/** A late callback may only touch the thread/store that started it. */
+function isSameThreadTarget(
+  capturedThreadId: string,
+  capturedStore: ThreadStore | null,
+  currentThreadId: string,
+  currentStore: ThreadStore | null,
+): boolean {
+  return capturedThreadId.length > 0 && capturedThreadId === currentThreadId && capturedStore === currentStore;
+}
+
+/** A launch result may only clear/navigate the draft that started it. */
+function isSameDraftSubmission(
+  capturedDraftId: string,
+  capturedVersion: number,
+  currentDraftId: string,
+  currentVersion: number,
+): boolean {
+  return capturedDraftId === currentDraftId && capturedVersion === currentVersion;
+}
+
+function toTerminalCommandChoices(items: CommandExecutionItemView[]): TerminalCommandChoice[] {
+  const out: TerminalCommandChoice[] = [];
+  for (let i: number = 0; i < items.length; i++) {
+    out.push({
+      itemId: items[i].itemId,
+      label: items[i].label.length > 0 ? items[i].label : 'Command',
+      status: items[i].status,
+    });
+  }
+  return out;
+}
+
 @Entry
 @Component
 struct Index {
   @State serverUrl: string = 'https://t3.qiuz.site';
   @State pairingUrl: string = '';
   @State phase: ConnectionPhase = 'idle';
-  @State statusMessage: string = 'Paste a pairing URL or connect with the saved credential';
+  @State statusMessage: string = 'Paste a pairing URL to connect';
   @State errorMessage: string = '';
-  @State hasSavedCredential: boolean = false;
   @State showConnectView: boolean = true;
 
   @State threads: ThreadSummary[] = [];
+  @State archivedThreads: ThreadSummary[] = [];
   @State selectedThreadId: string = '';
   @State selectedThreadTitle: string = 'Thread';
+  @State selectedThreadProjectId: string = '';
   @State selectedThreadProjectTitle: string = '';
+  @State selectedThreadProjectRoot: string = '';
+  @State selectedThreadProjectScripts: ProjectScriptView[] = [];
+  @State selectedThreadTerminalSessions: TerminalSessionSummaryView[] = [];
+  @State selectedThreadActiveTerminalId: string = '';
   @State selectedThreadStatus: string = 'idle';
+  @State selectedThreadBranch: string = '';
+  @State selectedThreadWorktreePath: string = '';
+  @State selectedThreadTurnCount: number = 0;
+  @State selectedThreadPinned: boolean = false;
+  @State selectedThreadSettled: boolean = false;
+  @State selectedThreadSnoozed: boolean = false;
   @State messages: ThreadMessage[] = [];
+  @State pendingRuntimeRequests: PendingRuntimeRequestView[] = [];
+  @State proposedPlan: ProposedPlanView | null = null;
+  @State todoSteps: TodoStepView[] = [];
+  @State queuedRuns: QueuedRunView[] = [];
+  @State canSteerActiveTurn: boolean = false;
+  @State canResumeQueue: boolean = false;
+  @State queueCount: number = 0;
+  @State terminalCommandItems: TerminalCommandChoice[] = [];
   @State shellSynchronized: boolean = false;
   @State shellHasMore: boolean = false;
   @State threadLoading: boolean = false;
   @State canStopThread: boolean = false;
+  @State stopPending: boolean = false;
   @State hasMoreHistory: boolean = false;
   @State creatingThread: boolean = false;
 
   // The new-task flow: pick a project, pick a model, then send the first message.
   @State draftVisible: boolean = false;
   @State projectPickerVisible: boolean = false;
+  @State filesVisible: boolean = false;
+  @State diffVisible: boolean = false;
+  @State diffInitialMode: string = 'working-tree';
+  @State terminalVisible: boolean = false;
+  @State terminalInitialMode: string = 'shell';
+  @State terminalInitialItemId: string = '';
+  @State terminalInitialTerminalId: string = '';
+  @State terminalPendingScriptCommand: string = '';
+  @State terminalPendingScriptNonce: number = 0;
+  @State archiveVisible: boolean = false;
+  @State workspacePage: string = '';
+  @State filesWorkspaceRoot: string = '';
+  @State connectionEpoch: number = 0;
   @State draftProjectId: string = '';
   @State draftProjectTitle: string = '';
   @State draftProjectRoot: string = '';
@@ -112,6 +327,14 @@ struct Index {
   @State draftModelProvider: string = '';
   @State draftRuntimeMode: string = 'full-access';
   @State draftSubmitting: boolean = false;
+  @State unsentTaskDrafts: UnsentTaskDraft[] = [];
+  @State draftInitialText: string = '';
+  @State activeUnsentDraftId: string = '';
+  @State draftCurrentText: string = '';
+  @State draftAttachments: UploadedChatAttachment[] = [];
+  @State draftInitialWorkspace: DraftWorkspaceSelection | null = null;
+  @State threadInitialDraftText: string = '';
+  @State threadAttachments: UploadedChatAttachment[] = [];
 
   // Model catalog and the open thread's own selection, fed to ThreadView's composer.
   @State threadModelOptions: ModelOptionItem[] = [];
@@ -127,10 +350,49 @@ struct Index {
   private activeEnv: PairedEnvironment | null = null;
   private webSocket: T3WebSocket | null = null;
   private threadStore: ThreadStore | null = null;
-  private manualDisconnect: boolean = false;
+  private diffStore: DiffStore | null = null;
+  private threadHeaderStore: ThreadHeaderStore | null = null;
+  private filesStore: FilesStore | null = null;
+  private terminalOutputStore: TerminalOutputStore | null = null;
+  private ptyTerminalStore: PtyTerminalStore | null = null;
+  private unsentDraftsStore: UnsentDraftsStore | null = null;
+  private attachmentUploadStore: AttachmentUploadStore | null = null;
+  private filesBackHandler: (() => boolean) | null = null;
+  private diffBackHandler: (() => boolean) | null = null;
+  private terminalBackHandler: (() => boolean) | null = null;
+  private archiveBackHandler: (() => boolean) | null = null;
+  private pullRequestsBackHandler: (() => boolean) | null = null;
+  private settingsBackHandler: (() => boolean) | null = null;
+  private threadViewBackHandler: (() => boolean) | null = null;
+  private ptyChangeHandler: (() => void) | null = null;
+  private terminalSessionsSignature: string = '';
+  private usageStore: UsageStore | null = null;
+  private pullRequestsStore: PullRequestsStore | null = null;
+  private reconnectTimer: number = -1;
+  private reconnectDelayMs: number = 0;
+  private recentSaveTimer: number = -1;
+  private recentThreads: RecentThreads | null = null;
+  private lastEnvironmentKey: string = '';
+  private backgroundedAtMs: number = 0;
+  // Guards late `openThread`/composer continuations from a superseded selection.
+  private threadSelectionGeneration: number = 0;
+  // A draft submit may outlive the draft it started from; this version rejects it.
+  private draftSubmitVersion: number = 0;
+  // A thread send may outlive the thread it started on; deletes must wait for it.
+  private threadSendInFlight: number = 0;
+  private threadSendThreadId: string = '';
+  private readonly recentMessages: Map<string, ThreadMessage[]> = new Map<string, ThreadMessage[]>();
+  private readonly attachmentUrlCache: Map<string, CachedAttachmentUrl> =
+    new Map<string, CachedAttachmentUrl>();
 
   @StorageLink('t3PendingPairingUrl') @Watch('onPendingPairingUrlChanged')
   pendingPairingUrl: string = '';
+  @StorageLink('t3AppForeground') @Watch('onForegroundChanged')
+  appForeground: boolean = true;
+  @StorageLink('t3FollowUpBehavior')
+  followUpBehaviorPref: string = 'queue';
+  @StorageLink('t3UsesLargeControls')
+  usesLargeControlsPref: boolean = false;
 
   /**
    * HarmonyOS sends the system back gesture to the root page, which would drop the
@@ -138,25 +400,74 @@ struct Index {
    */
   onBackPress(): boolean {
     if (this.showConnectView) {
+      if (this.canCancelConnect()) {
+        this.handleCancelConnect();
+        return true;
+      }
       return false;
+    }
+    if (this.archiveVisible) {
+      if (this.archiveBackHandler?.() !== true) {
+        this.archiveVisible = false;
+      }
+      return true;
+    }
+    if (this.workspacePage.length > 0) {
+      if (this.workspacePage === 'settings' && this.settingsBackHandler?.() === true) {
+        return true;
+      }
+      if (this.workspacePage === 'pull-requests' && this.pullRequestsBackHandler?.() === true) {
+        return true;
+      }
+      this.workspacePage = '';
+      return true;
+    }
+    if (this.diffVisible) {
+      if (this.diffBackHandler?.() !== true) {
+        this.diffVisible = false;
+      }
+      return true;
+    }
+    if (this.terminalVisible) {
+      if (this.terminalBackHandler?.() !== true) {
+        this.terminalVisible = false;
+        this.syncTerminalSessionsFromStore(true);
+      }
+      return true;
+    }
+    if (this.filesVisible) {
+      if (this.filesBackHandler?.() !== true) {
+        this.filesVisible = false;
+      }
+      return true;
     }
     if (this.projectPickerVisible) {
       this.projectPickerVisible = false;
       return true;
     }
     if (this.draftVisible) {
-      this.draftVisible = false;
+      this.dismissDraft();
       return true;
     }
     if (this.selectedThreadId.length > 0) {
-      this.selectedThreadId = '';
+      if (this.threadViewBackHandler?.() === true) {
+        return true;
+      }
+      this.leaveThread();
       return true;
     }
     return false;
   }
 
   aboutToAppear(): void {
+    this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+    PersistentStorage.persistProp('t3FollowUpBehavior', 'queue');
+    PersistentStorage.persistProp('t3UsesLargeControls', false);
     this.syncFoldState();
+    const sweepHost: common.Context | undefined = this.getUIContext().getHostContext();
+    if (sweepHost !== undefined) {
+      sweepStalePdfPreviewCacheOnce(sweepHost.cacheDir, Date.now());
+    }
     const incomingPairing: string = this.pendingPairingUrl;
     if (incomingPairing.length > 0) {
       this.pendingPairingUrl = '';
@@ -182,11 +493,75 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.flushRecentThreads();
     this.teardownSession();
     if (this.httpClient !== null) {
       this.httpClient.close();
       this.httpClient = null;
+      // PairingAuth holds the closed client; a recreated page must build a new one.
+      this.pairingAuth = null;
     }
+  }
+
+  private onForegroundChanged(): void {
+    this.cancelReconnect();
+    if (!this.appForeground) {
+      this.backgroundedAtMs = Date.now();
+      this.flushRecentThreads();
+      return;
+    }
+    const backgroundedForMs: number = this.backgroundedAtMs > 0
+      ? Date.now() - this.backgroundedAtMs
+      : (AppStorage.get<number>('t3LastBackgroundMs') ?? 0);
+    this.backgroundedAtMs = 0;
+    const socket: T3WebSocket | null = this.webSocket;
+    if (socket !== null) {
+      socket.resumeFromBackground(backgroundedForMs);
+      return;
+    }
+    if (this.phase === 'disconnected') {
+      this.reconnectDelayMs = 0;
+      this.scheduleReconnect();
+    }
+  }
+
+  private cancelReconnect(): void {
+    if (this.reconnectTimer >= 0) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = -1;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    const env: PairedEnvironment | null = this.activeEnv;
+    if (env === null || this.reconnectTimer >= 0 || !this.appForeground) {
+      return;
+    }
+    if (env.expiresAtMs <= Date.now()) {
+      this.requirePairing();
+      return;
+    }
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = -1;
+      if (this.activeEnv === env && this.phase === 'disconnected' && this.appForeground) {
+        this.reconnectDelayMs = Math.min(Math.max(1000, this.reconnectDelayMs * 2), MAX_RECONNECT_DELAY_MS);
+        this.connectWithEnvironment(env);
+      }
+    }, this.reconnectDelayMs);
+  }
+
+  private requirePairing(): void {
+    // The cache belongs to the paired environment; keep it so re-pairing the same
+    // host restores the rendered thread instead of a blank list.
+    this.flushRecentThreads();
+    this.teardownSession();
+    this.activeEnv = null;
+    this.phase = 'failed';
+    this.statusMessage = 'Your saved credential has expired. Pair again to reconnect.';
+    this.errorMessage = '';
+    this.pairingUrl = '';
+    this.threadLoading = false;
+    this.showConnectView = true;
   }
 
   private syncFoldState(): void {
@@ -219,6 +594,14 @@ struct Index {
         throw new Error('Cannot get the AbilityContext to initialize the credential store');
       }
       this.credentialStore = CredentialStore.create(hostContext);
+      if (this.recentThreads === null) {
+        this.recentThreads = RecentThreads.create(hostContext);
+      }
+      if (this.unsentDraftsStore === null) {
+        this.unsentDraftsStore = UnsentDraftsStore.create(hostContext);
+        this.unsentDraftsStore.load();
+        this.unsentTaskDrafts = this.unsentDraftsStore.listTaskDrafts();
+      }
     }
     if (this.pairingAuth === null) {
       this.pairingAuth = new PairingAuth(this.httpClient, this.credentialStore);
@@ -231,15 +614,14 @@ struct Index {
       const auth: PairingAuth = this.ensureAuthServices();
       const resumed: PairedEnvironment | null = await auth.resume();
       if (resumed === null) {
-        this.hasSavedCredential = false;
         if (await auth.hasExpiredCredential()) {
           this.statusMessage = 'Your saved credential has expired. Pair again to reconnect.';
           this.errorMessage = '';
         }
         return;
       }
-      this.activeEnv = resumed;
-      this.hasSavedCredential = true;
+      this.setActiveEnvironment(resumed);
+      this.restoreRecentThreads(resumed);
       this.serverUrl = resumed.httpBaseUrl;
       await this.connectWithEnvironment(resumed);
     } catch (caught) {
@@ -280,11 +662,14 @@ struct Index {
       const auth: PairingAuth = this.ensureAuthServices();
       const pairInput: string = this.resolvePairingInput();
       if (pairInput.length > 0) {
+        this.flushRecentThreads();
+        this.teardownSession();
         this.phase = 'pairing';
         this.statusMessage = 'Completing pairing and exchanging the access credential…';
         const env: PairedEnvironment = await auth.pair(pairInput);
-        this.activeEnv = env;
-        this.hasSavedCredential = true;
+        this.pairingUrl = '';
+        this.setActiveEnvironment(env);
+        this.restoreRecentThreads(env);
         this.serverUrl = env.httpBaseUrl;
         await this.connectWithEnvironment(env);
         return;
@@ -300,39 +685,166 @@ struct Index {
       this.phase = 'failed';
       this.statusMessage = 'Connection failed';
       this.errorMessage = formatErrorMessage(caught as Object);
+      this.showConnectView = true;
     }
   }
 
-  private async handleResumeSavedAction(): Promise<void> {
-    this.errorMessage = '';
-    try {
-      const auth: PairingAuth = this.ensureAuthServices();
-      const resumed: PairedEnvironment | null = await auth.resume();
-      if (resumed === null) {
-        this.hasSavedCredential = false;
-        this.phase = 'failed';
-        if (await auth.hasExpiredCredential()) {
-          this.statusMessage = 'Your saved credential has expired. Pair again to reconnect.';
-          this.errorMessage = '';
-        } else {
-          this.statusMessage = 'No saved credential available';
-          this.errorMessage = 'The saved credential is missing, expired, or needs pairing again';
-        }
-        return;
+  private setActiveEnvironment(env: PairedEnvironment): void {
+    // A rotated access token for the same host is still the same environment: keep the
+    // rendered thread/list. Only a different environment invalidates the caches.
+    const environmentKey: string = `${env.environmentId}|${env.httpBaseUrl}`;
+    if (this.lastEnvironmentKey.length > 0 && this.lastEnvironmentKey !== environmentKey) {
+      this.recentMessages.clear();
+      this.threads = [];
+      this.archivedThreads = [];
+      this.messages = [];
+      this.pendingRuntimeRequests = [];
+      this.proposedPlan = null;
+      this.todoSteps = [];
+      this.queuedRuns = [];
+      this.canSteerActiveTurn = false;
+      this.canResumeQueue = false;
+      this.queueCount = 0;
+      this.terminalCommandItems = [];
+      this.selectedThreadId = '';
+      this.selectedThreadTitle = 'Thread';
+      this.selectedThreadProjectId = '';
+      this.selectedThreadProjectTitle = '';
+      this.selectedThreadProjectRoot = '';
+      this.selectedThreadProjectScripts = [];
+      this.selectedThreadTerminalSessions = [];
+      this.selectedThreadActiveTerminalId = '';
+      this.terminalSessionsSignature = '';
+      this.terminalInitialTerminalId = '';
+      this.terminalPendingScriptCommand = '';
+      this.attachmentUrlCache.clear();
+      this.selectedThreadStatus = 'idle';
+      this.selectedThreadBranch = '';
+      this.selectedThreadWorktreePath = '';
+      this.selectedThreadTurnCount = 0;
+      this.selectedThreadPinned = false;
+      this.selectedThreadSettled = false;
+      this.selectedThreadSnoozed = false;
+      this.threadInitialDraftText = '';
+      this.threadAttachments = [];
+      this.draftAttachments = [];
+      this.draftInitialWorkspace = null;
+      this.threadLoading = false;
+      this.canStopThread = false;
+      this.stopPending = false;
+      this.hasMoreHistory = false;
+      this.shellSynchronized = false;
+      this.shellHasMore = false;
+      this.draftVisible = false;
+      this.projectPickerVisible = false;
+      this.filesVisible = false;
+      this.diffVisible = false;
+      this.terminalVisible = false;
+      this.archiveVisible = false;
+      this.workspacePage = '';
+      this.threadModelSelection = null;
+      if (this.recentThreads !== null) {
+        this.recentThreads.clear();
       }
-      this.activeEnv = resumed;
-      await this.connectWithEnvironment(resumed);
-    } catch (caught) {
-      this.phase = 'failed';
-      this.statusMessage = 'Reconnect failed';
-      this.errorMessage = formatErrorMessage(caught as Object);
     }
+    this.lastEnvironmentKey = environmentKey;
+    this.activeEnv = env;
+    this.reconnectDelayMs = 0;
+  }
+
+  /** Cold-start hydration: render the last session before the socket answers. */
+  private restoreRecentThreads(env: PairedEnvironment): void {
+    const cache: RecentThreads | null = this.recentThreads;
+    if (cache === null) {
+      return;
+    }
+    const snapshot: RecentThreadSnapshot | null = cache.load(env.environmentId, env.httpBaseUrl);
+    if (snapshot === null) {
+      return;
+    }
+    if (this.threads.length === 0 && snapshot.threads.length > 0) {
+      this.threads = snapshot.threads.slice();
+    }
+    if (this.selectedThreadId.length === 0 && snapshot.selectedThreadId.length > 0) {
+      this.threadSelectionGeneration += 1;
+      this.selectedThreadId = snapshot.selectedThreadId;
+      this.selectedThreadTitle = snapshot.selectedTitle;
+      this.selectedThreadProjectTitle = snapshot.selectedProjectTitle;
+      this.selectedThreadStatus = snapshot.selectedStatus;
+      this.threadInitialDraftText =
+        this.unsentDraftsStore?.getThreadDraft(snapshot.selectedThreadId) ?? '';
+      this.messages = snapshot.messages;
+      if (snapshot.messages.length > 0) {
+        this.cacheRenderedMessages(snapshot.selectedThreadId, snapshot.messages);
+        this.threadLoading = false;
+      } else {
+        this.threadLoading = true;
+      }
+    }
+    if (this.threads.length > 0 || this.selectedThreadId.length > 0) {
+      // iOS opens on cached content with the connection work in the background.
+      this.showConnectView = false;
+    }
+  }
+
+  private scheduleRecentThreadsSave(): void {
+    if (this.recentSaveTimer >= 0) {
+      return;
+    }
+    // A streaming turn would rewrite the whole snapshot every second; the direct
+    // flush on background/leave still persists it if the app goes away mid-run.
+    if (isThreadActiveStatus(this.selectedThreadStatus)) {
+      return;
+    }
+    this.recentSaveTimer = setTimeout(() => {
+      this.recentSaveTimer = -1;
+      this.flushRecentThreads();
+    }, RECENT_THREADS_SAVE_DELAY_MS);
+  }
+
+  private flushRecentThreads(): void {
+    if (this.recentSaveTimer >= 0) {
+      clearTimeout(this.recentSaveTimer);
+      this.recentSaveTimer = -1;
+    }
+    if (this.unsentDraftsStore !== null) {
+      this.unsentDraftsStore.flush();
+    }
+    const cache: RecentThreads | null = this.recentThreads;
+    const env: PairedEnvironment | null = this.activeEnv;
+    if (cache === null || env === null) {
+      return;
+    }
+    const cached: ThreadMessage[] = this.recentMessages.get(this.selectedThreadId) ?? [];
+    const selectedMessages: ThreadMessage[] = [];
+    for (let i: number = 0; i < cached.length; i++) {
+      // An optimistic send that never reached the server must not reappear on cold start.
+      if (!cached[i].pending) {
+        selectedMessages.push(cached[i]);
+      }
+    }
+    const snapshot: RecentThreadSnapshot = {
+      schemaVersion: RECENT_THREADS_SCHEMA_VERSION,
+      environmentId: env.environmentId,
+      httpBaseUrl: env.httpBaseUrl,
+      savedAtMs: Date.now(),
+      threads: this.threads.slice(),
+      selectedThreadId: this.selectedThreadId,
+      selectedTitle: this.selectedThreadTitle,
+      selectedProjectTitle: this.selectedThreadProjectTitle,
+      selectedStatus: this.selectedThreadStatus,
+      messages: selectedMessages,
+    };
+    cache.save(snapshot);
   }
 
   private async connectWithEnvironment(env: PairedEnvironment): Promise<void> {
+    if (env.expiresAtMs <= Date.now()) {
+      this.requirePairing();
+      return;
+    }
     const auth: PairingAuth = this.ensureAuthServices();
     this.teardownSession();
-    this.manualDisconnect = false;
     this.phase = 'connecting';
     this.statusMessage = `Connecting to WebSocket (${env.wsBaseUrl})…`;
     this.errorMessage = '';
@@ -346,14 +858,16 @@ struct Index {
     this.webSocket = socket;
 
     socket.onClose(() => {
-      if (this.webSocket !== socket || this.manualDisconnect) {
+      if (this.webSocket !== socket) {
         return;
       }
+      this.teardownSession();
       this.phase = 'disconnected';
-      this.statusMessage = 'WebSocket disconnected';
-      if (this.errorMessage.length === 0) {
-        this.errorMessage = 'The WebSocket connection to the server was lost. Tap reconnect.';
-      }
+      this.statusMessage = 'Reconnecting…';
+      // The rendered thread body stays untouched; only the title subtitle turns
+      // into "Reconnecting…", so no stale error banner is allowed to paint here.
+      this.errorMessage = '';
+      this.scheduleReconnect();
     });
 
     try {
@@ -362,120 +876,410 @@ struct Index {
         return;
       }
       const activeHttp: T3HttpClient | null = this.httpClient;
-      const store: ThreadStore = new ThreadStore(
-        socket.client,
-        activeHttp === null ? undefined : new EnvironmentApi(activeHttp, env),
-      );
+      const api: EnvironmentApi | undefined =
+        activeHttp === null ? undefined : new EnvironmentApi(activeHttp, env);
+      const store: ThreadStore = new ThreadStore(socket.client, api);
       this.threadStore = store;
-      store.onThreadsChanged(() => {
-        if (this.threadStore !== store) {
+      this.diffStore = new DiffStore(socket.client);
+      this.threadHeaderStore = new ThreadHeaderStore(socket.client);
+      this.filesStore = new FilesStore(socket.client);
+      this.terminalOutputStore = new TerminalOutputStore(socket.client);
+      this.ptyTerminalStore = new PtyTerminalStore(socket.client);
+      const ptyStore: PtyTerminalStore = this.ptyTerminalStore;
+      const ptyHandler: () => void = (): void => {
+        if (this.ptyTerminalStore !== ptyStore) {
           return;
         }
-        this.syncThreadsFromStore(store);
-      });
-      store.onMessagesChanged(() => {
-        if (this.threadStore !== store) {
-          return;
-        }
-        this.syncMessagesFromStore(store);
-      });
-      store.onError((message: string) => {
-        if (this.threadStore !== store) {
-          return;
-        }
-        this.errorMessage = message;
-      });
+        this.syncTerminalSessionsFromStore();
+      };
+      this.ptyChangeHandler = ptyHandler;
+      ptyStore.onChange(ptyHandler);
+      this.attachmentUploadStore = api !== undefined ? AttachmentUploadStore.create(socket.client, api) : null;
+      this.usageStore = new UsageStore(socket.client);
+      this.pullRequestsStore = new PullRequestsStore(socket.client);
+      this.connectionEpoch += 1;
+      this.bindThreadStore(store);
 
+      // Open the thread before the shell seed so its snapshot can arrive during
+      // the (possibly slow) HTTP shell download.
+      if (this.selectedThreadId.length > 0) {
+        await this.openThreadSafely(store, this.selectedThreadId);
+      }
       await store.start();
+      if (this.webSocket !== socket || this.threadStore !== store) {
+        return;
+      }
+      this.syncThreadsFromStore(store);
+      this.reconnectDelayMs = 0;
       this.phase = 'connected';
       this.statusMessage = 'Connected';
       this.showConnectView = false;
 
       if (this.selectedThreadId.length > 0) {
-        await store.openThread(this.selectedThreadId);
-        await this.loadThreadComposerState(this.selectedThreadId);
+        await this.loadThreadComposerState(this.selectedThreadId, this.threadSelectionGeneration);
       }
     } catch (caught) {
-      this.phase = this.showConnectView ? 'failed' : 'disconnected';
-      this.statusMessage = 'WebSocket connection failed';
-      this.errorMessage = formatErrorMessage(caught as Object);
+      if (this.webSocket !== socket) {
+        return;
+      }
       this.teardownSession();
+      const message: string = formatErrorMessage(caught as Object);
+      if (message.startsWith('HTTP 401 ') || message.startsWith('HTTP 403 ')) {
+        this.requirePairing();
+        return;
+      }
+      this.phase = 'disconnected';
+      this.statusMessage = 'Reconnecting…';
+      this.errorMessage = '';
+      this.scheduleReconnect();
+    }
+  }
+
+  private bindThreadStore(store: ThreadStore): void {
+    store.onThreadsChanged(() => {
+      if (this.threadStore !== store) {
+        return;
+      }
+      this.syncThreadsFromStore(store);
+    });
+    store.onMessagesChanged(() => {
+      if (this.threadStore !== store) {
+        return;
+      }
+      this.syncMessagesFromStore(store);
+    });
+    store.onError((message: string) => {
+      if (this.threadStore !== store) {
+        return;
+      }
+      if (message.startsWith('HTTP 401 ') || message.startsWith('HTTP 403 ')) {
+        this.requirePairing();
+        return;
+      }
+      // While reconnecting, the subtitle is the only connection UI; errors from the
+      // previous socket must not replace the thread body with a red banner.
+      if (this.phase !== 'connected') {
+        return;
+      }
+      this.errorMessage = message;
+    });
+  }
+
+  private async loadTurnItemDetail(
+    displayThreadId: string,
+    requestThreadId: string,
+    itemId: string,
+    revision: string,
+  ): Promise<ThreadTurnItemDetailOutcome> {
+    const store: ThreadStore | null = this.threadStore;
+    if (store === null || store.currentThreadId() !== displayThreadId) {
+      return { status: 'unavailable' };
+    }
+    return await store.loadTurnItemDetail(displayThreadId, requestThreadId, itemId, revision);
+  }
+
+  /** A thread that fails to open must not tear down a healthy socket. */
+  private async openThreadSafely(store: ThreadStore, threadId: string): Promise<void> {
+    try {
+      await store.openThread(threadId);
+    } catch (caught) {
+      if (store === this.threadStore && this.phase === 'connected') {
+        this.threadLoading = false;
+        this.errorMessage = formatErrorMessage(caught as Object);
+      }
     }
   }
 
   private syncThreadsFromStore(store: ThreadStore): void {
     const nextThreads: ThreadSummary[] = store.threads();
+    const synchronized: boolean = store.isShellSynchronized();
+    // A freshly reconnected store starts empty. An empty list before the shell says
+    // it is synchronized must not wipe the rows already on screen.
+    if (nextThreads.length === 0 && this.threads.length > 0 && !synchronized) {
+      return;
+    }
     this.threads = nextThreads.slice();
-    this.shellSynchronized = store.isShellSynchronized();
+    this.archivedThreads = store.archivedThreads();
+    this.filesWorkspaceRoot = store.currentThreadWorkspaceRoot();
+    this.shellSynchronized = synchronized;
+    this.shellHasMore = store.hasMoreThreads();
     if (this.selectedThreadId.length > 0) {
-      for (let i: number = 0; i < nextThreads.length; i++) {
-        if (nextThreads[i].id === this.selectedThreadId) {
-          this.selectedThreadTitle = nextThreads[i].title;
-          this.selectedThreadStatus = nextThreads[i].status;
-          this.selectedThreadProjectTitle = nextThreads[i].projectTitle;
-          break;
-        }
+      const selected: ThreadSummary | null =
+        this.findThreadSummary(nextThreads, this.selectedThreadId) ??
+        this.findThreadSummary(this.archivedThreads, this.selectedThreadId);
+      if (selected !== null) {
+        this.applySelectedSummary(selected);
+      }
+      const nextProjectId: string = selected !== null
+        ? selected.projectId
+        : (store.projectIdForThread(this.selectedThreadId) ?? this.selectedThreadProjectId);
+      this.selectedThreadProjectId = nextProjectId;
+      this.selectedThreadProjectRoot = nextProjectId.length > 0
+        ? (store.projectById(nextProjectId)?.workspaceRoot ?? '')
+        : '';
+      this.selectedThreadProjectScripts = toProjectScriptViews(
+        store.projectScriptsForThread(this.selectedThreadId),
+      );
+      this.syncTerminalSessionsFromStore();
+    }
+    this.scheduleRecentThreadsSave();
+  }
+
+  private findThreadSummary(list: ThreadSummary[], threadId: string): ThreadSummary | null {
+    for (let i: number = 0; i < list.length; i++) {
+      if (list[i].id === threadId) {
+        return list[i];
       }
     }
+    return null;
+  }
+
+  private applySelectedSummary(summary: ThreadSummary): void {
+    this.selectedThreadTitle = summary.title;
+    this.selectedThreadProjectId = summary.projectId;
+    this.selectedThreadProjectTitle = summary.projectTitle;
+    this.selectedThreadBranch = summary.branch;
+    this.selectedThreadWorktreePath = summary.worktreePath !== undefined ? summary.worktreePath : '';
+    this.selectedThreadPinned = summary.pinnedAt.length > 0;
+    this.selectedThreadSettled = summary.settledOverride.length > 0 || summary.settledAt.length > 0;
+    this.selectedThreadSnoozed =
+      summary.snoozedUntil.length > 0 || summary.snoozedAt.length > 0;
   }
 
   private syncMessagesFromStore(store: ThreadStore): void {
-    this.messages = store.messages().slice();
+    if (store.currentThreadId() !== this.selectedThreadId) {
+      return;
+    }
     this.threadLoading = store.isThreadLoading();
     this.selectedThreadStatus = store.currentThreadStatus();
     this.canStopThread = store.canStopCurrentThread();
+    this.stopPending = store.isStopPending();
+    this.filesWorkspaceRoot = store.currentThreadWorkspaceRoot();
     this.hasMoreHistory = store.hasMoreHistory();
+    const liveBranch: string = store.currentThreadBranch();
+    if (liveBranch.length > 0) {
+      this.selectedThreadBranch = liveBranch;
+    }
+    this.selectedThreadTurnCount = store.currentThreadTurnCount();
+    this.pendingRuntimeRequests = store.pendingRuntimeRequests();
+    this.proposedPlan = store.activeProposedPlan();
+    this.todoSteps = store.activeTodoSteps();
+    this.queuedRuns = store.queuedRuns();
+    this.canSteerActiveTurn = store.canSteerActiveTurn();
+    this.canResumeQueue = store.canResumeQueue();
+    this.queueCount = store.queueCount();
+    this.terminalCommandItems = toTerminalCommandChoices(store.currentThreadCommandItems());
+    if (store.hasCurrentThreadSnapshot()) {
+      const messages: ThreadMessage[] = store.messages();
+      this.messages = messages;
+      this.cacheRenderedMessages(this.selectedThreadId, messages);
+      this.scheduleRecentThreadsSave();
+    }
+  }
+
+  /** The synchronous revisit cache: switching back must never wait for the server. */
+  private cacheRenderedMessages(threadId: string, messages: ThreadMessage[]): void {
+    if (threadId.length === 0) {
+      return;
+    }
+    this.recentMessages.delete(threadId);
+    this.recentMessages.set(threadId, messages);
+    if (this.recentMessages.size > RECENT_THREAD_LIMIT) {
+      const oldest: string | undefined = this.recentMessages.keys().next().value;
+      if (oldest !== undefined) {
+        this.recentMessages.delete(oldest);
+      }
+    }
   }
 
   private teardownSession(): void {
-    this.manualDisconnect = true;
+    this.cancelReconnect();
+    this.diffStore = null;
+    if (this.threadHeaderStore !== null) {
+      this.threadHeaderStore.unwatch();
+      this.threadHeaderStore = null;
+    }
+    this.filesStore = null;
+    if (this.ptyTerminalStore !== null) {
+      if (this.ptyChangeHandler !== null) {
+        this.ptyTerminalStore.removeChangeHandler(this.ptyChangeHandler);
+        this.ptyChangeHandler = null;
+      }
+      this.ptyTerminalStore.detach();
+      this.ptyTerminalStore = null;
+    }
+    this.selectedThreadTerminalSessions = [];
+    this.selectedThreadActiveTerminalId = '';
+    this.terminalSessionsSignature = '';
+    this.terminalInitialTerminalId = '';
+    this.terminalPendingScriptCommand = '';
+    this.attachmentUrlCache.clear();
+    if (this.terminalOutputStore !== null) {
+      this.terminalOutputStore.unsubscribeAll();
+      this.terminalOutputStore = null;
+    }
+    this.attachmentUploadStore = null;
+    this.usageStore = null;
+    this.pullRequestsStore = null;
+    this.connectionEpoch += 1;
     if (this.threadStore !== null) {
-      this.threadStore.close();
+      const store: ThreadStore = this.threadStore;
       this.threadStore = null;
+      store.close();
     }
     if (this.webSocket !== null) {
-      this.webSocket.close();
+      const socket: T3WebSocket = this.webSocket;
       this.webSocket = null;
+      socket.close();
     }
   }
 
+  private leaveThread(): void {
+    this.threadSelectionGeneration += 1;
+    this.selectedThreadId = '';
+    this.selectedThreadProjectId = '';
+    this.selectedThreadProjectRoot = '';
+    this.selectedThreadProjectScripts = [];
+    this.selectedThreadTerminalSessions = [];
+    this.selectedThreadActiveTerminalId = '';
+    this.terminalSessionsSignature = '';
+    this.terminalInitialTerminalId = '';
+    this.terminalPendingScriptCommand = '';
+    this.filesVisible = false;
+    this.diffVisible = false;
+    this.terminalVisible = false;
+    this.filesWorkspaceRoot = '';
+    this.selectedThreadBranch = '';
+    this.selectedThreadWorktreePath = '';
+    this.selectedThreadTurnCount = 0;
+    this.selectedThreadPinned = false;
+    this.selectedThreadSettled = false;
+    this.selectedThreadSnoozed = false;
+    this.pendingRuntimeRequests = [];
+    this.proposedPlan = null;
+    this.todoSteps = [];
+    this.queuedRuns = [];
+    this.canSteerActiveTurn = false;
+    this.canResumeQueue = false;
+    this.queueCount = 0;
+    this.terminalCommandItems = [];
+    this.threadInitialDraftText = '';
+    this.threadAttachments = [];
+    this.threadLoading = false;
+    this.stopPending = false;
+    this.hasMoreHistory = false;
+    this.messages = [];
+    this.threadStore?.closeThread();
+    this.scheduleRecentThreadsSave();
+  }
+
   private async handleSelectThread(threadId: string): Promise<void> {
-    if (this.threadStore === null) {
-      this.errorMessage = 'Not connected to the server, cannot open a thread';
+    if (threadId === this.selectedThreadId) {
       return;
     }
+    this.threadSelectionGeneration += 1;
+    const generation: number = this.threadSelectionGeneration;
     this.errorMessage = '';
+    this.filesVisible = false;
+    this.diffVisible = false;
+    this.terminalVisible = false;
+    this.archiveVisible = false;
+    this.filesWorkspaceRoot = '';
+    this.messages = this.recentMessages.get(threadId) ?? [];
+    this.pendingRuntimeRequests = [];
+    this.proposedPlan = null;
+    this.todoSteps = [];
+    this.queuedRuns = [];
+    this.canSteerActiveTurn = false;
+    this.canResumeQueue = false;
+    this.queueCount = 0;
+    this.terminalCommandItems = [];
+    this.threadAttachments = [];
+    this.threadInitialDraftText = this.unsentDraftsStore?.getThreadDraft(threadId) ?? '';
+    this.threadLoading = true;
+    this.hasMoreHistory = false;
+    this.threadModelSelection = null;
+    this.selectedThreadTitle = 'Thread';
+    this.selectedThreadProjectId = '';
+    this.selectedThreadProjectTitle = '';
+    this.selectedThreadProjectRoot = '';
+    this.selectedThreadProjectScripts = [];
+    this.selectedThreadTerminalSessions = [];
+    this.selectedThreadActiveTerminalId = '';
+    this.terminalSessionsSignature = '';
+    this.terminalInitialTerminalId = '';
+    this.terminalPendingScriptCommand = '';
+    this.selectedThreadStatus = 'idle';
+    this.selectedThreadBranch = '';
+    this.selectedThreadWorktreePath = '';
+    this.selectedThreadTurnCount = 0;
+    this.selectedThreadPinned = false;
+    this.selectedThreadSettled = false;
+    this.selectedThreadSnoozed = false;
+    this.canStopThread = false;
+    this.stopPending = false;
     this.selectedThreadId = threadId;
-    for (let i: number = 0; i < this.threads.length; i++) {
-      if (this.threads[i].id === threadId) {
-        this.selectedThreadTitle = this.threads[i].title;
-        this.selectedThreadStatus = this.threads[i].status;
-        this.selectedThreadProjectTitle = this.threads[i].projectTitle;
-        break;
+    const summary: ThreadSummary | null =
+      this.findThreadSummary(this.threads, threadId) ??
+      this.findThreadSummary(this.archivedThreads, threadId);
+    if (summary !== null) {
+      const normalizedStatus: string = summary.status === 'queued' ? 'idle' : summary.status;
+      this.selectedThreadStatus = normalizedStatus;
+      this.canStopThread =
+        normalizedStatus === 'preparing' ||
+        normalizedStatus === 'starting' ||
+        normalizedStatus === 'running';
+      this.applySelectedSummary(summary);
+    }
+    const store: ThreadStore | null = this.threadStore;
+    if (store !== null) {
+      if (this.selectedThreadProjectId.length === 0) {
+        this.selectedThreadProjectId = store.projectIdForThread(threadId) ?? '';
       }
+      if (this.selectedThreadProjectId.length > 0) {
+        this.selectedThreadProjectRoot = store.projectById(this.selectedThreadProjectId)?.workspaceRoot ?? '';
+      }
+      this.selectedThreadProjectScripts = toProjectScriptViews(
+        store.projectScriptsForThread(threadId),
+      );
+    }
+    this.syncTerminalSessionsFromStore(true);
+    this.scheduleRecentThreadsSave();
+    if (store === null) {
+      // Offline revisit: the cached body stays visible; reconnect opens it live.
+      this.threadLoading = false;
+      return;
     }
     try {
-      await this.threadStore.openThread(threadId);
-      await this.loadThreadComposerState(threadId);
+      await store.openThread(threadId);
+      await this.loadThreadComposerState(threadId, generation);
     } catch (caught) {
-      this.errorMessage = formatErrorMessage(caught as Object);
+      if (store === this.threadStore && generation === this.threadSelectionGeneration &&
+        threadId === this.selectedThreadId) {
+        this.threadLoading = false;
+        this.errorMessage = formatErrorMessage(caught as Object);
+      }
     }
   }
 
   /** The composer needs the catalog plus this thread's own model and runtime mode. */
-  private async loadThreadComposerState(threadId: string): Promise<void> {
+  private async loadThreadComposerState(threadId: string, generation: number): Promise<void> {
     const store: ThreadStore | null = this.threadStore;
-    if (store === null) {
+    if (store === null || threadId !== this.selectedThreadId ||
+      generation !== this.threadSelectionGeneration) {
       return;
-    }
-    try {
-      const options: ModelOption[] = await store.modelOptions();
-      this.threadModelOptions = toModelOptionItems(options);
-    } catch (_caught) {
-      this.threadModelOptions = [];
     }
     this.threadModelSelection = toSelectionPayload(store.modelSelectionForThread(threadId));
     this.threadRuntimeMode = store.runtimeModeForThread(threadId);
+    try {
+      const options: ModelOption[] = await store.modelOptions();
+      if (store === this.threadStore && threadId === this.selectedThreadId &&
+        generation === this.threadSelectionGeneration) {
+        this.threadModelOptions = toModelOptionItems(options);
+      }
+    } catch (_caught) {
+      // Keep the last known model catalog during connection recovery.
+    }
   }
 
   private async handleThreadSelectModel(selection: object): Promise<void> {
@@ -526,8 +1330,7 @@ struct Index {
     }
     try {
       await store.loadMoreThreads();
-      this.threads = store.threads();
-      this.shellHasMore = store.hasMoreThreads();
+      this.syncThreadsFromStore(store);
     } catch (caught) {
       this.errorMessage = formatErrorMessage(caught as Object);
     }
@@ -570,11 +1373,13 @@ struct Index {
   }
 
   /** Opens the draft composer with the project's model default already chosen. */
-  private async openDraftForProject(projectId: string): Promise<void> {
+  private async openDraftForProject(projectId: string, preserveDraft: boolean = false): Promise<void> {
     const store: ThreadStore | null = this.threadStore;
     if (store === null) {
       throw new Error('The thread store is not ready');
     }
+    // Opening a draft (or changing its project) supersedes any submit still in flight.
+    this.invalidateDraftSubmission();
     const project: ProjectSummary | null = store.projectById(projectId);
     let options: ModelOption[] = [];
     try {
@@ -583,14 +1388,137 @@ struct Index {
       options = [];
     }
     this.draftModelOptions = toModelOptionItems(options);
+    const projectChanged: boolean = this.draftProjectId !== projectId;
     this.draftProjectId = projectId;
     this.draftProjectTitle = project !== null ? project.title : '';
     this.draftProjectRoot = project !== null ? project.workspaceRoot : '';
+    if (!preserveDraft || projectChanged) {
+      this.draftInitialWorkspace = null;
+    }
+    if (!preserveDraft) {
+      this.activeUnsentDraftId = randomUuidV4();
+      this.draftInitialText = '';
+      this.draftCurrentText = '';
+      this.draftAttachments = [];
+    } else if (this.draftCurrentText.trim().length > 0 && this.unsentDraftsStore !== null) {
+      if (this.activeUnsentDraftId.length === 0) {
+        this.activeUnsentDraftId = randomUuidV4();
+      }
+      this.unsentDraftsStore.saveTaskDraft(
+        this.buildUnsentTaskDraft(this.activeUnsentDraftId, this.draftCurrentText),
+      );
+      this.unsentTaskDrafts = this.unsentDraftsStore.listTaskDrafts();
+    }
     const resolved: ModelSelection | null = store.resolveNewTaskModelSelection(projectId, options);
     this.applyDraftModel(resolved);
     this.draftRuntimeMode = store.launchRuntimeMode();
     this.draftVisible = true;
     this.projectPickerVisible = false;
+  }
+
+  private buildUnsentTaskDraft(id: string, text: string): UnsentTaskDraft {
+    const workspace: DraftWorkspaceSelection | null = this.draftInitialWorkspace;
+    return {
+      id: id,
+      projectId: this.draftProjectId,
+      projectTitle: this.draftProjectTitle,
+      projectRoot: this.draftProjectRoot,
+      text: text,
+      updatedAtMs: Date.now(),
+      workspaceMode: workspace !== null ? workspace.mode : 'local',
+      workspaceBranch: workspace !== null ? workspace.branch : '',
+      workspaceWorktreePath: workspace !== null ? workspace.worktreePath : '',
+      workspaceStartFromOrigin: workspace !== null ? workspace.startFromOrigin : false,
+    };
+  }
+
+  private async handleResumeUnsentDraft(draft: UnsentTaskDraft): Promise<void> {
+    const store: ThreadStore | null = this.threadStore;
+    this.invalidateDraftSubmission();
+    this.errorMessage = '';
+    this.draftProjectId = draft.projectId;
+    this.draftProjectTitle = draft.projectTitle;
+    this.draftProjectRoot = draft.projectRoot;
+    this.activeUnsentDraftId = draft.id;
+    this.draftInitialText = draft.text;
+    this.draftCurrentText = draft.text;
+    this.draftAttachments = [];
+    this.draftInitialWorkspace = draftWorkspaceSelectionFromDraft(draft);
+    let options: ModelOption[] = [];
+    if (store !== null && draft.projectId.length > 0) {
+      try {
+        options = await store.modelOptions(draft.projectId);
+      } catch (_catalogError) {
+        options = [];
+      }
+      this.draftModelOptions = toModelOptionItems(options);
+      const resolved: ModelSelection | null =
+        store.resolveNewTaskModelSelection(draft.projectId, options);
+      this.applyDraftModel(resolved);
+      this.draftRuntimeMode = store.launchRuntimeMode();
+    }
+    this.draftVisible = true;
+    this.projectPickerVisible = false;
+  }
+
+  private handleDraftTextChanged(text: string): void {
+    this.draftCurrentText = text;
+    const draftsStore: UnsentDraftsStore | null = this.unsentDraftsStore;
+    if (draftsStore === null) {
+      return;
+    }
+    if (text.trim().length === 0) {
+      if (this.activeUnsentDraftId.length > 0) {
+        draftsStore.removeTaskDraft(this.activeUnsentDraftId);
+        this.unsentTaskDrafts = draftsStore.listTaskDrafts();
+      }
+      return;
+    }
+    if (this.activeUnsentDraftId.length === 0) {
+      this.invalidateDraftSubmission();
+      this.activeUnsentDraftId = randomUuidV4();
+    }
+    draftsStore.saveTaskDraft(this.buildUnsentTaskDraft(this.activeUnsentDraftId, text));
+    this.unsentTaskDrafts = draftsStore.listTaskDrafts();
+  }
+
+  private handleDraftWorkspaceSelectionChanged(selection: DraftWorkspaceSelection): void {
+    this.draftInitialWorkspace = selection;
+    if (this.draftCurrentText.trim().length > 0 && this.unsentDraftsStore !== null) {
+      if (this.activeUnsentDraftId.length === 0) {
+        this.invalidateDraftSubmission();
+        this.activeUnsentDraftId = randomUuidV4();
+      }
+      this.unsentDraftsStore.saveTaskDraft(
+        this.buildUnsentTaskDraft(this.activeUnsentDraftId, this.draftCurrentText),
+      );
+      this.unsentTaskDrafts = this.unsentDraftsStore.listTaskDrafts();
+    }
+  }
+
+  private handleDiscardUnsentDraft(draftId: string): void {
+    if (this.unsentDraftsStore === null) {
+      return;
+    }
+    this.unsentDraftsStore.removeTaskDraft(draftId);
+    this.unsentTaskDrafts = this.unsentDraftsStore.listTaskDrafts();
+    if (this.activeUnsentDraftId === draftId) {
+      this.activeUnsentDraftId = '';
+      this.draftInitialWorkspace = null;
+      this.invalidateDraftSubmission();
+    }
+  }
+
+  private dismissDraft(): void {
+    this.handleDraftTextChanged(this.draftCurrentText);
+    this.draftVisible = false;
+    this.invalidateDraftSubmission();
+  }
+
+  /** Invalidate any draft submit that is still waiting on the server. */
+  private invalidateDraftSubmission(): void {
+    this.draftSubmitVersion += 1;
+    this.draftSubmitting = false;
   }
 
   private applyDraftModel(selection: ModelSelection | null): void {
@@ -651,7 +1579,7 @@ struct Index {
   private async handleSelectProject(project: ProjectSummary): Promise<void> {
     this.errorMessage = '';
     try {
-      await this.openDraftForProject(project.id);
+      await this.openDraftForProject(project.id, this.draftVisible);
     } catch (caught) {
       this.errorMessage = formatErrorMessage(caught as Object);
     }
@@ -666,7 +1594,7 @@ struct Index {
     this.errorMessage = '';
     try {
       const scratchProjectId: string = await store.ensureScratchProject();
-      await this.openDraftForProject(scratchProjectId);
+      await this.openDraftForProject(scratchProjectId, this.draftVisible);
     } catch (caught) {
       this.errorMessage = formatErrorMessage(caught as Object);
     }
@@ -688,7 +1616,13 @@ struct Index {
     return out;
   }
 
-  private async handleSubmitDraft(text: string): Promise<void> {
+  private async handleSubmitDraft(
+    text: string,
+    workspace: DraftLaunchWorkspace | null = null,
+  ): Promise<void> {
+    if (this.draftSubmitting) {
+      return;
+    }
     const store: ThreadStore | null = this.threadStore;
     if (store === null) {
       throw new Error('The thread store is not ready');
@@ -703,15 +1637,52 @@ struct Index {
       instanceId: this.draftModelInstanceId,
       model: this.draftModelName,
     };
+    const requestVersion: number = ++this.draftSubmitVersion;
+    const draftId: string = this.activeUnsentDraftId;
+    const draftProjectId: string = this.draftProjectId;
+    const attachments: UploadedChatAttachment[] = this.draftAttachments.slice();
     this.draftSubmitting = true;
     try {
       const launchInput: LaunchThreadInput = {
-        projectId: this.draftProjectId,
+        projectId: draftProjectId,
         modelSelection: selection,
         text: text,
         runtimeMode: this.draftRuntimeMode,
+        attachments: toChatAttachmentPayloads(attachments),
       };
+      if (workspace !== null) {
+        launchInput.workspaceMode = workspace.mode;
+        launchInput.branch = workspace.branch;
+        launchInput.worktreePath = workspace.worktreePath;
+        launchInput.startFromOrigin = workspace.startFromOrigin;
+      }
       const createdId: string = await store.launchThreadWithInitialMessage(launchInput);
+      const sameDraftNow: boolean = this.activeUnsentDraftId === draftId;
+      const stillSameDraft: boolean = isSameDraftSubmission(
+        draftId,
+        requestVersion,
+        this.activeUnsentDraftId,
+        this.draftSubmitVersion,
+      );
+      if (
+        draftId.length > 0 && this.unsentDraftsStore !== null &&
+        (!sameDraftNow || this.draftCurrentText === text)
+      ) {
+        // Keep a newer body saved under the same draft id while this launch was
+        // pending; only the record that actually started the launch is removed.
+        this.unsentDraftsStore.removeTaskDraft(draftId);
+        this.unsentTaskDrafts = this.unsentDraftsStore.listTaskDrafts();
+      }
+      if (!stillSameDraft) {
+        // The user moved to another draft while this launch was in flight; do not
+        // clear or navigate the draft now on screen.
+        return;
+      }
+      this.activeUnsentDraftId = '';
+      this.draftInitialText = '';
+      this.draftCurrentText = '';
+      this.draftAttachments = [];
+      this.draftInitialWorkspace = null;
       this.draftVisible = false;
       await this.handleSelectThread(createdId);
       // The shell delta for a brand-new thread arrives later; seed the composer now.
@@ -719,26 +1690,437 @@ struct Index {
       this.threadModelSelection = toSelectionPayload(selection);
       this.threadRuntimeMode = this.draftRuntimeMode;
     } finally {
-      this.draftSubmitting = false;
+      if (this.draftSubmitVersion === requestVersion) {
+        this.draftSubmitting = false;
+      }
     }
   }
 
-  private async handleReconnectAction(): Promise<void> {
-    if (this.activeEnv === null) {
-      this.showConnectView = true;
+  private async handlePickAttachments(target: string, source: string): Promise<void> {
+    const uploadStore: AttachmentUploadStore | null = this.attachmentUploadStore;
+    const hostContext: common.Context | undefined = this.getUIContext().getHostContext();
+    if (uploadStore === null || hostContext === undefined) {
+      this.errorMessage = 'Not connected to the server, cannot upload attachments';
       return;
     }
-    await this.connectWithEnvironment(this.activeEnv);
+    const targetThreadId: string = this.selectedThreadId;
+    const targetDraftId: string = this.activeUnsentDraftId;
+    const targetStore: ThreadStore | null = this.threadStore;
+    try {
+      const items: UploadedChatAttachment[] = source === 'media'
+        ? await uploadStore.pickPhotosAndUpload(hostContext)
+        : await uploadStore.pickFilesAndUpload(hostContext);
+      if (items.length === 0) {
+        return;
+      }
+      if (target === 'draft') {
+        if (!this.draftVisible || this.activeUnsentDraftId !== targetDraftId || this.draftSubmitting) {
+          this.discardUploadedAttachments(uploadStore, items);
+          return;
+        }
+        this.draftAttachments = appendUniqueAttachments(this.draftAttachments, items);
+      } else {
+        if (!isSameThreadTarget(targetThreadId, targetStore, this.selectedThreadId, this.threadStore)) {
+          this.discardUploadedAttachments(uploadStore, items);
+          return;
+        }
+        this.threadAttachments = appendUniqueAttachments(this.threadAttachments, items);
+      }
+    } catch (caught) {
+      this.errorMessage = formatErrorMessage(caught as Object);
+    }
+  }
+
+  /** Uploaded files whose composer target vanished are not left orphaned server-side. */
+  private discardUploadedAttachments(
+    uploadStore: AttachmentUploadStore,
+    items: UploadedChatAttachment[],
+  ): void {
+    for (let i: number = 0; i < items.length; i++) {
+      uploadStore.deleteAttachment(items[i].id).catch((): void => {});
+    }
+  }
+
+  private handleRemoveAttachment(target: string, chip: ComposerContextChipItem): void {
+    if (target === 'draft') {
+      if (this.draftSubmitting) {
+        return;
+      }
+      this.draftAttachments = this.draftAttachments.filter(
+        (item: UploadedChatAttachment): boolean => item.id !== chip.id,
+      );
+    } else {
+      if (this.threadSendInFlight > 0 && this.threadSendThreadId === this.selectedThreadId) {
+        return;
+      }
+      this.threadAttachments = this.threadAttachments.filter(
+        (item: UploadedChatAttachment): boolean => item.id !== chip.id,
+      );
+    }
+    this.attachmentUploadStore?.deleteAttachment(chip.id).catch((): void => {});
+  }
+
+  private runThreadCommand(action: (store: ThreadStore) => Promise<void>): void {
+    const store: ThreadStore | null = this.threadStore;
+    if (store === null) {
+      this.errorMessage = 'Not connected to the server';
+      return;
+    }
+    action(store).catch((caught: Object): void => {
+      this.errorMessage = formatErrorMessage(caught);
+    });
+  }
+
+  private handleArchiveThreadAction(threadId: string): void {
+    this.runThreadCommand((store: ThreadStore): Promise<void> => store.archiveThread(threadId));
+    if (this.selectedThreadId === threadId) {
+      this.leaveThread();
+    }
+  }
+
+  private handleDeleteThreadAction(threadId: string): void {
+    this.runThreadCommand((store: ThreadStore): Promise<void> => store.deleteThread(threadId));
+    if (this.selectedThreadId === threadId) {
+      this.leaveThread();
+    }
+  }
+
+  private async handleForkThreadAction(runId: string): Promise<void> {
+    const store: ThreadStore | null = this.threadStore;
+    if (store === null || this.selectedThreadId.length === 0) {
+      return;
+    }
+    try {
+      const forkedId: string = await store.forkThread(this.selectedThreadId, runId);
+      await this.handleSelectThread(forkedId);
+    } catch (caught) {
+      this.errorMessage = formatErrorMessage(caught as Object);
+    }
+  }
+
+  private handleThreadDraftTextChange(text: string): void {
+    this.setThreadDraftFor(this.selectedThreadId, text);
+  }
+
+  /** Persist a draft for the thread that owned the editor, not whichever is open now. */
+  private setThreadDraftFor(threadId: string, text: string): void {
+    if (this.unsentDraftsStore !== null && threadId.length > 0) {
+      this.unsentDraftsStore.setThreadDraft(threadId, text);
+    }
+  }
+
+  /** The thread's saved draft after a failed send, merged with anything typed since. */
+  private restoreThreadDraftAfterFailedSend(threadId: string, text: string): void {
+    if (threadId.length === 0) {
+      return;
+    }
+    const existing: string = this.unsentDraftsStore?.getThreadDraft(threadId) ?? '';
+    const merged: string = mergeComposerDraftText(existing, text);
+    this.setThreadDraftFor(threadId, merged);
+    if (this.selectedThreadId === threadId) {
+      this.threadInitialDraftText = merged;
+    }
+  }
+
+  private async handleSendThreadMessage(
+    text: string,
+    mode?: ComposerFollowUpBehavior,
+  ): Promise<void> {
+    const store: ThreadStore | null = this.threadStore;
+    if (store === null) {
+      throw new Error('The thread store is not ready');
+    }
+    const threadId: string = this.selectedThreadId;
+    const sentAttachments: UploadedChatAttachment[] = this.threadAttachments.slice();
+    const attachments: object[] = toChatAttachmentPayloads(sentAttachments);
+    const dispatchMode: SendMessageMode = mode !== undefined ? mode : 'default';
+    const wasCurrentThread: boolean = isSameThreadTarget(threadId, store, this.selectedThreadId, this.threadStore);
+    if (wasCurrentThread) {
+      // iOS clears the composer at dispatch; a text typed while the request is in
+      // flight arrives through onDraftTextChange and must not be wiped by the reply.
+      this.threadAttachments = [];
+    }
+    this.setThreadDraftFor(threadId, '');
+    this.threadSendInFlight += 1;
+    this.threadSendThreadId = threadId;
+    try {
+      await store.sendMessage(text, dispatchMode, attachments);
+      if (wasCurrentThread && isSameThreadTarget(threadId, store, this.selectedThreadId, this.threadStore)) {
+        // Only the thread that sent may own the next draft; a switched-to thread's
+        // draft and attachments are left untouched.
+        this.threadInitialDraftText = this.unsentDraftsStore?.getThreadDraft(threadId) ?? '';
+      }
+    } catch (caught) {
+      this.restoreThreadDraftAfterFailedSend(threadId, text);
+      if (isSameThreadTarget(threadId, store, this.selectedThreadId, this.threadStore)) {
+        this.threadAttachments = appendUniqueAttachments(this.threadAttachments, sentAttachments);
+        this.threadInitialDraftText = this.unsentDraftsStore?.getThreadDraft(threadId) ?? '';
+      }
+      throw new Error(formatErrorMessage(caught as Object));
+    } finally {
+      this.threadSendInFlight = Math.max(0, this.threadSendInFlight - 1);
+      if (this.threadSendInFlight === 0) {
+        this.threadSendThreadId = '';
+      }
+    }
+  }
+
+  private currentFollowUpBehavior(): ComposerFollowUpBehavior {
+    return this.followUpBehaviorPref === 'steer' ? 'steer' : 'queue';
+  }
+
+  private canOpenThreadWorkspace(): boolean {
+    return this.phase === 'connected' && this.filesWorkspaceRoot.length > 0;
+  }
+
+  private canBrowseDraftWorkspace(): boolean {
+    return this.phase === 'connected' && this.draftProjectRoot.length > 0;
+  }
+
+  private openDraftFiles(): void {
+    if (!this.canBrowseDraftWorkspace()) {
+      return;
+    }
+    this.draftInitialText = this.draftCurrentText;
+    this.filesVisible = true;
+  }
+
+  private openReviewView(mode: string): void {
+    if (!this.canOpenThreadWorkspace()) {
+      return;
+    }
+    this.diffInitialMode = mode.length > 0 ? mode : 'working-tree';
+    this.diffVisible = true;
+  }
+
+  private syncTerminalSessionsFromStore(force: boolean = false): void {
+    const ptyStore: PtyTerminalStore | null = this.ptyTerminalStore;
+    if (ptyStore === null || this.selectedThreadId.length === 0) {
+      if (
+        this.terminalSessionsSignature.length === 0 &&
+        this.selectedThreadTerminalSessions.length === 0 &&
+        this.selectedThreadActiveTerminalId.length === 0
+      ) {
+        return;
+      }
+      this.terminalSessionsSignature = '';
+      this.selectedThreadTerminalSessions = [];
+      this.selectedThreadActiveTerminalId = '';
+      return;
+    }
+    if (!force && this.terminalVisible) {
+      return;
+    }
+    const sessions: PtyTerminalSessionInfo[] = ptyStore.listSessions(this.selectedThreadId);
+    const activeId: string = ptyStore.activeTerminalId();
+    let signature: string = activeId;
+    for (let i: number = 0; i < sessions.length; i++) {
+      const session: PtyTerminalSessionInfo = sessions[i];
+      signature += `|${session.terminalId}:${session.status}:${session.cwd}:${session.label}`;
+    }
+    if (!force && signature === this.terminalSessionsSignature) {
+      return;
+    }
+    this.terminalSessionsSignature = signature;
+    this.selectedThreadTerminalSessions = toTerminalSessionViews(sessions);
+    this.selectedThreadActiveTerminalId = activeId;
+  }
+
+  private async resolveAttachmentUrl(attachment: ThreadAttachment): Promise<string | null> {
+    const store: FilesStore | null = this.filesStore;
+    const baseUrl: string = this.activeEnv?.httpBaseUrl ?? this.serverUrl;
+    const envId: string = this.activeEnv?.environmentId ?? '';
+    const attachmentId: string = attachment.id.trim();
+    if (store === null || baseUrl.length === 0 || attachmentId.length === 0) {
+      return null;
+    }
+    const cacheKey: string = `${envId}|${baseUrl}|${attachmentId}|${attachment.name}|${attachment.mimeType}`;
+    const cached: CachedAttachmentUrl | undefined = this.attachmentUrlCache.get(cacheKey);
+    if (cached !== undefined && cached.expiresAtMs > Date.now()) {
+      return cached.url;
+    }
+    try {
+      const relativeUrl: string = await store.attachmentAssetUrl(
+        attachmentId,
+        attachment.name,
+        attachment.mimeType,
+      );
+      if (this.filesStore !== store || (this.activeEnv?.environmentId ?? '') !== envId) {
+        return null;
+      }
+      const resolved: string | null = resolveAssetUrl(baseUrl, relativeUrl);
+      if (resolved !== null) {
+        if (this.attachmentUrlCache.has(cacheKey)) {
+          this.attachmentUrlCache.delete(cacheKey);
+        } else if (this.attachmentUrlCache.size >= ATTACHMENT_URL_CACHE_MAX_ENTRIES) {
+          const oldest: string | undefined = this.attachmentUrlCache.keys().next().value;
+          if (oldest !== undefined) {
+            this.attachmentUrlCache.delete(oldest);
+          }
+        }
+        this.attachmentUrlCache.set(cacheKey, {
+          url: resolved,
+          expiresAtMs: Date.now() + ATTACHMENT_URL_CACHE_TTL_MS,
+        });
+      }
+      return resolved;
+    } catch (_caught) {
+      return null;
+    }
+  }
+
+  private draftDefaultWorkspaceMode(): string {
+    return this.threadStore !== null
+      ? this.threadStore.defaultThreadEnvModeForProject(this.draftProjectId)
+      : 'local';
+  }
+
+  private draftDefaultStartFromOrigin(): boolean {
+    return this.threadStore !== null
+      ? this.threadStore.newWorktreesStartFromOrigin(this.draftProjectId)
+      : true;
+  }
+
+  private openTerminalView(itemId: string, terminalId: string = '', scriptCommand: string = ''): void {
+    if (!this.canOpenThreadWorkspace()) {
+      return;
+    }
+    this.terminalInitialItemId = itemId;
+    this.terminalInitialMode = itemId.length > 0 ? 'commands' : 'shell';
+    this.terminalInitialTerminalId = terminalId;
+    this.terminalPendingScriptCommand = scriptCommand;
+    if (scriptCommand.trim().length > 0) {
+      this.terminalPendingScriptNonce += 1;
+    }
+    this.terminalVisible = true;
+  }
+
+  private handleOpenNewTerminal(): void {
+    if (!this.canOpenThreadWorkspace() || this.selectedThreadId.length === 0) {
+      return;
+    }
+    const nextId: string = this.ptyTerminalStore !== null
+      ? this.ptyTerminalStore.openNewSession(
+        this.selectedThreadId,
+        this.filesWorkspaceRoot,
+        this.selectedThreadWorktreePath,
+        undefined,
+        undefined,
+        this.selectedThreadProjectRoot,
+      )
+      : '';
+    this.syncTerminalSessionsFromStore(true);
+    this.openTerminalView('', nextId);
+  }
+
+  private handleRunProjectScript(script: ProjectScriptView): void {
+    if (
+      !this.canOpenThreadWorkspace() ||
+      this.selectedThreadId.length === 0 ||
+      script.command.trim().length === 0
+    ) {
+      return;
+    }
+    let targetId: string = 'term-1';
+    const ptyStore: PtyTerminalStore | null = this.ptyTerminalStore;
+    if (ptyStore !== null) {
+      const existing: PtyTerminalSessionInfo[] = ptyStore.listSessions(this.selectedThreadId);
+      let hasBusySession: boolean = false;
+      for (let i: number = 0; i < existing.length; i++) {
+        if (existing[i].status === 'running' || existing[i].status === 'starting') {
+          hasBusySession = true;
+          break;
+        }
+      }
+      if (hasBusySession) {
+        const createdId: string = ptyStore.openNewSession(
+          this.selectedThreadId,
+          this.filesWorkspaceRoot,
+          this.selectedThreadWorktreePath,
+          undefined,
+          undefined,
+          this.selectedThreadProjectRoot,
+        );
+        if (createdId.length > 0) {
+          targetId = createdId;
+        }
+      }
+    }
+    this.syncTerminalSessionsFromStore(true);
+    this.openTerminalView('', targetId, script.command);
+  }
+
+  private showsWorkspaceTabs(): boolean {
+    if (
+      this.showConnectView ||
+      this.filesVisible ||
+      this.diffVisible ||
+      this.terminalVisible ||
+      this.archiveVisible ||
+      this.draftVisible ||
+      this.projectPickerVisible
+    ) {
+      return false;
+    }
+    return this.workspacePage.length > 0 || this.selectedThreadId.length === 0 || this.isWideLayout();
   }
 
   private handleSwitchConnection(): void {
+    this.flushRecentThreads();
     this.teardownSession();
     this.phase = 'idle';
     this.statusMessage = 'You can change the server URL or paste a new pairing URL';
     this.errorMessage = '';
+    this.pairingUrl = '';
     this.showConnectView = true;
   }
 
+  /** The switch-connection screen only offers Cancel while a paired session exists. */
+  private canCancelConnect(): boolean {
+    return this.activeEnv !== null && this.phase !== 'pairing' && this.phase !== 'connecting';
+  }
+
+  /** Cancel restores the paired session instead of leaving the user stuck on the form. */
+  private handleCancelConnect(): void {
+    const env: PairedEnvironment | null = this.activeEnv;
+    if (env === null) {
+      return;
+    }
+    this.errorMessage = '';
+    this.pairingUrl = '';
+    this.showConnectView = false;
+    if (this.webSocket !== null) {
+      return;
+    }
+    this.phase = 'disconnected';
+    this.statusMessage = 'Reconnecting…';
+    this.reconnectDelayMs = 0;
+    this.scheduleReconnect();
+  }
+
+  private pullRequestProjects(): PullRequestProjectOption[] {
+    return this.projectPickerProjects().map((project: ProjectSummary): PullRequestProjectOption => ({
+      id: project.id,
+      title: project.title,
+    }));
+  }
+
+  private async openPullRequest(entry: PullRequestEntryView): Promise<void> {
+    await this.openExternalPullRequestUrl(entry.url);
+  }
+
+  private async openExternalPullRequestUrl(url: string): Promise<void> {
+    const trimmed: string = url.trim();
+    if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) {
+      return;
+    }
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await context.openLink(trimmed, { appLinkingOnly: false });
+    } catch (_error) {
+      this.getUIContext().getPromptAction().showToast({ message: 'Could not open pull request' });
+    }
+  }
 
   build() {
     Column() {
@@ -759,7 +2141,7 @@ struct Index {
                 phase: this.phase,
                 statusMessage: this.statusMessage,
                 errorMessage: this.errorMessage,
-                hasSavedCredential: this.hasSavedCredential,
+                canCancel: this.canCancelConnect(),
                 wideLayout: this.isWideLayout(),
                 onServerUrlChange: (value: string): void => {
                   this.serverUrl = value;
@@ -770,8 +2152,8 @@ struct Index {
                 onConnect: (): void => {
                   this.handleConnectAction();
                 },
-                onResumeSaved: (): void => {
-                  this.handleResumeSavedAction();
+                onCancel: (): void => {
+                  this.handleCancelConnect();
                 },
               });
             }
@@ -781,6 +2163,168 @@ struct Index {
           }
           .height('100%')
 
+        } else if (this.archiveVisible) {
+          GridCol({ span: 12 }) {
+            ArchivedThreadsView({
+              archivedThreads: this.archivedThreads,
+              fallbackHostLabel: this.environmentLabel(),
+              loading: !this.shellSynchronized && this.archivedThreads.length === 0,
+              errorMessage: this.errorMessage,
+              onBack: (): void => {
+                this.archiveVisible = false;
+              },
+              onSelectThread: (threadId: string): void => {
+                this.archiveVisible = false;
+                this.workspacePage = '';
+                void this.handleSelectThread(threadId);
+              },
+              onUnarchiveThread: (threadId: string): void => {
+                this.runThreadCommand(
+                  (store: ThreadStore): Promise<void> => store.unarchiveThread(threadId),
+                );
+              },
+              onDeleteThread: (threadId: string): void => {
+                this.handleDeleteThreadAction(threadId);
+              },
+              registerBackHandler: (handler: (() => boolean) | null): void => {
+                this.archiveBackHandler = handler;
+              },
+            });
+          }
+          .height('100%')
+        } else if (this.workspacePage === 'settings') {
+          GridCol({ span: 12 }) {
+            Column() {
+              ForEach([`${this.connectionEpoch}|${this.phase === 'connected'}`], (_key: string) => {
+                SettingsView({
+                  client: this.phase === 'connected' ? this.webSocket?.client ?? null : null,
+                  serverUrl: this.serverUrl,
+                  environmentId: this.activeEnv?.environmentId ?? '',
+                  credentialExpiresAtMs: this.activeEnv?.expiresAtMs ?? 0,
+                  phase: this.phase,
+                  projects: this.projectPickerProjects(),
+                  archivedCount: this.archivedThreads.length,
+                  onOpenArchive: (): void => {
+                    this.archiveVisible = true;
+                  },
+                  onFollowUpBehaviorChange: (mode: string): void => {
+                    this.followUpBehaviorPref = mode === 'steer' ? 'steer' : 'queue';
+                  },
+                  onUsesLargeControlsChange: (large: boolean): void => {
+                    this.usesLargeControlsPref = large;
+                  },
+                  onSwitchConnection: (): void => {
+                    this.handleSwitchConnection();
+                  },
+                  registerBackHandler: (handler: (() => boolean) | null): void => {
+                    this.settingsBackHandler = handler;
+                  },
+                });
+              }, (key: string): string => key);
+            }
+            .width('100%')
+            .height('100%');
+          }
+          .height('100%');
+        } else if (this.workspacePage === 'usage') {
+          GridCol({ span: 12 }) {
+            if (this.phase === 'connected') {
+              UsageView({ store: this.usageStore });
+            } else {
+              UsageView();
+            }
+          }
+          .height('100%')
+        } else if (this.workspacePage === 'pull-requests') {
+          GridCol({ span: 12 }) {
+            Column() {
+              ForEach([`${this.connectionEpoch}|${this.phase === 'connected'}`], (key: string) => {
+                PullRequestsView({
+                  store: this.pullRequestsStore,
+                  reloadKey: key,
+                  environmentLabel: this.environmentLabel(),
+                  projects: this.pullRequestProjects(),
+                  connected: this.phase === 'connected',
+                  onOpenPullRequest: (entry: PullRequestEntryView): void => {
+                    void this.openPullRequest(entry);
+                  },
+                  registerBackHandler: (handler: (() => boolean) | null): void => {
+                    this.pullRequestsBackHandler = handler;
+                  },
+                });
+              }, (key: string): string => key);
+            }
+            .width('100%')
+            .height('100%');
+          }
+          .height('100%')
+        } else if (this.diffVisible) {
+          GridCol({ span: 12 }) {
+            ThreadDiffView({
+              cwd: this.filesWorkspaceRoot,
+              threadId: this.selectedThreadId,
+              contextKey: `${this.connectionEpoch}|${this.selectedThreadId}|${this.filesWorkspaceRoot}`,
+              branchName: this.selectedThreadBranch,
+              turnCount: this.selectedThreadTurnCount,
+              initialMode: this.diffInitialMode,
+              diffStore: this.diffStore,
+              registerBackHandler: (handler: (() => boolean) | null): void => {
+                this.diffBackHandler = handler;
+              },
+              onBack: (): void => {
+                this.diffVisible = false;
+              },
+            });
+          }
+          .height('100%');
+        } else if (this.terminalVisible) {
+          GridCol({ span: 12 }) {
+            ThreadTerminalView({
+              cwd: this.filesWorkspaceRoot,
+              threadId: this.selectedThreadId,
+              contextKey: `${this.connectionEpoch}|${this.selectedThreadId}|${this.filesWorkspaceRoot}`,
+              worktreePath: this.selectedThreadWorktreePath,
+              projectRoot: this.selectedThreadProjectRoot,
+              branchLabel: this.selectedThreadBranch,
+              initialMode: this.terminalInitialMode,
+              initialItemId: this.terminalInitialItemId,
+              initialTerminalId: this.terminalInitialTerminalId,
+              pendingScriptCommand: this.terminalPendingScriptCommand,
+              pendingScriptNonce: this.terminalPendingScriptNonce,
+              commandItems: this.terminalCommandItems,
+              ptyStore: this.ptyTerminalStore,
+              outputStore: this.terminalOutputStore,
+              registerBackHandler: (handler: (() => boolean) | null): void => {
+                this.terminalBackHandler = handler;
+              },
+              onBack: (): void => {
+                this.terminalVisible = false;
+                this.syncTerminalSessionsFromStore(true);
+              },
+            });
+          }
+          .height('100%');
+        } else if (this.filesVisible) {
+          GridCol({ span: 12 }) {
+            ThreadFiles({
+              cwd: this.draftVisible ? this.draftProjectRoot : this.filesWorkspaceRoot,
+              projectName: this.draftVisible ? this.draftProjectTitle : this.selectedThreadProjectTitle,
+              contextKey: this.draftVisible
+                ? `${this.connectionEpoch}|draft|${this.draftProjectId}|${this.draftProjectRoot}`
+                : `${this.connectionEpoch}|thread|${this.selectedThreadId}|${this.filesWorkspaceRoot}`,
+              threadId: this.draftVisible ? '' : this.selectedThreadId,
+              httpBaseUrl: this.activeEnv?.httpBaseUrl ?? this.serverUrl,
+              filesStore: this.filesStore,
+              client: this.phase === 'connected' ? this.webSocket?.client ?? null : null,
+              registerBackHandler: (handler: (() => boolean) | null): void => {
+                this.filesBackHandler = handler;
+              },
+              onBack: (): void => {
+                this.filesVisible = false;
+              },
+            });
+          }
+          .height('100%');
         } else if (this.draftVisible || this.projectPickerVisible) {
           GridCol({ span: 12 }) {
             Stack({ alignContent: Alignment.TopStart }) {
@@ -788,7 +2332,6 @@ struct Index {
               if (this.draftVisible) {
                 NewTaskDraft({
                   projectTitle: this.draftProjectTitle,
-                  projectSubtitle: this.draftProjectRoot,
                   environmentLabel: this.environmentLabel(),
                   modelOptions: this.draftModelOptions,
                   selectedModel: this.draftSelectionPayload(),
@@ -796,6 +2339,26 @@ struct Index {
                   selectedModelProvider: this.draftModelProvider,
                   runtimeMode: this.draftRuntimeMode,
                   submitting: this.draftSubmitting,
+                  initialDraftText: this.draftInitialText,
+                  contextChips: toComposerContextChips(this.draftAttachments),
+                  supportsFiles: this.phase === 'connected',
+                  canBrowseWorkspace: this.canBrowseDraftWorkspace(),
+                  usesLargeControls: this.usesLargeControlsPref,
+                  projectRoot: this.draftProjectRoot,
+                  draftId: this.activeUnsentDraftId,
+                  connectionEpoch: this.connectionEpoch,
+                  initialWorkspace: this.draftInitialWorkspace,
+                  defaultWorkspaceMode: this.draftDefaultWorkspaceMode(),
+                  defaultStartFromOrigin: this.draftDefaultStartFromOrigin(),
+                  workspaceLaunchSupported: true,
+                  resolveClient: (): RpcClient | null =>
+                    this.phase === 'connected' ? (this.webSocket?.client ?? null) : null,
+                  onWorkspaceSelectionChange: (selection: DraftWorkspaceSelection): void => {
+                    this.handleDraftWorkspaceSelectionChanged(selection);
+                  },
+                  onBrowseWorkspace: (): void => {
+                    this.openDraftFiles();
+                  },
                   onSelectProject: (): void => {
                     this.projectPickerVisible = true;
                   },
@@ -805,11 +2368,25 @@ struct Index {
                   onUpdateRuntimeMode: (mode: string): void => {
                     this.handleDraftRuntimeMode(mode);
                   },
+                  onDraftTextChange: (text: string): void => {
+                    this.handleDraftTextChanged(text);
+                  },
+                  onPickMedia: (): Promise<void> => this.handlePickAttachments('draft', 'media'),
+                  onPickFiles: (): Promise<void> => this.handlePickAttachments('draft', 'files'),
+                  onRemoveContextChip: (chip: ComposerContextChipItem): void => {
+                    this.handleRemoveAttachment('draft', chip);
+                  },
                   onSubmit: (text: string): Promise<void> => {
-                    return this.handleSubmitDraft(text);
+                    return this.handleSubmitDraft(text, null);
+                  },
+                  onSubmitWithWorkspace: (
+                    text: string,
+                    workspace: DraftLaunchWorkspace | null,
+                  ): Promise<void> => {
+                    return this.handleSubmitDraft(text, workspace);
                   },
                   onDismiss: (): void => {
-                    this.draftVisible = false;
+                    this.dismissDraft();
                   },
                 });
               }
@@ -846,17 +2423,55 @@ struct Index {
               disconnected: this.phase !== 'connected',
               errorMessage: this.errorMessage,
               creating: this.creatingThread,
+              fallbackHostLabel: this.environmentLabel(),
+              unsentDrafts: this.unsentTaskDrafts,
               onSelectThread: (threadId: string): void => {
                 this.handleSelectThread(threadId);
               },
               onCreateThread: (): void => {
                 this.handleCreateThread();
               },
-              onReconnect: (): void => {
-                this.handleReconnectAction();
-              },
               onSwitchConnection: (): void => {
                 this.handleSwitchConnection();
+              },
+              onResumeUnsentDraft: (draft: UnsentTaskDraft): void => {
+                void this.handleResumeUnsentDraft(draft);
+              },
+              onDiscardUnsentDraft: (draftId: string): void => {
+                this.handleDiscardUnsentDraft(draftId);
+              },
+              onPinThread: (threadId: string): void => {
+                this.runThreadCommand((store: ThreadStore): Promise<void> => store.pinThread(threadId));
+              },
+              onUnpinThread: (threadId: string): void => {
+                this.runThreadCommand((store: ThreadStore): Promise<void> => store.unpinThread(threadId));
+              },
+              onSettleThread: (threadId: string): void => {
+                this.runThreadCommand((store: ThreadStore): Promise<void> => store.settleThread(threadId));
+              },
+              onUnsettleThread: (threadId: string): void => {
+                this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
+              },
+              onSnoozeThread: (threadId: string, isoUntil: string): void => {
+                this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(threadId, isoUntil));
+              },
+              onUnsnoozeThread: (threadId: string): void => {
+                this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
+              },
+              onMarkUnread: (threadId: string): void => {
+                this.runThreadCommand((store: ThreadStore): Promise<void> => store.markThreadUnread(threadId));
+              },
+              onRenameThread: (threadId: string, title: string): void => {
+                this.runThreadCommand((store: ThreadStore): Promise<void> => store.renameThread(threadId, title));
+              },
+              onRegenerateTitle: (threadId: string): void => {
+                this.runThreadCommand((store: ThreadStore): Promise<void> => store.regenerateThreadTitle(threadId));
+              },
+              onArchiveThread: (threadId: string): void => {
+                this.handleArchiveThreadAction(threadId);
+              },
+              onDeleteThread: (threadId: string): void => {
+                this.handleDeleteThreadAction(threadId);
               },
             });
           }
@@ -865,6 +2480,7 @@ struct Index {
           GridCol({ span: { xs: 12, sm: 12, md: 8, lg: 8 } }) {
             if (this.selectedThreadId.length > 0) {
               ThreadView({
+                environmentId: this.activeEnv?.environmentId ?? '',
                 threadId: this.selectedThreadId,
                 threadTitle: this.selectedThreadTitle,
                 threadStatus: this.selectedThreadStatus,
@@ -873,6 +2489,7 @@ struct Index {
                 messages: this.messages,
                 loading: this.threadLoading,
                 canStop: this.canStopThread,
+                stopPending: this.stopPending,
                 hasMoreHistory: this.hasMoreHistory,
                 disconnected: this.phase !== 'connected',
                 errorMessage: this.errorMessage,
@@ -880,6 +2497,35 @@ struct Index {
                 modelOptions: this.threadModelOptions,
                 currentModelSelection: this.threadModelSelection,
                 runtimeMode: this.threadRuntimeMode,
+                usesLargeControls: this.usesLargeControlsPref,
+                canSteerActiveTurn: this.canSteerActiveTurn,
+                followUpBehavior: this.currentFollowUpBehavior(),
+                canResumeQueue: this.canResumeQueue,
+                queueCount: this.queueCount,
+                contextChips: toComposerContextChips(this.threadAttachments),
+                supportsFiles: this.filesWorkspaceRoot.length > 0,
+                pendingRuntimeRequests: this.pendingRuntimeRequests,
+                proposedPlan: this.proposedPlan,
+                todoSteps: this.todoSteps,
+                queuedRuns: this.queuedRuns,
+                canOpenReview: this.canOpenThreadWorkspace(),
+                canOpenTerminal: this.canOpenThreadWorkspace(),
+                projectId: this.selectedThreadProjectId,
+                projectScripts: this.selectedThreadProjectScripts,
+                terminalSessions: this.selectedThreadTerminalSessions,
+                activeTerminalId: this.selectedThreadActiveTerminalId,
+                connectionEpoch: this.connectionEpoch,
+                threadHeaderStore: this.threadHeaderStore,
+                resolveThreadHeaderStore: (): ThreadHeaderStore | null => this.threadHeaderStore,
+                threadBranch: this.selectedThreadBranch,
+                threadWorkspaceRoot: this.filesWorkspaceRoot,
+                filesVisible: this.filesVisible,
+                isPinned: this.selectedThreadPinned,
+                isSettled: this.selectedThreadSettled,
+                isSnoozed: this.selectedThreadSnoozed,
+                initialDraftText: this.threadInitialDraftText,
+                resolveAttachmentUrl: (attachment: ThreadAttachment): Promise<string | null> =>
+                  this.resolveAttachmentUrl(attachment),
                 onSelectModel: (selection: object): void => {
                   this.handleThreadSelectModel(selection);
                 },
@@ -889,11 +2535,40 @@ struct Index {
                 onCreateThread: (): void => {
                   this.handleCreateThread();
                 },
+                onOpenFiles: (): void => {
+                  this.filesVisible = this.filesWorkspaceRoot.length > 0;
+                },
+                onOpenReview: (mode: string): void => {
+                  this.openReviewView(mode);
+                },
+                onOpenTerminal: (itemId: string): void => {
+                  this.openTerminalView(itemId);
+                },
+                onOpenTerminalSession: (terminalId: string): void => {
+                  this.openTerminalView('', terminalId);
+                },
+                onOpenNewTerminal: (): void => {
+                  this.handleOpenNewTerminal();
+                },
+                onRunProjectScript: (script: ProjectScriptView): void => {
+                  this.handleRunProjectScript(script);
+                },
+                onOpenPullRequest: (url: string): void => {
+                  void this.openExternalPullRequestUrl(url);
+                },
+                registerBackHandler: (handler: (() => boolean) | null): void => {
+                  this.threadViewBackHandler = handler;
+                },
+                onPickMedia: (): Promise<void> => this.handlePickAttachments('thread', 'media'),
+                onPickFiles: (): Promise<void> => this.handlePickAttachments('thread', 'files'),
+                onRemoveContextChip: (chip: ComposerContextChipItem): void => {
+                  this.handleRemoveAttachment('thread', chip);
+                },
                 onSendMessage: async (text: string): Promise<void> => {
-                  if (this.threadStore === null) {
-                    throw new Error('The thread store is not ready');
-                  }
-                  await this.threadStore.sendMessage(text);
+                  await this.handleSendThreadMessage(text);
+                },
+                onSendFollowUp: async (text: string, mode: ComposerFollowUpBehavior): Promise<void> => {
+                  await this.handleSendThreadMessage(text, mode);
                 },
                 onStopThread: async (): Promise<void> => {
                   if (this.threadStore === null) {
@@ -901,14 +2576,101 @@ struct Index {
                   }
                   await this.threadStore.stopThread();
                 },
+                onResumeQueue: async (): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.resumeQueue();
+                },
+                onRespondApproval: async (
+                  requestId: string,
+                  decision: string,
+                  feedback: string,
+                ): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.respondApproval(
+                    requestId,
+                    normalizeApprovalDecision(decision),
+                    feedback,
+                  );
+                },
+                onRespondUserInput: async (
+                  requestId: string,
+                  answers: Record<string, Object>,
+                ): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.respondUserInput(requestId, answers);
+                },
+                onDismissUserInput: async (requestId: string): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.dismissUserInput(requestId);
+                },
+                onImplementPlan: async (_planId: string): Promise<void> => {
+                  await this.handleSendThreadMessage('Implement the proposed plan.');
+                },
+                onSteerQueuedRun: async (runId: string): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.promoteQueuedRunToSteer(runId);
+                },
+                onEditQueuedRun: async (runId: string, text: string): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.editQueuedRun(runId, text);
+                },
+                onCancelQueuedRun: async (runId: string): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.cancelQueuedRun(runId);
+                },
+                onForkAssistantMessage: (runId: string): void => {
+                  void this.handleForkThreadAction(runId);
+                },
+                onPinToggle: (): void => {
+                  const targetId: string = this.selectedThreadId;
+                  this.runThreadCommand((store: ThreadStore): Promise<void> =>
+                    this.selectedThreadPinned ? store.unpinThread(targetId) : store.pinThread(targetId));
+                },
+                onSettleToggle: (): void => {
+                  const targetId: string = this.selectedThreadId;
+                  this.runThreadCommand((store: ThreadStore): Promise<void> =>
+                    this.selectedThreadSettled ? store.unsettleThread(targetId) : store.settleThread(targetId));
+                },
+                onSnoozeAction: (): void => {
+                  const targetId: string = this.selectedThreadId;
+                  if (this.selectedThreadSnoozed) {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(targetId));
+                  } else {
+                    const untilIso: string = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(targetId, untilIso));
+                  }
+                },
+                onArchiveThread: (): void => {
+                  this.handleArchiveThreadAction(this.selectedThreadId);
+                },
+                onRegenerateTitle: (): void => {
+                  const targetId: string = this.selectedThreadId;
+                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.regenerateThreadTitle(targetId));
+                },
+                onDraftTextChange: (text: string): void => {
+                  this.handleThreadDraftTextChange(text);
+                },
                 onLoadOlderHistory: async (): Promise<void> => {
                   if (this.threadStore !== null) {
                     await this.threadStore.loadOlderHistory();
                   }
                 },
-                onReconnect: (): void => {
-                  this.handleReconnectAction();
-                },
+                onLoadTurnItemDetail: (displayId: string, ownerId: string, itemId: string, revision: string):
+                  Promise<ThreadTurnItemDetailOutcome> => this.loadTurnItemDetail(displayId, ownerId, itemId, revision),
               });
             } else {
               Column({ space: 8 }) {
@@ -929,6 +2691,7 @@ struct Index {
           GridCol({ span: 12 }) {
             if (this.selectedThreadId.length > 0) {
               ThreadView({
+                environmentId: this.activeEnv?.environmentId ?? '',
                 threadId: this.selectedThreadId,
                 threadTitle: this.selectedThreadTitle,
                 threadStatus: this.selectedThreadStatus,
@@ -937,6 +2700,7 @@ struct Index {
                 messages: this.messages,
                 loading: this.threadLoading,
                 canStop: this.canStopThread,
+                stopPending: this.stopPending,
                 hasMoreHistory: this.hasMoreHistory,
                 disconnected: this.phase !== 'connected',
                 errorMessage: this.errorMessage,
@@ -944,6 +2708,35 @@ struct Index {
                 modelOptions: this.threadModelOptions,
                 currentModelSelection: this.threadModelSelection,
                 runtimeMode: this.threadRuntimeMode,
+                usesLargeControls: this.usesLargeControlsPref,
+                canSteerActiveTurn: this.canSteerActiveTurn,
+                followUpBehavior: this.currentFollowUpBehavior(),
+                canResumeQueue: this.canResumeQueue,
+                queueCount: this.queueCount,
+                contextChips: toComposerContextChips(this.threadAttachments),
+                supportsFiles: this.filesWorkspaceRoot.length > 0,
+                pendingRuntimeRequests: this.pendingRuntimeRequests,
+                proposedPlan: this.proposedPlan,
+                todoSteps: this.todoSteps,
+                queuedRuns: this.queuedRuns,
+                canOpenReview: this.canOpenThreadWorkspace(),
+                canOpenTerminal: this.canOpenThreadWorkspace(),
+                projectId: this.selectedThreadProjectId,
+                projectScripts: this.selectedThreadProjectScripts,
+                terminalSessions: this.selectedThreadTerminalSessions,
+                activeTerminalId: this.selectedThreadActiveTerminalId,
+                connectionEpoch: this.connectionEpoch,
+                threadHeaderStore: this.threadHeaderStore,
+                resolveThreadHeaderStore: (): ThreadHeaderStore | null => this.threadHeaderStore,
+                threadBranch: this.selectedThreadBranch,
+                threadWorkspaceRoot: this.filesWorkspaceRoot,
+                filesVisible: this.filesVisible,
+                isPinned: this.selectedThreadPinned,
+                isSettled: this.selectedThreadSettled,
+                isSnoozed: this.selectedThreadSnoozed,
+                initialDraftText: this.threadInitialDraftText,
+                resolveAttachmentUrl: (attachment: ThreadAttachment): Promise<string | null> =>
+                  this.resolveAttachmentUrl(attachment),
                 onSelectModel: (selection: object): void => {
                   this.handleThreadSelectModel(selection);
                 },
@@ -953,14 +2746,43 @@ struct Index {
                 onCreateThread: (): void => {
                   this.handleCreateThread();
                 },
+                onOpenFiles: (): void => {
+                  this.filesVisible = this.filesWorkspaceRoot.length > 0;
+                },
+                onOpenReview: (mode: string): void => {
+                  this.openReviewView(mode);
+                },
+                onOpenTerminal: (itemId: string): void => {
+                  this.openTerminalView(itemId);
+                },
+                onOpenTerminalSession: (terminalId: string): void => {
+                  this.openTerminalView('', terminalId);
+                },
+                onOpenNewTerminal: (): void => {
+                  this.handleOpenNewTerminal();
+                },
+                onRunProjectScript: (script: ProjectScriptView): void => {
+                  this.handleRunProjectScript(script);
+                },
+                onOpenPullRequest: (url: string): void => {
+                  void this.openExternalPullRequestUrl(url);
+                },
+                registerBackHandler: (handler: (() => boolean) | null): void => {
+                  this.threadViewBackHandler = handler;
+                },
                 onBack: (): void => {
-                  this.selectedThreadId = '';
+                  this.leaveThread();
+                },
+                onPickMedia: (): Promise<void> => this.handlePickAttachments('thread', 'media'),
+                onPickFiles: (): Promise<void> => this.handlePickAttachments('thread', 'files'),
+                onRemoveContextChip: (chip: ComposerContextChipItem): void => {
+                  this.handleRemoveAttachment('thread', chip);
                 },
                 onSendMessage: async (text: string): Promise<void> => {
-                  if (this.threadStore === null) {
-                    throw new Error('The thread store is not ready');
-                  }
-                  await this.threadStore.sendMessage(text);
+                  await this.handleSendThreadMessage(text);
+                },
+                onSendFollowUp: async (text: string, mode: ComposerFollowUpBehavior): Promise<void> => {
+                  await this.handleSendThreadMessage(text, mode);
                 },
                 onStopThread: async (): Promise<void> => {
                   if (this.threadStore === null) {
@@ -968,19 +2790,107 @@ struct Index {
                   }
                   await this.threadStore.stopThread();
                 },
+                onResumeQueue: async (): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.resumeQueue();
+                },
+                onRespondApproval: async (
+                  requestId: string,
+                  decision: string,
+                  feedback: string,
+                ): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.respondApproval(
+                    requestId,
+                    normalizeApprovalDecision(decision),
+                    feedback,
+                  );
+                },
+                onRespondUserInput: async (
+                  requestId: string,
+                  answers: Record<string, Object>,
+                ): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.respondUserInput(requestId, answers);
+                },
+                onDismissUserInput: async (requestId: string): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.dismissUserInput(requestId);
+                },
+                onImplementPlan: async (_planId: string): Promise<void> => {
+                  await this.handleSendThreadMessage('Implement the proposed plan.');
+                },
+                onSteerQueuedRun: async (runId: string): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.promoteQueuedRunToSteer(runId);
+                },
+                onEditQueuedRun: async (runId: string, text: string): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.editQueuedRun(runId, text);
+                },
+                onCancelQueuedRun: async (runId: string): Promise<void> => {
+                  if (this.threadStore === null) {
+                    throw new Error('The thread store is not ready');
+                  }
+                  await this.threadStore.cancelQueuedRun(runId);
+                },
+                onForkAssistantMessage: (runId: string): void => {
+                  void this.handleForkThreadAction(runId);
+                },
+                onPinToggle: (): void => {
+                  const targetId: string = this.selectedThreadId;
+                  this.runThreadCommand((store: ThreadStore): Promise<void> =>
+                    this.selectedThreadPinned ? store.unpinThread(targetId) : store.pinThread(targetId));
+                },
+                onSettleToggle: (): void => {
+                  const targetId: string = this.selectedThreadId;
+                  this.runThreadCommand((store: ThreadStore): Promise<void> =>
+                    this.selectedThreadSettled ? store.unsettleThread(targetId) : store.settleThread(targetId));
+                },
+                onSnoozeAction: (): void => {
+                  const targetId: string = this.selectedThreadId;
+                  if (this.selectedThreadSnoozed) {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(targetId));
+                  } else {
+                    const untilIso: string = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(targetId, untilIso));
+                  }
+                },
+                onArchiveThread: (): void => {
+                  this.handleArchiveThreadAction(this.selectedThreadId);
+                },
+                onRegenerateTitle: (): void => {
+                  const targetId: string = this.selectedThreadId;
+                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.regenerateThreadTitle(targetId));
+                },
+                onDraftTextChange: (text: string): void => {
+                  this.handleThreadDraftTextChange(text);
+                },
                 onLoadOlderHistory: async (): Promise<void> => {
                   if (this.threadStore !== null) {
                     await this.threadStore.loadOlderHistory();
                   }
                 },
-                onReconnect: (): void => {
-                  this.handleReconnectAction();
-                },
+                onLoadTurnItemDetail: (displayId: string, ownerId: string, itemId: string, revision: string):
+                  Promise<ThreadTurnItemDetailOutcome> => this.loadTurnItemDetail(displayId, ownerId, itemId, revision),
               });
             } else {
               ThreadList({
-                  hasMore: this.shellHasMore,
+                hasMore: this.shellHasMore,
                 pane: 'screen',
+                bottomInset: 12,
                 onLoadMore: (): void => {
                   this.handleLoadMoreThreads();
                 },
@@ -990,17 +2900,55 @@ struct Index {
                 disconnected: this.phase !== 'connected',
                 errorMessage: this.errorMessage,
                 creating: this.creatingThread,
+                fallbackHostLabel: this.environmentLabel(),
+                unsentDrafts: this.unsentTaskDrafts,
                 onSelectThread: (threadId: string): void => {
                   this.handleSelectThread(threadId);
                 },
                 onCreateThread: (): void => {
                   this.handleCreateThread();
                 },
-                onReconnect: (): void => {
-                  this.handleReconnectAction();
-                },
                 onSwitchConnection: (): void => {
                   this.handleSwitchConnection();
+                },
+                onResumeUnsentDraft: (draft: UnsentTaskDraft): void => {
+                  void this.handleResumeUnsentDraft(draft);
+                },
+                onDiscardUnsentDraft: (draftId: string): void => {
+                  this.handleDiscardUnsentDraft(draftId);
+                },
+                onPinThread: (threadId: string): void => {
+                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.pinThread(threadId));
+                },
+                onUnpinThread: (threadId: string): void => {
+                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.unpinThread(threadId));
+                },
+                onSettleThread: (threadId: string): void => {
+                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.settleThread(threadId));
+                },
+                onUnsettleThread: (threadId: string): void => {
+                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
+                },
+                onSnoozeThread: (threadId: string, isoUntil: string): void => {
+                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(threadId, isoUntil));
+                },
+                onUnsnoozeThread: (threadId: string): void => {
+                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
+                },
+                onMarkUnread: (threadId: string): void => {
+                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.markThreadUnread(threadId));
+                },
+                onRenameThread: (threadId: string, title: string): void => {
+                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.renameThread(threadId, title));
+                },
+                onRegenerateTitle: (threadId: string): void => {
+                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.regenerateThreadTitle(threadId));
+                },
+                onArchiveThread: (threadId: string): void => {
+                  this.handleArchiveThreadAction(threadId);
+                },
+                onDeleteThread: (threadId: string): void => {
+                  this.handleDeleteThreadAction(threadId);
                 },
               });
             }
@@ -1009,10 +2957,23 @@ struct Index {
         }
       }
       .width('100%')
-      .height('100%')
+      .layoutWeight(1)
       .onBreakpointChange((breakpoint: string): void => {
         this.currentBreakpoint = breakpoint;
       });
+      if (this.showsWorkspaceTabs()) {
+        WorkspaceTabsBar({
+          selectedPage: this.workspacePage,
+          showCompose: this.workspacePage.length === 0 && !this.isWideLayout(),
+          canCompose: this.phase === 'connected' && !this.creatingThread,
+          onSelect: (page: string): void => {
+            this.workspacePage = page;
+          },
+          onCompose: (): void => {
+            void this.handleCreateThread();
+          },
+        });
+      }
     }
     .width('100%')
     .height('100%')

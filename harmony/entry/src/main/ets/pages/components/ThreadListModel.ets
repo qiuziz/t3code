@@ -4,6 +4,7 @@
  */
 
 import { ThreadSummary } from '../../state/ThreadStore';
+import { UnsentTaskDraft } from '../../state/UnsentDraftsStore';
 import { IosTheme } from './IosTheme';
 
 export const SETTLED_INITIAL_COUNT: number = 10;
@@ -12,10 +13,10 @@ export const SETTLED_PAGE_COUNT: number = 25;
 /** Runtime statuses that mean a turn is still in flight. */
 const WORKING_RUNTIME_STATUSES: string[] = ['preparing', 'queued', 'starting', 'running', 'waiting'];
 
-export type ThreadListSectionKind = 'pinned' | 'active' | 'working' | 'snoozed' | 'settled';
+export type ThreadListSectionKind = 'unsent' | 'pinned' | 'active' | 'working' | 'snoozed' | 'settled';
 export type ThreadListRowVariant = 'card' | 'slim';
 export type ThreadListPane = 'sidebar' | 'screen';
-export type ThreadListEntryKind = 'section' | 'thread' | 'show-more';
+export type ThreadListEntryKind = 'section' | 'unsent' | 'thread' | 'show-more';
 export type ThreadListStatusKind =
   | 'approval'
   | 'input'
@@ -89,6 +90,13 @@ export interface ThreadStatusBadge {
   showLabel: boolean;
 }
 
+export interface SnoozePresetOption {
+  id: string;
+  label: string;
+  whenLabel: string;
+  snoozedUntil: string;
+}
+
 export interface ThreadListEntry {
   kind: ThreadListEntryKind;
   renderKey: string;
@@ -98,6 +106,8 @@ export interface ThreadListEntry {
   sectionExpanded: boolean;
   thread: ThreadSummary | null;
   metadata: ThreadMetadata | null;
+  draft: UnsentTaskDraft | null;
+  draftHostLabel: string;
   variant: ThreadListRowVariant;
   pane: ThreadListPane;
   selected: boolean;
@@ -116,12 +126,17 @@ export interface ThreadListBuildInput {
   snoozedExpanded: boolean;
   settledExpanded: boolean;
   pane: ThreadListPane;
+  fallbackHostLabel?: string;
+  unsentDrafts?: UnsentTaskDraft[];
+  unsentExpanded?: boolean;
   nowMs?: number;
 }
 
 export interface ThreadListBuildResult {
   entries: ThreadListEntry[];
   totalVisibleThreads: number;
+  totalVisibleUnsent: number;
+  totalNonArchivedThreads: number;
   totalSettled: number;
   hiddenSettledCount: number;
 }
@@ -626,16 +641,93 @@ export function formatMessageTimestamp(isoString: string): string {
   return `${month}/${day} ${hourText}:${minuteText}`;
 }
 
+function padTwoDigits(value: number): string {
+  return value < 10 ? `0${value}` : `${value}`;
+}
+
+function formatClockLabel(date: Date): string {
+  return `${padTwoDigits(date.getHours())}:${padTwoDigits(date.getMinutes())}`;
+}
+
+function shortWeekdayName(day: number): string {
+  switch (day) {
+    case 0:
+      return 'Sun';
+    case 1:
+      return 'Mon';
+    case 2:
+      return 'Tue';
+    case 3:
+      return 'Wed';
+    case 4:
+      return 'Thu';
+    case 5:
+      return 'Fri';
+    default:
+      return 'Sat';
+  }
+}
+
+/**
+ * Computes the four preset wake-up timestamps in ISO-8601 UTC (`toISOString()`).
+ */
+export function buildSnoozePresetOptions(nowMs: number = Date.now()): SnoozePresetOption[] {
+  const oneHourDate: Date = new Date(nowMs + 60 * 60 * 1000);
+  const threeHoursDate: Date = new Date(nowMs + 3 * 60 * 60 * 1000);
+
+  const tomorrowDate: Date = new Date(nowMs);
+  tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+  tomorrowDate.setHours(9, 0, 0, 0);
+
+  const nextWeekDate: Date = new Date(nowMs);
+  const daysUntilMonday: number = (1 - nextWeekDate.getDay() + 7) % 7 || 7;
+  nextWeekDate.setDate(nextWeekDate.getDate() + daysUntilMonday);
+  nextWeekDate.setHours(9, 0, 0, 0);
+
+  return [
+    {
+      id: 'after:60',
+      label: '1 hour',
+      whenLabel: formatClockLabel(oneHourDate),
+      snoozedUntil: oneHourDate.toISOString(),
+    },
+    {
+      id: 'after:180',
+      label: '3 hours',
+      whenLabel: formatClockLabel(threeHoursDate),
+      snoozedUntil: threeHoursDate.toISOString(),
+    },
+    {
+      id: 'at:tomorrow:09:00',
+      label: 'Tomorrow 9:00 AM',
+      whenLabel: `${shortWeekdayName(tomorrowDate.getDay())} 09:00`,
+      snoozedUntil: tomorrowDate.toISOString(),
+    },
+    {
+      id: 'at:monday:09:00',
+      label: 'Next week',
+      whenLabel: `${shortWeekdayName(nextWeekDate.getDay())} 09:00`,
+      snoozedUntil: nextWeekDate.toISOString(),
+    },
+  ];
+}
+
 /**
  * Reads the shell fields the list groups, badges and times on.
  */
-export function extractThreadMetadata(thread: ThreadSummary, nowMs: number): ThreadMetadata {
+export function extractThreadMetadata(
+  thread: ThreadSummary,
+  nowMs: number,
+  fallbackHostLabel: string = '',
+): ThreadMetadata {
   const projectId: string = asNonEmptyString(thread.projectId);
   const projectTitle: string = asNonEmptyString(thread.projectTitle);
   const projectLabel: string = projectTitle.length > 0 ? projectTitle : projectId;
   const projectKey: string = projectId.length > 0 ? projectId : projectLabel;
   const environmentKey: string = asNonEmptyString(thread.environmentId);
-  const environmentLabel: string = asNonEmptyString(thread.environmentLabel);
+  const rawEnvironmentLabel: string = asNonEmptyString(thread.environmentLabel);
+  const fallbackHost: string = asNonEmptyString(fallbackHostLabel);
+  const environmentLabel: string = rawEnvironmentLabel.length > 0 ? rawEnvironmentLabel : fallbackHost;
   const providerInstanceId: string = asNonEmptyString(thread.providerInstanceId);
   const providerLabel: string = formatProviderLabel(providerInstanceId);
 
@@ -662,10 +754,10 @@ export function extractThreadMetadata(thread: ThreadSummary, nowMs: number): Thr
     environmentKey: environmentKey,
     environmentLabel: environmentLabel,
     branch: asNonEmptyString(thread.branch),
-    isPinned: thread.pinnedAt.length > 0,
+    isPinned: asNonEmptyString(thread.pinnedAt).length > 0,
     isSettled: thread.settledOverride === 'settled',
     isSnoozed: isEffectivelySnoozed(thread, nowMs),
-    isArchived: thread.archivedAt.length > 0,
+    isArchived: asNonEmptyString(thread.archivedAt).length > 0,
     snoozedUntil: asNonEmptyString(thread.snoozedUntil),
     lastError: asNonEmptyString(thread.lastError),
     lastErrorClass: asNonEmptyString(thread.lastErrorClass),
@@ -680,12 +772,16 @@ export function extractThreadMetadata(thread: ThreadSummary, nowMs: number): Thr
   };
 }
 
-export function collectFilterOptions(threads: ThreadSummary[], nowMs: number = Date.now()): ThreadFilterOptionsResult {
+export function collectFilterOptions(
+  threads: ThreadSummary[],
+  nowMs: number = Date.now(),
+  fallbackHostLabel: string = '',
+): ThreadFilterOptionsResult {
   const envMap: Map<string, string> = new Map<string, string>();
   const projectMap: Map<string, string> = new Map<string, string>();
 
   for (let i: number = 0; i < threads.length; i++) {
-    const meta: ThreadMetadata = extractThreadMetadata(threads[i], nowMs);
+    const meta: ThreadMetadata = extractThreadMetadata(threads[i], nowMs, fallbackHostLabel);
     if (meta.isArchived) {
       continue;
     }
@@ -787,6 +883,8 @@ function matchesSearchQuery(item: ThreadWithMeta, foldedQuery: string): boolean 
 
 function shelfLabel(sectionKind: ThreadListSectionKind): string {
   switch (sectionKind) {
+    case 'unsent':
+      return 'Unsent';
     case 'working':
       return 'Working';
     case 'snoozed':
@@ -796,6 +894,25 @@ function shelfLabel(sectionKind: ThreadListSectionKind): string {
     default:
       return '';
   }
+}
+
+function buildThreadRenderKey(
+  prefix: string,
+  sectionKind: ThreadListSectionKind,
+  variant: ThreadListRowVariant,
+  pane: ThreadListPane,
+  t: ThreadSummary,
+  meta: ThreadMetadata,
+  timeKey: string,
+  isSelected: boolean,
+  isLastInSection: boolean,
+): string {
+  return (
+    `${prefix}:${sectionKind}:${variant}:${pane}:${t.id}:${t.title}:${t.status}:${t.updatedAt}:` +
+    `${t.pinnedAt}:${t.settledOverride}:${t.snoozedUntil}:${t.snoozedAt}:${t.lastVisitedAt}:` +
+    `${t.latestRunCompletedAt}:${t.archivedAt}:${t.providerInstanceId}:${t.lastError}:` +
+    `${meta.environmentLabel}:${timeKey}:${meta.status}:${isSelected ? '1' : '0'}:${isLastInSection ? '0' : '1'}`
+  );
 }
 
 function buildThreadEntry(
@@ -812,21 +929,122 @@ function buildThreadEntry(
   const timeKey: string = formatRelativeTimeLabel(item.meta.activityAt, nowMs);
   return {
     kind: 'thread',
-    renderKey:
-      `row:${sectionKind}:${variant}:${pane}:${t.id}:${t.title}:${t.status}:${t.updatedAt}:` +
-      `${timeKey}:${item.meta.status}:${isSelected ? '1' : '0'}:${isLastInSection ? '0' : '1'}`,
+    renderKey: buildThreadRenderKey(
+      'row',
+      sectionKind,
+      variant,
+      pane,
+      t,
+      item.meta,
+      timeKey,
+      isSelected,
+      isLastInSection,
+    ),
     sectionKind: sectionKind,
     sectionLabel: shelfLabel(sectionKind),
     sectionCount: 0,
     sectionExpanded: true,
     thread: t,
     metadata: item.meta,
+    draft: null,
+    draftHostLabel: '',
     variant: variant,
     pane: pane,
     selected: isSelected,
     showTrailingDivider: !isLastInSection,
     hiddenSettledCount: 0,
   };
+}
+
+function filterUnsentDrafts(
+  drafts: UnsentTaskDraft[] | undefined,
+  selectedProjectKey: string,
+  foldedQuery: string,
+  fallbackHostLabel: string,
+): UnsentTaskDraft[] {
+  if (drafts === undefined || drafts.length === 0) {
+    return [];
+  }
+  const out: UnsentTaskDraft[] = [];
+  for (let i: number = 0; i < drafts.length; i++) {
+    const draft: UnsentTaskDraft = drafts[i];
+    if (selectedProjectKey.length > 0) {
+      const matchesId: boolean = draft.projectId === selectedProjectKey;
+      const matchesTitle: boolean = draft.projectId.length === 0 && draft.projectTitle === selectedProjectKey;
+      if (!matchesId && !matchesTitle) {
+        continue;
+      }
+    }
+    if (foldedQuery.length > 0) {
+      const matchesText: boolean = draft.text.toLowerCase().includes(foldedQuery);
+      const matchesProj: boolean = draft.projectTitle.toLowerCase().includes(foldedQuery);
+      const matchesRoot: boolean = draft.projectRoot.toLowerCase().includes(foldedQuery);
+      const matchesHost: boolean = fallbackHostLabel.toLowerCase().includes(foldedQuery);
+      if (!matchesText && !matchesProj && !matchesRoot && !matchesHost) {
+        continue;
+      }
+    }
+    out.push(draft);
+  }
+  out.sort((a: UnsentTaskDraft, b: UnsentTaskDraft): number => b.updatedAtMs - a.updatedAtMs);
+  return out;
+}
+
+function buildUnsentEntries(
+  drafts: UnsentTaskDraft[],
+  expanded: boolean,
+  pane: ThreadListPane,
+  fallbackHostLabel: string,
+): ThreadListEntry[] {
+  const out: ThreadListEntry[] = [];
+  if (drafts.length === 0) {
+    return out;
+  }
+  const hostLabel: string = asNonEmptyString(fallbackHostLabel);
+  out.push({
+    kind: 'section',
+    renderKey: `section:unsent:${expanded ? '1' : '0'}:${drafts.length}`,
+    sectionKind: 'unsent',
+    sectionLabel: expanded ? 'Unsent' : `Unsent (${drafts.length})`,
+    sectionCount: drafts.length,
+    sectionExpanded: expanded,
+    thread: null,
+    metadata: null,
+    draft: null,
+    draftHostLabel: '',
+    variant: 'card',
+    pane: pane,
+    selected: false,
+    showTrailingDivider: false,
+    hiddenSettledCount: 0,
+  });
+  if (!expanded) {
+    return out;
+  }
+  for (let i: number = 0; i < drafts.length; i++) {
+    const draft: UnsentTaskDraft = drafts[i];
+    const isLast: boolean = i === drafts.length - 1;
+    out.push({
+      kind: 'unsent',
+      renderKey:
+        `unsent:${pane}:${draft.id}:${draft.projectId}:${draft.projectTitle}:` +
+        `${draft.text}:${draft.updatedAtMs}:${hostLabel}:${isLast ? '0' : '1'}`,
+      sectionKind: 'unsent',
+      sectionLabel: 'Unsent',
+      sectionCount: drafts.length,
+      sectionExpanded: true,
+      thread: null,
+      metadata: null,
+      draft: draft,
+      draftHostLabel: hostLabel,
+      variant: 'card',
+      pane: pane,
+      selected: false,
+      showTrailingDivider: !isLast,
+      hiddenSettledCount: 0,
+    });
+  }
+  return out;
 }
 
 /**
@@ -857,6 +1075,8 @@ function buildShelfEntries(
     sectionExpanded: expanded,
     thread: null,
     metadata: null,
+    draft: null,
+    draftHostLabel: '',
     variant: variant,
     pane: pane,
     selected: false,
@@ -903,14 +1123,25 @@ function appendEntries(target: ThreadListEntry[], source: ThreadListEntry[]): vo
 export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListBuildResult {
   const nowMs: number = input.nowMs !== undefined ? input.nowMs : Date.now();
   const foldedQuery: string = input.searchQuery.trim().toLowerCase();
+  const fallbackHostLabel: string = asNonEmptyString(input.fallbackHostLabel);
+  const unsentExpanded: boolean = input.unsentExpanded !== undefined ? input.unsentExpanded : true;
 
+  const filteredDrafts: UnsentTaskDraft[] = filterUnsentDrafts(
+    input.unsentDrafts,
+    input.selectedProjectKey,
+    foldedQuery,
+    fallbackHostLabel,
+  );
+
+  let nonArchivedCount: number = 0;
   const filtered: ThreadWithMeta[] = [];
   for (let i: number = 0; i < input.threads.length; i++) {
     const t: ThreadSummary = input.threads[i];
-    const meta: ThreadMetadata = extractThreadMetadata(t, nowMs);
+    const meta: ThreadMetadata = extractThreadMetadata(t, nowMs, fallbackHostLabel);
     if (meta.isArchived) {
       continue;
     }
+    nonArchivedCount += 1;
     if (input.selectedEnvironmentKey.length > 0 && meta.environmentKey !== input.selectedEnvironmentKey) {
       continue;
     }
@@ -929,6 +1160,9 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
     const sortedSearch: ThreadWithMeta[] = filtered.slice();
     sortedSearch.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
     const searchEntries: ThreadListEntry[] = [];
+    if (filteredDrafts.length > 0) {
+      appendEntries(searchEntries, buildUnsentEntries(filteredDrafts, true, input.pane, fallbackHostLabel));
+    }
     for (let i: number = 0; i < sortedSearch.length; i++) {
       const item: ThreadWithMeta = sortedSearch[i];
       const variant: ThreadListRowVariant = (item.meta.isSettled || item.meta.isSnoozed) ? 'slim' : 'card';
@@ -936,17 +1170,28 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
       const t: ThreadSummary = item.thread;
       const timeKey: string = formatRelativeTimeLabel(item.meta.activityAt, nowMs);
       const isSelected: boolean = t.id === input.selectedThreadId;
+      const searchSection: ThreadListSectionKind = item.meta.isSettled ? 'settled' : 'active';
       searchEntries.push({
         kind: 'thread',
-        renderKey:
-          `search:${variant}:${input.pane}:${t.id}:${t.title}:${t.status}:${t.updatedAt}:` +
-          `${timeKey}:${item.meta.status}:${isSelected ? '1' : '0'}:${isLast ? '0' : '1'}`,
-        sectionKind: item.meta.isSettled ? 'settled' : 'active',
+        renderKey: buildThreadRenderKey(
+          'search',
+          searchSection,
+          variant,
+          input.pane,
+          t,
+          item.meta,
+          timeKey,
+          isSelected,
+          isLast,
+        ),
+        sectionKind: searchSection,
         sectionLabel: '',
         sectionCount: sortedSearch.length,
         sectionExpanded: true,
         thread: t,
         metadata: item.meta,
+        draft: null,
+        draftHostLabel: '',
         variant: variant,
         pane: input.pane,
         selected: isSelected,
@@ -957,6 +1202,8 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
     return {
       entries: searchEntries,
       totalVisibleThreads: sortedSearch.length,
+      totalVisibleUnsent: filteredDrafts.length,
+      totalNonArchivedThreads: nonArchivedCount,
       totalSettled: 0,
       hiddenSettledCount: 0,
     };
@@ -999,6 +1246,9 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
 
   const entries: ThreadListEntry[] = [];
 
+  if (filteredDrafts.length > 0) {
+    appendEntries(entries, buildUnsentEntries(filteredDrafts, unsentExpanded, input.pane, fallbackHostLabel));
+  }
   // Pinned and Active carry no header; only the shelves below them do.
   appendEntries(entries, buildPinnedAndActiveEntries('pinned', pinned, input.pane, input.selectedThreadId, nowMs));
   appendEntries(entries, buildPinnedAndActiveEntries('active', active, input.pane, input.selectedThreadId, nowMs));
@@ -1016,6 +1266,8 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
       sectionExpanded: true,
       thread: null,
       metadata: null,
+      draft: null,
+      draftHostLabel: '',
       variant: 'slim',
       pane: input.pane,
       selected: false,
@@ -1027,6 +1279,8 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
   return {
     entries: entries,
     totalVisibleThreads: filtered.length,
+    totalVisibleUnsent: filteredDrafts.length,
+    totalNonArchivedThreads: nonArchivedCount,
     totalSettled: settled.length,
     hiddenSettledCount: hiddenSettledCount,
   };

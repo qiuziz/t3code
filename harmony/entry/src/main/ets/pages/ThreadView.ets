@@ -1,4 +1,14 @@
-import { ThreadMessage } from '../state/ThreadStore';
+import { KeyCode } from '@kit.InputKit';
+import { LengthMetrics } from '@kit.ArkUI';
+import {
+  PendingRuntimeRequestView,
+  ProposedPlanView,
+  QueuedRunView,
+  ThreadAttachment,
+  ThreadMessage,
+  ThreadTurnItemDetailOutcome,
+  TodoStepView,
+} from '../state/ThreadStore';
 import {
   formatErrorMessage,
   formatThreadStatusLabel,
@@ -6,12 +16,20 @@ import {
 } from '../model/ViewModels';
 import { IosTheme } from './components/IosTheme';
 import {
+  PendingApprovalCard,
+  PendingUserInputCard,
+  ProposedPlanCard,
+  ThreadQueueBar,
+  TodoStepsCard,
+} from './components/ThreadInteractiveCards';
+import {
   ComposerActionButton,
   ComposerActionPresentation,
   ComposerFollowUpBehavior,
-  ComposerMicButton,
   resolveComposerActionState,
 } from './components/ComposerActionButton';
+import { VoiceInputButton } from './components/VoiceInputButton';
+import { VoiceDraftSnapshot } from '../voice/VoiceInputTypes';
 import { ComposerAttachmentButton } from './components/ComposerAttachmentButton';
 import {
   ComposerContextChipItem,
@@ -26,24 +44,81 @@ import {
 } from './components/ComposerModelControl';
 import { ComposerSurface, ComposerTokens } from './components/ComposerSurface';
 import { ModelPickerSheet } from './components/ModelPickerSheet';
-import { formatWorkedDuration } from './components/ThreadListModel';
+import { ThreadHeaderActions } from './components/ThreadHeaderActions';
+import {
+  ProjectScriptView,
+  TerminalSessionSummaryView,
+  ThreadHeaderTerminalButton,
+} from './components/ThreadHeaderTerminalMenu';
+import { ThreadAttachmentPreviewModal } from './components/ThreadAttachmentPreviewModal';
+import { ThreadHeaderStore } from '../state/ThreadHeaderStore';
 import {
   AssistantMessageView,
-  FloatingWorkingBar,
-  ReasoningBlock,
+  type AttachmentUrlResolver,
+  ScrollToBottomButton,
   SystemMessageView,
-  ThreadMessageDataSource,
+  ThreadDetailFetchState,
+  ThreadRunFoldRow,
+  ThreadThinkingRow,
+  ThreadTimelineDataSource,
+  ThreadTimelineItem,
+  ThreadTimelineOptions,
+  ThreadWorkGroupRow,
+  ThreadWorkRow,
   UserMessageBubble,
+  buildThreadTimeline,
 } from './components/ThreadViewComponents';
+import {
+  ThreadScrollAnchor,
+  ThreadScrollTarget,
+  resolveThreadScrollTarget,
+  threadScrollKey,
+  threadScrollMemory,
+} from './ThreadScrollPosition';
+
+function addUniqueValue(values: string[], value: string): string[] {
+  if (value.length === 0 || values.indexOf(value) >= 0) {
+    return values.slice();
+  }
+  const next: string[] = values.slice();
+  next.push(value);
+  return next;
+}
+
+function removeValue(values: string[], value: string): string[] {
+  const next: string[] = [];
+  for (let i: number = 0; i < values.length; i++) {
+    if (values[i] !== value) {
+      next.push(values[i]);
+    }
+  }
+  return next;
+}
+
+/** Same merge rule as iOS mergeComposerDraftText: keep text typed during a send. */
+function mergeComposerDraftText(existing: string, incoming: string): string {
+  if (incoming.length === 0) {
+    return existing;
+  }
+  if (existing.length === 0) {
+    return incoming;
+  }
+  if (existing === incoming || existing.endsWith(`\n\n${incoming}`)) {
+    return existing;
+  }
+  return `${existing}\n\n${incoming}`;
+}
 
 @Component
 export struct ThreadView {
   @Prop @Watch('onThreadChanged') threadId: string = '';
   @Prop threadTitle: string = 'Thread';
-  @Prop threadStatus: string = 'idle';
+  @Prop @Watch('onThreadStatusChanged') threadStatus: string = 'idle';
   @Prop @Watch('onMessagesUpdated') messages: ThreadMessage[] = [];
   @Prop loading: boolean = false;
-  @Prop canStop: boolean = false;
+  @Prop @Watch('onCanStopChanged') canStop: boolean = false;
+  /** The store already dispatched the stop and is waiting for the server to settle. */
+  @Prop @Watch('onCanStopChanged') stopPending: boolean = false;
   @Prop hasMoreHistory: boolean = false;
   @Prop disconnected: boolean = false;
   @Prop errorMessage: string = '';
@@ -52,6 +127,8 @@ export struct ThreadView {
   @Prop projectLabel: string = '';
   /** The host the thread runs on; shown under the title. */
   @Prop hostLabel: string = '';
+  /** The connected environment; scroll memory and cached rows are scoped to it. */
+  @Prop @Watch('onEnvironmentChanged') environmentId: string = '';
 
   // TODO(W-C): Wire these props from ThreadStore / Index.ets; defaults preserve existing callers.
   @Prop modelOptions: ModelOptionItem[] = [];
@@ -67,6 +144,26 @@ export struct ThreadView {
   @Prop keepFullHistory: boolean = false;
   @Prop contextChips: ComposerContextChipItem[] = [];
   @Prop supportsFiles: boolean = true;
+  @Prop pendingRuntimeRequests: PendingRuntimeRequestView[] = [];
+  @Prop proposedPlan: ProposedPlanView | null = null;
+  @Prop todoSteps: TodoStepView[] = [];
+  @Prop queuedRuns: QueuedRunView[] = [];
+  @Prop canOpenReview: boolean = false;
+  @Prop canOpenTerminal: boolean = false;
+  @Prop projectId: string = '';
+  @Prop projectScripts: ProjectScriptView[] = [];
+  @Prop terminalSessions: TerminalSessionSummaryView[] = [];
+  @Prop activeTerminalId: string = '';
+  /** The branch the thread shell reports; the top bar uses it until live VCS status lands. */
+  @Prop threadBranch: string = '';
+  /** The thread's workspace root; the top bar's Git menu watches VCS status for it. */
+  @Prop threadWorkspaceRoot: string = '';
+  @Prop filesVisible: boolean = false;
+  @Prop connectionEpoch: number = 0;
+  @Prop isPinned: boolean = false;
+  @Prop isSettled: boolean = false;
+  @Prop isSnoozed: boolean = false;
+  @Prop @Watch('onInitialDraftTextChanged') initialDraftText: string = '';
 
   @State draftText: string = '';
   @State sending: boolean = false;
@@ -75,22 +172,63 @@ export struct ThreadView {
   @State localError: string = '';
   @State isAtBottom: boolean = true;
   @State showScrollToBottom: boolean = false;
+  /** iOS keeps the feed invisible until its first position settles; this is that window. */
+  @State scrollRestoring: boolean = false;
   @State editorFocused: boolean = false;
   @State showModelPicker: boolean = false;
   @State localModelSelection: ModelSelectionPayload | null = null;
   @State localRuntimeMode: string = 'approval-required';
-  // Reasoning block ids the user has expanded; kept here so list reloads during
-  // streaming do not collapse an open block.
-  @State expandedReasoningIds: string[] = [];
+  // Expansion lives here so list updates during streaming do not reset it.
+  @State expandedRunKeys: string[] = [];
+  @State collapsedRunKeys: string[] = [];
+  @State collapsedGroupKeys: string[] = [];
+  @State expandedWorkRowIds: string[] = [];
+  @State voiceActive: boolean = false;
+  @State voiceBusy: boolean = false;
+  @State voiceError: string = '';
+  @State previewAttachment: ThreadAttachment | null = null;
 
   onBack: () => void = (): void => {};
   onCreateThread: () => void = (): void => {};
+  onOpenFiles: () => void = (): void => {};
+  onOpenReview: (mode: string) => void = (_mode: string): void => {};
+  onOpenTerminal: (itemId: string) => void = (_itemId: string): void => {};
+  onOpenTerminalSession: (terminalId: string) => void = (_terminalId: string): void => {};
+  onOpenNewTerminal: () => void = (): void => {};
+  onRunProjectScript: (script: ProjectScriptView) => void = (_script: ProjectScriptView): void => {};
+  onOpenPullRequest: (url: string) => void = (_url: string): void => {};
+  resolveAttachmentUrl: AttachmentUrlResolver | null = null;
+  registerBackHandler: (handler: (() => boolean) | null) => void =
+    (_handler: (() => boolean) | null): void => {};
   onSendMessage: (text: string) => Promise<void> = async (_text: string): Promise<void> => {};
   onSendFollowUp: ((text: string, mode: ComposerFollowUpBehavior) => Promise<void>) | null = null;
   onStopThread: () => Promise<void> = async (): Promise<void> => {};
   onResumeQueue: () => Promise<void> = async (): Promise<void> => {};
+  onRespondApproval: (requestId: string, decision: string, feedback: string) => Promise<void> =
+    async (): Promise<void> => {};
+  onRespondUserInput: (requestId: string, answers: Record<string, Object>) => Promise<void> =
+    async (): Promise<void> => {};
+  onDismissUserInput: (requestId: string) => Promise<void> = async (): Promise<void> => {};
+  onImplementPlan: (planId: string) => Promise<void> = async (): Promise<void> => {};
+  onSteerQueuedRun: (runId: string) => Promise<void> = async (): Promise<void> => {};
+  onEditQueuedRun: (runId: string, text: string) => Promise<void> = async (): Promise<void> => {};
+  onCancelQueuedRun: (runId: string) => Promise<void> = async (): Promise<void> => {};
+  onForkAssistantMessage: (runId: string) => void = (_runId: string): void => {};
+  onPinToggle: () => void = (): void => {};
+  onSettleToggle: () => void = (): void => {};
+  onSnoozeAction: () => void = (): void => {};
+  onArchiveThread: () => void = (): void => {};
+  onRegenerateTitle: () => void = (): void => {};
+  onDraftTextChange: (text: string) => void = (_text: string): void => {};
   onLoadOlderHistory: () => Promise<void> = async (): Promise<void> => {};
-  onReconnect: () => void = (): void => {};
+  onLoadTurnItemDetail: (
+    displayThreadId: string,
+    requestThreadId: string,
+    itemId: string,
+    revision: string,
+  ) => Promise<ThreadTurnItemDetailOutcome> = async (): Promise<ThreadTurnItemDetailOutcome> => {
+    return { status: 'unavailable' };
+  };
   onSelectModel: (selection: object) => void = (_selection: object): void => {};
   onUpdateRuntimeMode: (mode: string) => void = (_mode: string): void => {};
   onToggleFavoriteModel: (option: ModelOptionItem) => void = (_option: ModelOptionItem): void => {};
@@ -100,14 +238,56 @@ export struct ThreadView {
   onPressContextChip: (chip: ComposerContextChipItem) => void = (_chip: ComposerContextChipItem): void => {};
   onRemoveContextChip: (chip: ComposerContextChipItem) => void = (_chip: ComposerContextChipItem): void => {};
 
+  /** Not @Prop: a class instance passed at construction; the props drive reloads. */
+  threadHeaderStore: ThreadHeaderStore | null = null;
+  resolveThreadHeaderStore: () => ThreadHeaderStore | null =
+    (): ThreadHeaderStore | null => this.threadHeaderStore;
+
   private readonly scroller: Scroller = new Scroller();
-  private readonly messageDataSource: ThreadMessageDataSource = new ThreadMessageDataSource();
+  private readonly timelineDataSource: ThreadTimelineDataSource = new ThreadTimelineDataSource();
+  private readonly detailState: ThreadDetailFetchState = new ThreadDetailFetchState();
+  private readonly draftController: TextAreaController = new TextAreaController();
+  // -1 until the editor reports a caret; dictation then appends instead of replacing the start.
+  private draftSelectionStart: number = -1;
+  private draftSelectionEnd: number = -1;
+  private pendingVoiceCaret: number = -1;
   private userScrolledUp: boolean = false;
-  // How long the answer that follows each reasoning block took.
-  private workedDurations: Map<string, string> = new Map<string, string>();
+  private lastSyncedInitialDraft: string = '';
+  private lastEmittedDraftText: string = '';
+  // Bumped when a send/stop/resume starts or the component switches threads. A
+  // callback may finish after the user left the thread; only the newest request
+  // may clear state or show an error for the thread still on screen.
+  private sendRequestVersion: number = 0;
+  private stopRequestVersion: number = 0;
+  private resumeRequestVersion: number = 0;
+
+  // Scroll memory keyed by environment and thread; rows are addressed by id.
+  private activeScrollKey: string = '';
+  private activeThreadId: string = '';
+  private visibleStartIndex: number = -1;
+  private followingEnd: boolean = true;
+  private restorePending: boolean = false;
+  private restoreAnchor: ThreadScrollAnchor | null = null;
+  private restorePassCount: number = 0;
+  private restorePassTimer: number = -1;
+  private restoreDeadlineTimer: number = -1;
+  private lastSavedAnchorRowId: string = '';
+  private lastSavedAnchorOffset: number = -1;
+  private lastSavedAnchorAtEnd: boolean = true;
+  private pendingHistoryAnchor: ThreadScrollAnchor | null = null;
+  private historyRowCount: number = 0;
+  private historyFirstRowId: string = '';
+  private historyRequestId: number = 0;
+  private reloadAnchor: ThreadScrollAnchor | null = null;
+  private reloadAnchorTimer: number = -1;
+  /** Which thread the data source currently holds; a switch is not a cache splice. */
+  private timelineThreadId: string = '';
 
   /** The project and host name iOS puts under the thread title. */
   private subtitleText(): string {
+    if (this.disconnected) {
+      return 'Reconnecting…';
+    }
     const project: string = this.projectLabel.trim();
     const host: string = this.hostLabel.trim();
     if (project.length > 0 && host.length > 0) {
@@ -122,69 +302,190 @@ export struct ThreadView {
     return formatThreadStatusLabel(this.threadStatus);
   }
 
-  /** The answer after the reasoning block carries the time the turn took. */
-  private findWorkedDuration(reasoningIndex: number): string {
-    for (let j: number = reasoningIndex + 1; j < this.messages.length; j++) {
-      const candidate: ThreadMessage = this.messages[j];
-      if (candidate.role === 'user') {
-        return '';
-      }
-      if (candidate.role !== 'assistant') {
-        continue;
-      }
-      const endAt: string = candidate.updatedAt !== undefined ? candidate.updatedAt : candidate.createdAt;
-      return formatWorkedDuration(candidate.createdAt, endAt);
+  private isThreadWorking(): boolean {
+    return this.canStop || isThreadActiveStatus(this.threadStatus);
+  }
+
+  /**
+   * Rebuilds the flat feed rows. The list data source only notifies the rows that
+   * actually changed, so a streaming turn item does not reload a long history.
+   */
+  private refreshTimeline(): void {
+    const options: ThreadTimelineOptions = {
+      threadActive: this.isThreadWorking(),
+      expandedRunKeys: this.expandedRunKeys,
+      collapsedRunKeys: this.collapsedRunKeys,
+      collapsedGroupKeys: this.collapsedGroupKeys,
+      expandedRowIds: this.expandedWorkRowIds,
+      detailLoadingIds: this.detailState.loading(),
+      detailErrors: this.detailState.errors(),
+      detailMissingIds: this.detailState.missing(),
+      detailAppliedIds: this.detailState.applied(),
+    };
+    const rows: ThreadTimelineItem[] = buildThreadTimeline(this.messages, options);
+    // A different first row means the feed was spliced (cache/live or older history).
+    // Keep the reader's row instead of letting the reload put a new one under the top.
+    const sameThread: boolean = this.timelineThreadId === this.threadId;
+    const previousCount: number = this.timelineDataSource.totalCount();
+    const previousFirst: string = previousCount > 0 ? this.timelineDataSource.getData(0).id : '';
+    const nextFirst: string = rows.length > 0 ? rows[0].id : '';
+    const splicedAnchor: ThreadScrollAnchor | null = sameThread &&
+      previousFirst.length > 0 &&
+      nextFirst.length > 0 &&
+      previousFirst !== nextFirst &&
+      !this.followingEnd &&
+      !this.scrollRestoring
+      ? this.captureScrollAnchor()
+      : null;
+    this.timelineThreadId = this.threadId;
+    this.timelineDataSource.replaceData(rows);
+    if (splicedAnchor !== null) {
+      this.scheduleReloadAnchor(splicedAnchor);
     }
-    return '';
   }
 
-  private rebuildWorkedDurations(): void {
-    const next: Map<string, string> = new Map<string, string>();
-    for (let i: number = 0; i < this.messages.length; i++) {
-      const current: ThreadMessage = this.messages[i];
-      if (current.role !== 'reasoning') {
-        continue;
-      }
-      next.set(current.id, this.findWorkedDuration(i));
-    }
-    this.workedDurations = next;
-  }
-
-  private workedDurationFor(messageId: string): string {
-    const found: string | undefined = this.workedDurations.get(messageId);
-    return found !== undefined ? found : '';
-  }
-
-  private isReasoningExpanded(id: string): boolean {
-    return this.expandedReasoningIds.indexOf(id) >= 0;
-  }
-
-  private toggleReasoning(id: string): void {
-    if (id.length === 0) {
+  /**
+   * Starts the on-demand body read for every open row that still says its body was
+   * withheld. Both the state object and the store dedupe in-flight work, so this can
+   * run after every message update without asking twice.
+   */
+  private ensureDetailFetches(): void {
+    if (this.disconnected || this.threadId.length === 0) {
       return;
     }
-    const next: string[] = [];
-    let removed: boolean = false;
-    for (let i: number = 0; i < this.expandedReasoningIds.length; i++) {
-      if (this.expandedReasoningIds[i] === id) {
-        removed = true;
-      } else {
-        next.push(this.expandedReasoningIds[i]);
+    for (let i: number = 0; i < this.messages.length; i++) {
+      const message: ThreadMessage = this.messages[i];
+      const revision: string = this.detailState.next(
+        this.threadId,
+        message,
+        this.expandedWorkRowIds.indexOf(message.id) >= 0,
+      );
+      if (revision.length === 0) {
+        continue;
       }
+      const requestThreadId: string = message.sourceThreadId !== undefined &&
+        message.sourceThreadId.length > 0
+        ? message.sourceThreadId
+        : this.threadId;
+      this.startDetailFetch(this.threadId, requestThreadId, message.id, revision);
     }
-    if (!removed) {
-      next.push(id);
+  }
+
+  private startDetailFetch(
+    displayThreadId: string,
+    requestThreadId: string,
+    itemId: string,
+    revision: string,
+  ): void {
+    this.detailState.begin(displayThreadId, itemId, revision);
+    this.refreshTimeline();
+    this.onLoadTurnItemDetail(displayThreadId, requestThreadId, itemId, revision)
+      .then((outcome: ThreadTurnItemDetailOutcome) => {
+        if (this.threadId !== displayThreadId) {
+          return;
+        }
+        const error: string = outcome.message !== undefined ? outcome.message : '';
+        this.detailState.finish(displayThreadId, itemId, revision, outcome.status, error);
+        this.refreshTimeline();
+        if (outcome.status !== 'unavailable') {
+          // An unavailable store/thread retries on the next message update, not now.
+          this.ensureDetailFetches();
+        }
+      }).catch((caught: Object) => {
+        if (this.threadId !== displayThreadId) {
+          return;
+        }
+        this.detailState.finish(displayThreadId, itemId, revision, 'error', formatErrorMessage(caught));
+        this.refreshTimeline();
+        this.ensureDetailFetches();
+      });
+  }
+
+  private toggleRun(runKey: string, currentlyExpanded: boolean): void {
+    if (runKey.length === 0) {
+      return;
     }
-    this.expandedReasoningIds = next;
-    this.messageDataSource.replaceData(this.messages);
+    if (currentlyExpanded) {
+      this.expandedRunKeys = removeValue(this.expandedRunKeys, runKey);
+      this.collapsedRunKeys = addUniqueValue(this.collapsedRunKeys, runKey);
+    } else {
+      this.collapsedRunKeys = removeValue(this.collapsedRunKeys, runKey);
+      this.expandedRunKeys = addUniqueValue(this.expandedRunKeys, runKey);
+    }
+    this.refreshTimeline();
+  }
+
+  private toggleWorkGroup(runKey: string, currentlyExpanded: boolean): void {
+    if (runKey.length === 0) {
+      return;
+    }
+    this.collapsedGroupKeys = currentlyExpanded
+      ? addUniqueValue(this.collapsedGroupKeys, runKey)
+      : removeValue(this.collapsedGroupKeys, runKey);
+    this.refreshTimeline();
+  }
+
+  private toggleWorkRow(rowId: string, currentlyExpanded: boolean): void {
+    if (rowId.length === 0) {
+      return;
+    }
+    this.expandedWorkRowIds = currentlyExpanded
+      ? removeValue(this.expandedWorkRowIds, rowId)
+      : addUniqueValue(this.expandedWorkRowIds, rowId);
+    this.refreshTimeline();
+    this.ensureDetailFetches();
+  }
+
+  private handleInnerBack(): boolean {
+    if (this.previewAttachment !== null) {
+      this.previewAttachment = null;
+      return true;
+    }
+    if (this.showModelPicker) {
+      this.showModelPicker = false;
+      return true;
+    }
+    return false;
   }
 
   aboutToAppear(): void {
+    this.registerBackHandler((): boolean => this.handleInnerBack());
     this.localModelSelection = this.currentModelSelection;
     this.localRuntimeMode = this.runtimeMode;
-    this.rebuildWorkedDurations();
-    this.messageDataSource.replaceData(this.messages);
-    this.scrollToBottomDeferred();
+    this.lastSyncedInitialDraft = this.initialDraftText;
+    this.draftText = this.initialDraftText;
+    this.lastEmittedDraftText = this.initialDraftText;
+    this.draftSelectionStart = this.initialDraftText.length;
+    this.draftSelectionEnd = this.initialDraftText.length;
+    this.beginScrollSession();
+    this.refreshTimeline();
+    this.ensureDetailFetches();
+    this.resumeScrollRestore();
+  }
+
+  aboutToDisappear(): void {
+    this.registerBackHandler(null);
+    this.persistScrollAnchor();
+    this.cancelScrollTimers();
+  }
+
+  onInitialDraftTextChanged(): void {
+    if (this.initialDraftText !== this.lastSyncedInitialDraft) {
+      this.lastSyncedInitialDraft = this.initialDraftText;
+      if (this.initialDraftText !== this.lastEmittedDraftText) {
+        this.draftText = this.initialDraftText;
+        this.lastEmittedDraftText = this.initialDraftText;
+        this.draftSelectionStart = this.initialDraftText.length;
+        this.draftSelectionEnd = this.initialDraftText.length;
+      }
+    }
+  }
+
+  private emitDraftTextIfChanged(text: string): void {
+    if (text !== this.lastEmittedDraftText) {
+      this.lastEmittedDraftText = text;
+      this.onDraftTextChange(text);
+    }
   }
 
   onModelSelectionPropChanged(): void {
@@ -195,37 +496,380 @@ export struct ThreadView {
     this.localRuntimeMode = this.runtimeMode;
   }
 
+  onThreadStatusChanged(): void {
+    this.refreshTimeline();
+  }
+
+  onCanStopChanged(): void {
+    this.refreshTimeline();
+  }
+
+  /** The same thread id on another host is a different history; never reuse its anchor. */
+  onEnvironmentChanged(): void {
+    if (this.activeThreadId !== this.threadId) {
+      return;
+    }
+    this.previewAttachment = null;
+    this.persistScrollAnchor();
+    this.cancelScrollTimers();
+    this.beginScrollSession();
+    this.refreshTimeline();
+    this.resumeScrollRestore();
+  }
+
   onThreadChanged(): void {
-    this.userScrolledUp = false;
-    this.isAtBottom = true;
-    this.showScrollToBottom = false;
+    // The prop already names the new thread; save the old one under its own key first.
+    this.previewAttachment = null;
+    this.persistScrollAnchor();
+    this.cancelScrollTimers();
     this.localError = '';
-    this.expandedReasoningIds = [];
+    this.voiceError = '';
+    this.expandedRunKeys = [];
+    this.collapsedRunKeys = [];
+    this.collapsedGroupKeys = [];
+    this.expandedWorkRowIds = [];
+    this.detailState.reset();
+    this.resetComposerInFlight();
     this.localModelSelection = this.currentModelSelection;
     this.localRuntimeMode = this.runtimeMode;
-    this.scrollToBottomDeferred();
+    this.lastSyncedInitialDraft = this.initialDraftText;
+    this.draftText = this.initialDraftText;
+    this.lastEmittedDraftText = this.initialDraftText;
+    this.draftSelectionStart = this.initialDraftText.length;
+    this.draftSelectionEnd = this.initialDraftText.length;
+    this.beginScrollSession();
+    this.refreshTimeline();
+    this.ensureDetailFetches();
+    this.resumeScrollRestore();
   }
 
   onMessagesUpdated(): void {
-    this.rebuildWorkedDurations();
-    this.messageDataSource.replaceData(this.messages);
+    // A prop can land before the matching thread watch; that watch owns the rebuild.
+    if (this.activeThreadId !== this.threadId) {
+      return;
+    }
+    this.refreshTimeline();
+    this.ensureDetailFetches();
     if (this.messages.length === 0) {
       this.showScrollToBottom = false;
       return;
     }
-    if (this.isAtBottom && !this.userScrolledUp) {
+    if (this.restorePending) {
+      if (this.scrollRestoring) {
+        this.scheduleRestorePass(0);
+      } else {
+        this.resumeScrollRestore();
+      }
+      return;
+    }
+    if (this.pendingHistoryAnchor !== null) {
+      this.applyHistoryAnchor();
+    }
+    if (this.followingEnd) {
       this.scrollToBottomDeferred();
     }
   }
 
+  /**
+   * iOS opens a thread at the end, but a thread the reader left mid-history reopens on
+   * the same row. Either way the position is resolved by row id and applied before the
+   * feed is revealed, so cached rows never flash at the top and then jump.
+   */
+  private beginScrollSession(): void {
+    this.activeThreadId = this.threadId;
+    this.activeScrollKey = this.threadId.length > 0
+      ? threadScrollKey(this.environmentId, this.threadId)
+      : '';
+    this.visibleStartIndex = -1;
+    this.restoreAnchor = this.activeScrollKey.length > 0
+      ? threadScrollMemory.read(this.activeScrollKey)
+      : null;
+    this.restorePending = this.threadId.length > 0;
+    this.restorePassCount = 0;
+    this.scrollRestoring = false;
+    this.followingEnd = this.restoreAnchor === null ? true : this.restoreAnchor.atEnd;
+    this.userScrolledUp = !this.followingEnd;
+    this.isAtBottom = this.followingEnd;
+    this.showScrollToBottom = false;
+    this.lastSavedAnchorRowId = '';
+    this.lastSavedAnchorOffset = -1;
+    this.lastSavedAnchorAtEnd = true;
+  }
+
+  private resumeScrollRestore(): void {
+    if (!this.restorePending || this.timelineDataSource.totalCount() === 0) {
+      return;
+    }
+    this.scrollRestoring = true;
+    this.restorePassCount = 0;
+    this.scheduleRestorePass(0);
+    if (this.restoreDeadlineTimer < 0) {
+      // iOS reveals the feed after at most a second even if end following stalls.
+      this.restoreDeadlineTimer = setTimeout(() => {
+        this.restoreDeadlineTimer = -1;
+        this.finishScrollRestore();
+      }, 600);
+    }
+  }
+
+  private scheduleRestorePass(delay: number): void {
+    if (!this.restorePending || this.restorePassTimer >= 0) {
+      return;
+    }
+    this.restorePassTimer = setTimeout(() => {
+      this.restorePassTimer = -1;
+      this.runRestorePass();
+    }, delay);
+  }
+
+  private runRestorePass(): void {
+    if (!this.restorePending) {
+      return;
+    }
+    const target: ThreadScrollTarget | null = resolveThreadScrollTarget(
+      this.scrollRowIds(),
+      this.restoreAnchor,
+    );
+    if (target === null) {
+      this.finishScrollRestore();
+      return;
+    }
+    this.applyScrollTarget(target);
+    this.restorePassCount += 1;
+    if (this.restorePassCount < 3) {
+      // LazyForEach measures rows across frames; repeat until the reveal check passes.
+      this.scheduleRestorePass(40);
+      return;
+    }
+    this.restorePassTimer = setTimeout(() => {
+      this.restorePassTimer = -1;
+      this.maybeSettleRestore();
+    }, 40);
+  }
+
+  private applyScrollTarget(target: ThreadScrollTarget): void {
+    this.followingEnd = target.atEnd;
+    this.userScrolledUp = !target.atEnd;
+    this.isAtBottom = target.atEnd;
+    this.scrollToTarget(target);
+  }
+
+  private scrollToTarget(target: ThreadScrollTarget): void {
+    try {
+      if (target.atEnd) {
+        this.scroller.scrollEdge(Edge.Bottom);
+        return;
+      }
+      this.scroller.scrollToIndex(target.index, false, ScrollAlign.START, {
+        extraOffset: LengthMetrics.vp(target.offsetWithinRow),
+      });
+    } catch (_caught) {
+      // The List is not mounted yet; the next pass retries.
+    }
+  }
+
+  /** Reveals the feed once the remembered row or the end actually sits under the top. */
+  private maybeSettleRestore(): void {
+    if (!this.restorePending || !this.scrollRestoring) {
+      return;
+    }
+    const target: ThreadScrollTarget | null = resolveThreadScrollTarget(
+      this.scrollRowIds(),
+      this.restoreAnchor,
+    );
+    if (target === null) {
+      this.finishScrollRestore();
+      return;
+    }
+    try {
+      if (target.atEnd) {
+        if (this.scroller.isAtEnd()) {
+          this.finishScrollRestore();
+        }
+        return;
+      }
+      const rect: RectResult = this.scroller.getItemRect(target.index);
+      const visibleOffset: number = rect.y < 0 ? -rect.y : 0;
+      if (Math.abs(visibleOffset - target.offsetWithinRow) <= 2) {
+        this.finishScrollRestore();
+      }
+    } catch (_caught) {
+      // Not laid out yet; the pass timer or the deadline ends the window.
+    }
+  }
+
+  private finishScrollRestore(): void {
+    this.restorePending = false;
+    this.restoreAnchor = null;
+    this.restorePassCount = 0;
+    this.scrollRestoring = false;
+    this.showScrollToBottom = !this.followingEnd && this.timelineDataSource.totalCount() > 0;
+    if (this.restorePassTimer >= 0) {
+      clearTimeout(this.restorePassTimer);
+      this.restorePassTimer = -1;
+    }
+    if (this.restoreDeadlineTimer >= 0) {
+      clearTimeout(this.restoreDeadlineTimer);
+      this.restoreDeadlineTimer = -1;
+    }
+    this.persistScrollAnchor();
+  }
+
+  private cancelScrollTimers(): void {
+    if (this.restorePassTimer >= 0) {
+      clearTimeout(this.restorePassTimer);
+      this.restorePassTimer = -1;
+    }
+    if (this.restoreDeadlineTimer >= 0) {
+      clearTimeout(this.restoreDeadlineTimer);
+      this.restoreDeadlineTimer = -1;
+    }
+    if (this.reloadAnchorTimer >= 0) {
+      clearTimeout(this.reloadAnchorTimer);
+      this.reloadAnchorTimer = -1;
+    }
+    this.scrollRestoring = false;
+    this.restorePending = false;
+    this.restoreAnchor = null;
+    this.reloadAnchor = null;
+    this.pendingHistoryAnchor = null;
+    this.historyRequestId += 1;
+  }
+
+  private scrollRowIds(): string[] {
+    const ids: string[] = [];
+    const count: number = this.timelineDataSource.totalCount();
+    for (let i: number = 0; i < count; i++) {
+      ids.push(this.timelineDataSource.getData(i).id);
+    }
+    return ids;
+  }
+
+  /** Anchors on the first visible row, which is still the row under the top edge. */
+  private captureScrollAnchor(): ThreadScrollAnchor | null {
+    const count: number = this.timelineDataSource.totalCount();
+    if (count === 0) {
+      return null;
+    }
+    if (this.followingEnd) {
+      return {
+        rowId: this.timelineDataSource.getData(count - 1).id,
+        offsetWithinRow: 0,
+        atEnd: true,
+      };
+    }
+    let index: number = this.visibleStartIndex;
+    if (index < 0 || index >= count) {
+      return null;
+    }
+    let offset: number = 0;
+    try {
+      const rect: RectResult = this.scroller.getItemRect(index);
+      offset = rect.y < 0 ? -rect.y : 0;
+    } catch (_caught) {
+      return null;
+    }
+    return {
+      rowId: this.timelineDataSource.getData(index).id,
+      offsetWithinRow: offset,
+      atEnd: false,
+    };
+  }
+
+  private persistScrollAnchor(): void {
+    if (this.activeScrollKey.length === 0 || this.scrollRestoring) {
+      return;
+    }
+    const anchor: ThreadScrollAnchor | null = this.captureScrollAnchor();
+    if (anchor === null) {
+      return;
+    }
+    const sameRow: boolean = anchor.rowId === this.lastSavedAnchorRowId;
+    const sameEnd: boolean = anchor.atEnd === this.lastSavedAnchorAtEnd;
+    if (sameRow && sameEnd && Math.abs(anchor.offsetWithinRow - this.lastSavedAnchorOffset) < 4) {
+      return;
+    }
+    threadScrollMemory.save(this.activeScrollKey, anchor);
+    this.lastSavedAnchorRowId = anchor.rowId;
+    this.lastSavedAnchorOffset = anchor.offsetWithinRow;
+    this.lastSavedAnchorAtEnd = anchor.atEnd;
+  }
+
+  private scheduleReloadAnchor(anchor: ThreadScrollAnchor): void {
+    this.reloadAnchor = anchor;
+    if (this.reloadAnchorTimer >= 0) {
+      clearTimeout(this.reloadAnchorTimer);
+    }
+    this.reloadAnchorTimer = setTimeout(() => {
+      this.reloadAnchorTimer = -1;
+      this.applyReloadAnchor();
+    }, 32);
+  }
+
+  /** A cache/live splice rebuilt the rows while the reader was above the end. */
+  private applyReloadAnchor(): void {
+    const anchor: ThreadScrollAnchor | null = this.reloadAnchor;
+    if (anchor === null) {
+      return;
+    }
+    this.reloadAnchor = null;
+    const target: ThreadScrollTarget | null = resolveThreadScrollTarget(this.scrollRowIds(), anchor);
+    if (target === null || target.atEnd) {
+      // The row is gone from the cache; leave the reader where the list put them.
+      return;
+    }
+    this.scrollToTarget(target);
+  }
+
+  private handleLoadOlderHistory(): void {
+    // Loading history prepends rows, so hold the current row instead of the index.
+    this.pendingHistoryAnchor = this.captureScrollAnchor();
+    this.historyRowCount = this.timelineDataSource.totalCount();
+    this.historyFirstRowId = this.historyRowCount > 0
+      ? this.timelineDataSource.getData(0).id
+      : '';
+    this.historyRequestId += 1;
+    const requestId: number = this.historyRequestId;
+    // A load that returns nothing must not keep intercepting later message updates.
+    setTimeout(() => {
+      if (this.historyRequestId === requestId) {
+        this.pendingHistoryAnchor = null;
+      }
+    }, 2000);
+    this.onLoadOlderHistory().catch((_caught: Object) => {
+      if (this.historyRequestId === requestId) {
+        this.pendingHistoryAnchor = null;
+      }
+    });
+  }
+
+  private applyHistoryAnchor(): void {
+    const anchor: ThreadScrollAnchor | null = this.pendingHistoryAnchor;
+    if (anchor === null) {
+      return;
+    }
+    const count: number = this.timelineDataSource.totalCount();
+    if (count <= this.historyRowCount) {
+      return;
+    }
+    // Only a new first row means the older page was prepended; streamed appends wait.
+    const firstRowId: string = this.timelineDataSource.getData(0).id;
+    if (firstRowId === this.historyFirstRowId) {
+      return;
+    }
+    this.pendingHistoryAnchor = null;
+    // Wait one layout so the prepended rows are the ones the scroll is resolved against.
+    this.scheduleReloadAnchor(anchor);
+  }
+
   private scrollToBottomDeferred(): void {
-    if (this.messages.length === 0) {
+    if (this.timelineDataSource.totalCount() === 0) {
       return;
     }
     this.scrollToBottomNow();
     // Follow up after LazyForEach lays out newly appended/streamed items.
     setTimeout(() => {
-      if (this.isAtBottom && !this.userScrolledUp) {
+      if (this.followingEnd) {
         this.scrollToBottomNow();
       }
     }, 32);
@@ -240,49 +884,88 @@ export struct ThreadView {
   }
 
   private handleScrollToBottomAction(): void {
+    this.finishScrollRestore();
+    this.followingEnd = true;
     this.userScrolledUp = false;
     this.isAtBottom = true;
     this.showScrollToBottom = false;
     this.scrollToBottomDeferred();
+    this.persistScrollAnchor();
   }
 
   private async handleSendWithMode(followUpMode?: ComposerFollowUpBehavior): Promise<void> {
     const textToSend: string = this.draftText;
-    if (textToSend.trim().length === 0 || this.sending || this.disconnected || !this.canOperateThread) {
+    const hasAttachment: boolean = this.attachmentChipCount() > 0;
+    if ((textToSend.trim().length === 0 && !hasAttachment) ||
+      this.sending || this.voiceBusy || this.disconnected || !this.canOperateThread) {
       return;
     }
+    const sentThreadId: string = this.threadId;
+    const requestVersion: number = ++this.sendRequestVersion;
     this.sending = true;
     this.localError = '';
+    this.finishScrollRestore();
+    this.followingEnd = true;
     this.userScrolledUp = false;
     this.isAtBottom = true;
     this.showScrollToBottom = false;
+    // iOS clears the sent draft when the request starts; anything typed while the
+    // request is in flight belongs to the next message and must survive.
+    this.draftText = '';
+    this.draftSelectionStart = 0;
+    this.draftSelectionEnd = 0;
+    this.emitDraftTextIfChanged('');
     try {
       if (followUpMode !== undefined && this.onSendFollowUp !== null) {
         await this.onSendFollowUp(textToSend, followUpMode);
       } else {
         await this.onSendMessage(textToSend);
       }
-      this.draftText = '';
-      this.scrollToBottomDeferred();
+      if (requestVersion === this.sendRequestVersion && this.threadId === sentThreadId) {
+        this.scrollToBottomDeferred();
+      }
     } catch (caught) {
-      this.localError = formatErrorMessage(caught as Object);
+      if (requestVersion === this.sendRequestVersion && this.threadId === sentThreadId) {
+        this.restoreSentDraft(textToSend);
+        this.localError = formatErrorMessage(caught as Object);
+      }
     } finally {
-      this.sending = false;
+      if (requestVersion === this.sendRequestVersion && this.threadId === sentThreadId) {
+        this.sending = false;
+      }
     }
   }
 
-  private async handleStop(): Promise<void> {
-    if (this.stopping || this.disconnected || !this.canOperateThread) {
+  /** Put a failed send back without dropping text typed while it was in flight. */
+  private restoreSentDraft(sentText: string): void {
+    if (sentText.length === 0) {
       return;
     }
+    const merged: string = mergeComposerDraftText(this.draftText, sentText);
+    this.draftText = merged;
+    this.draftSelectionStart = merged.length;
+    this.draftSelectionEnd = merged.length;
+    this.emitDraftTextIfChanged(merged);
+  }
+
+  private async handleStop(): Promise<void> {
+    if (this.stopping || this.stopPending || this.disconnected || !this.canOperateThread) {
+      return;
+    }
+    const stoppedThreadId: string = this.threadId;
+    const requestVersion: number = ++this.stopRequestVersion;
     this.stopping = true;
     this.localError = '';
     try {
       await this.onStopThread();
     } catch (caught) {
-      this.localError = formatErrorMessage(caught as Object);
+      if (requestVersion === this.stopRequestVersion && this.threadId === stoppedThreadId) {
+        this.localError = formatErrorMessage(caught as Object);
+      }
     } finally {
-      this.stopping = false;
+      if (requestVersion === this.stopRequestVersion && this.threadId === stoppedThreadId) {
+        this.stopping = false;
+      }
     }
   }
 
@@ -290,15 +973,31 @@ export struct ThreadView {
     if (this.resumingQueue || this.disconnected || !this.canOperateThread) {
       return;
     }
+    const resumedThreadId: string = this.threadId;
+    const requestVersion: number = ++this.resumeRequestVersion;
     this.resumingQueue = true;
     this.localError = '';
     try {
       await this.onResumeQueue();
     } catch (caught) {
-      this.localError = formatErrorMessage(caught as Object);
+      if (requestVersion === this.resumeRequestVersion && this.threadId === resumedThreadId) {
+        this.localError = formatErrorMessage(caught as Object);
+      }
     } finally {
-      this.resumingQueue = false;
+      if (requestVersion === this.resumeRequestVersion && this.threadId === resumedThreadId) {
+        this.resumingQueue = false;
+      }
     }
+  }
+
+  /** A thread switch supersedes every composer callback from the old thread. */
+  private resetComposerInFlight(): void {
+    this.sendRequestVersion += 1;
+    this.stopRequestVersion += 1;
+    this.resumeRequestVersion += 1;
+    this.sending = false;
+    this.stopping = false;
+    this.resumingQueue = false;
   }
 
   private attachmentChipCount(): number {
@@ -312,12 +1011,13 @@ export struct ThreadView {
   }
 
   private computeActionState(): ComposerActionPresentation {
-    const isRunning: boolean = this.canStop || this.stopping || isThreadActiveStatus(this.threadStatus);
+    const isRunning: boolean = this.canStop || this.stopping || this.stopPending ||
+      isThreadActiveStatus(this.threadStatus);
     return resolveComposerActionState({
       draftText: this.draftText,
       attachmentCount: this.attachmentChipCount(),
       running: isRunning,
-      canStopThread: this.canStop || this.stopping,
+      canStopThread: this.canStop || this.stopping || this.stopPending,
       canSteerActiveTurn: this.canSteerActiveTurn,
       followUpBehavior: this.followUpBehavior,
       canResumeQueue: this.canResumeQueue,
@@ -327,7 +1027,7 @@ export struct ThreadView {
       canOperateThread: this.canOperateThread,
       disconnected: this.disconnected,
       sending: this.sending,
-      stopping: this.stopping,
+      stopping: this.stopping || this.stopPending,
     });
   }
 
@@ -369,6 +1069,79 @@ export struct ThreadView {
         this.editorFocused = focused;
       },
     );
+  }
+
+  /** Dictation targets this thread's draft; the session captures text and caret at start. */
+  private voiceOwnerKey(): string {
+    return `thread:${this.threadId}`;
+  }
+
+  private readVoiceDraft(): VoiceDraftSnapshot | null {
+    const fallback: number = this.draftText.length;
+    const start: number = Math.min(
+      this.draftSelectionStart >= 0 ? this.draftSelectionStart : fallback,
+      this.draftText.length,
+    );
+    const end: number = Math.max(
+      start,
+      Math.min(this.draftSelectionEnd >= 0 ? this.draftSelectionEnd : fallback, this.draftText.length),
+    );
+    return {
+      ownerKey: this.voiceOwnerKey(),
+      text: this.draftText,
+      selectionStart: start,
+      selectionEnd: end,
+    };
+  }
+
+  private isShiftHeld(event: KeyEvent): boolean {
+    if (event.getModifierKeyState === undefined) {
+      return false;
+    }
+    try {
+      return event.getModifierKeyState(['shift']);
+    } catch (_caught) {
+      return false;
+    }
+  }
+
+  private handleEditorKeyPreIme(event: KeyEvent): boolean {
+    if (event.type !== KeyType.Down) {
+      return false;
+    }
+    if (event.keyCode !== KeyCode.KEYCODE_ENTER && event.keyCode !== KeyCode.KEYCODE_NUMPAD_ENTER) {
+      return false;
+    }
+    const action: ComposerActionPresentation = this.computeActionState();
+    if (this.isShiftHeld(event) || action.disabled || action.kind === 'stop' || action.kind === 'resume') {
+      return false;
+    }
+    this.handlePrimaryComposerAction(action);
+    return true;
+  }
+
+  private commitVoiceDraft(text: string, cursor: number): void {
+    this.draftText = text;
+    this.draftSelectionStart = cursor;
+    this.draftSelectionEnd = cursor;
+    this.emitDraftTextIfChanged(text);
+    // The transcript lands while the editor is still hidden by dictation; place the
+    // caret once the row is laid out again, or it clamps against the old text.
+    this.pendingVoiceCaret = cursor;
+    setTimeout(() => {
+      if (this.pendingVoiceCaret >= 0) {
+        this.draftController.caretPosition(this.pendingVoiceCaret);
+        this.pendingVoiceCaret = -1;
+      }
+    }, 50);
+  }
+
+  private handleVoiceActiveChange(active: boolean): void {
+    this.voiceActive = active;
+  }
+
+  private handleVoiceBusyChange(busy: boolean): void {
+    this.voiceBusy = busy;
   }
 
   @Builder
@@ -425,6 +1198,7 @@ export struct ThreadView {
     Column({ space: 2 }) {
       ComposerContextChips({
         chips: this.contextChips,
+        canRemove: !this.sending,
         onPressChip: (chip: ComposerContextChipItem): void => {
           this.onPressContextChip(chip);
         },
@@ -433,22 +1207,47 @@ export struct ThreadView {
         },
       });
 
+      if (this.voiceError.length > 0 && !this.voiceActive) {
+        Row({ space: 8 }) {
+          Text(this.voiceError)
+            .fontSize(12)
+            .fontColor(IosTheme.DANGER_FG)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
+          Text('✕')
+            .fontSize(12)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .padding(4)
+            .onClick(() => {
+              this.voiceError = '';
+            });
+        }
+        .width('100%')
+        .padding({ left: 10, right: 8, top: 4, bottom: 2 })
+        .alignItems(VerticalAlign.Center);
+      }
+
       // One input node for every state: swapping it on focus rebuilt the field and
       // dismissed the keyboard, and a controlled `text` dropped the first keystrokes.
+      // Dictation hides the editor instead of unmounting it, so its draft and controller
+      // survive; the voice button itself is always mounted for the same reason.
       Row({ space: 2 }) {
-        ComposerAttachmentButton({
-          disabled: this.disconnected || this.sending || !this.canOperateThread,
-          usesLargeControls: this.usesLargeControls,
-          supportsFiles: this.supportsFiles,
-          onPickMedia: async (): Promise<void> => {
-            await this.onPickMedia();
-          },
-          onPickFiles: async (): Promise<void> => {
-            await this.onPickFiles();
-          },
-        });
+        if (!this.voiceActive) {
+          ComposerAttachmentButton({
+            disabled: this.disconnected || this.sending || !this.canOperateThread,
+            usesLargeControls: this.usesLargeControls,
+            supportsFiles: this.supportsFiles,
+            onPickMedia: async (): Promise<void> => {
+              await this.onPickMedia();
+            },
+            onPickFiles: async (): Promise<void> => {
+              await this.onPickFiles();
+            },
+          });
+        }
 
-        TextArea({ placeholder: 'Ask anything', text: $$this.draftText })
+        TextArea({ placeholder: 'Ask anything', text: $$this.draftText, controller: this.draftController })
           .layoutWeight(1)
           .fontSize(15)
           .fontColor(IosTheme.FOREGROUND)
@@ -456,44 +1255,87 @@ export struct ThreadView {
           .backgroundColor(Color.Transparent)
           .padding({ left: 4, right: 4, top: 8, bottom: 8 })
           .constraintSize({ minHeight: 36, maxHeight: 132 })
-          .enabled(!this.disconnected && !this.sending)
+          .enabled(!this.disconnected && !this.voiceBusy)
+          .onKeyPreIme((event: KeyEvent): boolean => this.handleEditorKeyPreIme(event))
+          .onTextSelectionChange((start: number, end: number) => {
+            if (this.voiceActive) {
+              return;
+            }
+            this.draftSelectionStart = start;
+            this.draftSelectionEnd = end;
+          })
+          .onChange((value: string) => {
+            this.draftText = value;
+            this.emitDraftTextIfChanged(value);
+          })
           .onFocus(() => {
             this.setEditorFocusedAnimated(true);
           })
           .onBlur(() => {
             this.setEditorFocusedAnimated(false);
+          })
+          .visibility(this.voiceActive ? Visibility.None : Visibility.Visible);
+
+        if (!this.voiceActive) {
+          this.CompactHistoryControl();
+
+          ComposerModelControl({
+            modelOption: this.activeModelOption(),
+            selection: this.localModelSelection,
+            disabled: this.disconnected,
+            usesLargeControls: this.usesLargeControls,
+            compactMode: true,
+            onPress: (): void => {
+              this.showModelPicker = true;
+            },
           });
+        }
 
-        this.CompactHistoryControl();
+        // Always mounted: dictation keeps its engine and the draft owner stable.
+        Row() {
+          VoiceInputButton({
+            ownerKey: this.voiceOwnerKey(),
+            disabled: this.disconnected || this.sending || !this.canOperateThread,
+            usesLargeControls: this.usesLargeControls,
+            readDraft: (): VoiceDraftSnapshot | null => this.readVoiceDraft(),
+            commitDraft: (text: string, cursor: number): void => {
+              this.commitVoiceDraft(text, cursor);
+            },
+            onActiveChange: (active: boolean): void => {
+              this.handleVoiceActiveChange(active);
+            },
+            onBusyChange: (busy: boolean): void => {
+              this.handleVoiceBusyChange(busy);
+            },
+            onErrorChange: (error: string): void => {
+              this.voiceError = error;
+            },
+          });
+        }
+        .layoutWeight(this.voiceActive ? 1 : 0);
 
-        ComposerModelControl({
-          modelOption: this.activeModelOption(),
-          selection: this.localModelSelection,
-          disabled: this.disconnected,
-          usesLargeControls: this.usesLargeControls,
-          compactMode: true,
-          onPress: (): void => {
-            this.showModelPicker = true;
-          },
-        });
-
-
-        ComposerActionButton({
-          usesLargeControls: this.usesLargeControls,
-          kind: this.computeActionState().kind,
-          variant: this.computeActionState().variant,
-          disabled: this.computeActionState().disabled,
-          busy: this.sending || this.stopping || this.resumingQueue,
-          iconGlyph: this.computeActionState().iconGlyph,
-          offersFollowUpChoice: this.computeActionState().offersFollowUpChoice,
-          alternateKind: this.computeActionState().alternateKind,
-          onAction: (): void => {
-            this.handlePrimaryComposerAction(this.computeActionState());
-          },
-          onAlternateAction: (mode: ComposerFollowUpBehavior): void => {
-            this.handleSendWithMode(mode);
-          },
-        });
+        // Dictation hides send (its toolbar owns confirm), but a running turn keeps the
+        // red stop square reachable, as on iOS.
+        if (!this.voiceActive || this.computeActionState().kind === 'stop') {
+          ComposerActionButton({
+            usesLargeControls: this.usesLargeControls,
+            kind: this.computeActionState().kind,
+            variant: this.computeActionState().variant,
+            disabled: this.computeActionState().kind === 'stop'
+              ? this.computeActionState().disabled
+              : this.computeActionState().disabled || this.voiceBusy,
+            busy: this.sending || this.resumingQueue,
+            iconGlyph: this.computeActionState().iconGlyph,
+            offersFollowUpChoice: this.computeActionState().offersFollowUpChoice,
+            alternateKind: this.computeActionState().alternateKind,
+            onAction: (): void => {
+              this.handlePrimaryComposerAction(this.computeActionState());
+            },
+            onAlternateAction: (mode: ComposerFollowUpBehavior): void => {
+              this.handleSendWithMode(mode);
+            },
+          });
+        }
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
@@ -511,6 +1353,50 @@ export struct ThreadView {
   private buildMoreMenu(): MenuElement[] {
     const items: MenuElement[] = [];
     items.push({
+      value: 'New thread',
+      action: (): void => {
+        this.onCreateThread();
+      },
+    });
+    if (this.canOpenReview) {
+      items.push({
+        value: 'Review changes',
+        action: (): void => {
+          this.onOpenReview('working-tree');
+        },
+      });
+    }
+    items.push({
+      value: this.isPinned ? 'Unpin thread' : 'Pin thread',
+      action: (): void => {
+        this.onPinToggle();
+      },
+    });
+    items.push({
+      value: this.isSettled ? 'Mark active' : 'Settle thread',
+      action: (): void => {
+        this.onSettleToggle();
+      },
+    });
+    items.push({
+      value: this.isSnoozed ? 'Wake thread' : 'Snooze 1 hour',
+      action: (): void => {
+        this.onSnoozeAction();
+      },
+    });
+    items.push({
+      value: 'Regenerate title',
+      action: (): void => {
+        this.onRegenerateTitle();
+      },
+    });
+    items.push({
+      value: 'Archive thread',
+      action: (): void => {
+        this.onArchiveThread();
+      },
+    });
+    items.push({
       value: 'Scroll to bottom',
       action: (): void => {
         this.handleScrollToBottomAction();
@@ -520,27 +1406,39 @@ export struct ThreadView {
       items.push({
         value: 'Load older messages',
         action: (): void => {
-          this.onLoadOlderHistory();
-        },
-      });
-    }
-    if (this.canStop && !this.stopping) {
-      items.push({
-        value: 'Stop generating',
-        action: (): void => {
-          this.handleStop();
-        },
-      });
-    }
-    if (this.disconnected) {
-      items.push({
-        value: 'Reconnect',
-        action: (): void => {
-          this.onReconnect();
+          this.handleLoadOlderHistory();
         },
       });
     }
     return items;
+  }
+
+  private forkHandler(message: ThreadMessage | null): (() => void) | null {
+    if (message === null || message.runId === undefined || message.runId.length === 0) {
+      return null;
+    }
+    const runId: string = message.runId;
+    return (): void => {
+      this.onForkAssistantMessage(runId);
+    };
+  }
+
+  private commandTerminalHandler(): ((itemId: string, label: string) => void) | null {
+    if (!this.canOpenTerminal) {
+      return null;
+    }
+    return (itemId: string, _label: string): void => {
+      this.onOpenTerminal(itemId);
+    };
+  }
+
+  private hasInteractiveCards(): boolean {
+    return (
+      this.pendingRuntimeRequests.length > 0 ||
+      this.proposedPlan !== null ||
+      this.todoSteps.length > 0 ||
+      this.queuedRuns.length > 0
+    );
   }
 
   private statusColor(): string {
@@ -562,73 +1460,32 @@ export struct ThreadView {
   }
 
   @Builder
-  private SidebarPanelIcon() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Column()
-        .width(17)
-        .height(13)
-        .borderRadius(3)
-        .border({ width: 1.3, color: IosTheme.FOREGROUND })
-        .offset({ x: 0, y: 0 });
-      Column()
-        .width(1.2)
-        .height(11)
-        .backgroundColor(IosTheme.FOREGROUND)
-        .offset({ x: 5.5, y: 1 });
-      Column()
-        .width(3)
-        .height(1)
-        .backgroundColor(IosTheme.FOREGROUND)
-        .offset({ x: 1.5, y: 3 });
-      Column()
-        .width(3)
-        .height(1)
-        .backgroundColor(IosTheme.FOREGROUND)
-        .offset({ x: 1.5, y: 5.8 });
-      Column()
-        .width(3)
-        .height(1)
-        .backgroundColor(IosTheme.FOREGROUND)
-        .offset({ x: 1.5, y: 8.6 });
-    }
-    .width(18)
-    .height(14);
+  private BackIcon() {
+    SymbolGlyph($r('sys.symbol.chevron_left'))
+      .fontSize(18)
+      .fontColor([IosTheme.FOREGROUND]);
   }
 
-  /** A rounded square with a pencil crossing its corner reads as compose. */
   @Builder
   private ComposeIcon() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Column()
-        .width(15)
-        .height(15)
-        .borderRadius(4)
-        .border({ width: 1.4, color: IosTheme.FOREGROUND })
-        .offset({ x: 1, y: 1 });
-      Column()
-        .width(1.6)
-        .height(9)
-        .borderRadius(1)
-        .backgroundColor(IosTheme.FOREGROUND)
-        .rotate({ angle: 45 })
-        .offset({ x: 9, y: 4 });
-    }
-    .width(18)
-    .height(18);
+    SymbolGlyph($r('sys.symbol.square_and_pencil'))
+      .fontSize(18)
+      .fontColor([IosTheme.FOREGROUND]);
   }
 
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
-        // iOS-style AppBar: sidebar toggle + title/subtitle + compose + More menu
         Row({ space: 8 }) {
           if (this.showBackButton) {
             Row() {
-              this.SidebarPanelIcon();
+              this.BackIcon();
             }
             .width(40)
             .height(40)
             .borderRadius(20)
+            .backgroundColor(IosTheme.ROW_HOVER_BG)
+            .accessibilityText('Back')
             .justifyContent(FlexAlign.Center)
             .alignItems(VerticalAlign.Center)
             .onClick(() => {
@@ -655,32 +1512,79 @@ export struct ThreadView {
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start);
 
-          Row() {
-            this.ComposeIcon();
-          }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
-          .backgroundColor(IosTheme.ROW_HOVER_BG)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .onClick(() => {
-            this.onCreateThread();
-          });
+          if (this.supportsFiles) {
+            Row({ space: 8 }) {
+              if (this.canOpenTerminal) {
+                ThreadHeaderTerminalButton({
+                  canOpenTerminal: this.canOpenTerminal,
+                  canOperate: this.canOpenTerminal && this.canOperateThread && !this.disconnected,
+                  projectScripts: this.projectScripts,
+                  terminalSessions: this.terminalSessions,
+                  activeTerminalId: this.activeTerminalId,
+                  onOpenTerminal: (terminalId: string): void => {
+                    this.onOpenTerminalSession(terminalId);
+                  },
+                  onOpenNewTerminal: (): void => {
+                    this.onOpenNewTerminal();
+                  },
+                  onRunProjectScript: (script: ProjectScriptView): void => {
+                    this.onRunProjectScript(script);
+                  },
+                });
+              }
+              ThreadHeaderActions({
+                workspaceRoot: this.threadWorkspaceRoot,
+                connectionEpoch: this.connectionEpoch,
+                branchLabel: this.threadBranch,
+                canOpenFiles: this.supportsFiles,
+                filesVisible: this.filesVisible,
+                canOpenTerminal: false,
+                canOpenReview: this.canOpenReview,
+                threadId: this.threadId,
+                projectId: this.projectId,
+                headerStore: this.threadHeaderStore,
+                resolveHeaderStore: (): ThreadHeaderStore | null => this.resolveThreadHeaderStore(),
+                onOpenFiles: (): void => {
+                  this.onOpenFiles();
+                },
+                onOpenReview: (): void => {
+                  this.onOpenReview('working-tree');
+                },
+                onOpenPullRequest: (url: string): void => {
+                  this.onOpenPullRequest(url);
+                },
+              });
+            }
+          } else {
+            Row() {
+              this.ComposeIcon();
+            }
+            .width(40)
+            .height(40)
+            .borderRadius(20)
+            .backgroundColor(IosTheme.ROW_HOVER_BG)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .accessibilityText('New thread')
+            .onClick(() => {
+              this.onCreateThread();
+            });
 
-          Row() {
-            Text('···')
-              .fontSize(18)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(IosTheme.FOREGROUND);
+            Row() {
+              Text('···')
+                .fontSize(18)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(IosTheme.FOREGROUND);
+            }
+            .width(40)
+            .height(40)
+            .borderRadius(20)
+            .backgroundColor(IosTheme.ROW_HOVER_BG)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .accessibilityText('Thread options')
+            .bindMenu(this.buildMoreMenu());
           }
-          .width(40)
-          .height(40)
-          .borderRadius(20)
-          .backgroundColor(IosTheme.ROW_HOVER_BG)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .bindMenu(this.buildMoreMenu());
         }
         .padding({ left: 12, right: 14, top: 6, bottom: 6 })
         .width('100%')
@@ -690,29 +1594,6 @@ export struct ThreadView {
           .strokeWidth('1px')
           .color(IosTheme.BORDER_SUBTLE);
 
-        if (this.disconnected) {
-          Row({ space: 8 }) {
-            Text('Disconnected. Tap Reconnect to resume live messages')
-              .fontSize(12)
-              .fontColor(IosTheme.WARNING_FG)
-              .layoutWeight(1);
-            Button('Reconnect')
-              .height(26)
-              .fontSize(12)
-              .backgroundColor(IosTheme.WARNING_FG)
-              .fontColor(IosTheme.PRIMARY_FOREGROUND)
-              .onClick(() => {
-                this.onReconnect();
-              });
-          }
-          .padding({ left: 16, right: 14, top: 6, bottom: 6 })
-          .width('100%')
-          .backgroundColor(IosTheme.WARNING_BG)
-          .onClick(() => {
-            this.onReconnect();
-          });
-        }
-
         if (this.combinedError().length > 0) {
           Row({ space: 8 }) {
             Text(this.combinedError())
@@ -720,15 +1601,7 @@ export struct ThreadView {
               .fontColor(IosTheme.DANGER_FG)
               .copyOption(CopyOptions.LocalDevice)
               .layoutWeight(1);
-            if (this.disconnected) {
-              Text('Reconnect')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(IosTheme.PRIMARY)
-                .onClick(() => {
-                  this.onReconnect();
-                });
-            } else if (this.localError.length > 0) {
+            if (this.localError.length > 0) {
               Text('✕')
                 .fontSize(12)
                 .fontColor(IosTheme.DANGER_FG)
@@ -743,7 +1616,6 @@ export struct ThreadView {
           .backgroundColor(IosTheme.DANGER_BG);
         }
 
-        // Message feed + FloatingWorkingControl overlay
         Stack({ alignContent: Alignment.Bottom }) {
           Column() {
             if (this.hasMoreHistory) {
@@ -754,7 +1626,7 @@ export struct ThreadView {
                   .backgroundColor(IosTheme.ROW_HOVER_BG)
                   .fontColor(IosTheme.FOREGROUND_MUTED)
                   .onClick(() => {
-                    this.onLoadOlderHistory();
+                    this.handleLoadOlderHistory();
                   });
               }
               .width('100%')
@@ -762,68 +1634,80 @@ export struct ThreadView {
               .padding({ top: 8, bottom: 4 });
             }
 
-            if (this.loading && this.messages.length === 0) {
-              Column({ space: 8 }) {
-                LoadingProgress()
-                  .width(24)
-                  .height(24)
-                  .color(IosTheme.FOREGROUND_MUTED);
-                Text('Loading thread…')
-                  .fontSize(14)
-                  .fontColor(IosTheme.FOREGROUND_MUTED);
+            if (this.messages.length === 0) {
+              Column() {
+                if (this.loading && !this.disconnected) {
+                  LoadingProgress()
+                    .width(16)
+                    .height(16)
+                    .color(IosTheme.FOREGROUND_MUTED);
+                }
               }
               .width('100%')
               .layoutWeight(1)
-              .justifyContent(FlexAlign.Center);
-            } else if (this.messages.length === 0) {
-              Column({ space: 6 }) {
-                Text('No messages yet')
-                  .fontSize(16)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(IosTheme.FOREGROUND);
-                Text('Ask anything below to inspect the repo, run commands, or continue the task')
-                  .fontSize(13)
-                  .fontColor(IosTheme.FOREGROUND_MUTED)
-                  .textAlign(TextAlign.Center);
-              }
-              .width('100%')
-              .layoutWeight(1)
-              .justifyContent(FlexAlign.Center)
-              .padding(28);
+              .alignItems(HorizontalAlign.Start)
+              .padding({ left: 18, top: 10 });
             } else {
-              List({ space: 8, scroller: this.scroller }) {
+              List({ space: 2, scroller: this.scroller }) {
                 LazyForEach(
-                  this.messageDataSource,
-                  (msg: ThreadMessage) => {
+                  this.timelineDataSource,
+                  (row: ThreadTimelineItem) => {
                     ListItem() {
-                      if (msg.role === 'system') {
-                        SystemMessageView({ message: msg });
-                      } else if (msg.role === 'user') {
-                        UserMessageBubble({ message: msg });
-                      } else if (msg.role === 'reasoning') {
-                        ReasoningBlock({
-                          message: msg,
-                          expanded: this.isReasoningExpanded(msg.id),
-                          durationText: this.workedDurationFor(msg.id),
-                          onToggle: (id: string): void => {
-                            this.toggleReasoning(id);
+                      if (row.kind === 'user') {
+                        UserMessageBubble({
+                          message: row.message,
+                          resolveAttachmentUrl: this.resolveAttachmentUrl,
+                          onOpenAttachment: (attachment: ThreadAttachment): void => {
+                            this.previewAttachment = attachment;
                           },
                         });
+                      } else if (row.kind === 'system') {
+                        SystemMessageView({ message: row.message });
+                      } else if (row.kind === 'assistant') {
+                        AssistantMessageView({
+                          message: row.message,
+                          onFork: this.forkHandler(row.message),
+                        });
+                      } else if (row.kind === 'run-fold') {
+                        ThreadRunFoldRow({
+                          label: row.label,
+                          expanded: row.expanded,
+                          onToggle: (): void => {
+                            this.toggleRun(row.runKey, row.expanded);
+                          },
+                        });
+                      } else if (row.kind === 'work-group') {
+                        ThreadWorkGroupRow({
+                          label: row.label,
+                          expanded: row.expanded,
+                          onToggle: (): void => {
+                            this.toggleWorkGroup(row.runKey, row.expanded);
+                          },
+                        });
+                      } else if (row.kind === 'work-row') {
+                        ThreadWorkRow({
+                          message: row.message,
+                          label: row.label,
+                          detail: row.detail,
+                          expanded: row.expanded,
+                          pending: row.pending,
+                          onToggle: (): void => {
+                            this.toggleWorkRow(row.id, row.expanded);
+                          },
+                          onOpenCommandTerminal: this.commandTerminalHandler(),
+                        });
                       } else {
-                        AssistantMessageView({ message: msg });
+                        ThreadThinkingRow({ label: row.label });
                       }
                     };
                   },
-                  (msg: ThreadMessage): string =>
-                      `${msg.id}:${msg.pending ? '1' : '0'}:${this.workedDurationFor(msg.id)}:` +
-                      `${this.isReasoningExpanded(msg.id) ? '1' : '0'}:${msg.text}`,
+                  (row: ThreadTimelineItem): string => `${row.id}|${row.revision}`,
                 );
 
-                // Reserve clearance under the final message for the floating working/scroll bar.
                 ListItem() {
                   Column()
                     .width('100%')
-                    .height(this.canStop || this.stopping || this.showScrollToBottom ? 48 : 8);
+                    .height(this.showScrollToBottom ? 48 : 8);
                 };
               }
               .width('100%')
@@ -831,29 +1715,101 @@ export struct ThreadView {
               .padding({ left: 16, right: 16, top: 12, bottom: 4 })
               .backgroundColor(IosTheme.SCREEN_BG)
               .edgeEffect(EdgeEffect.Spring)
+              // Keep the reader's row when older history is inserted above it.
+              .maintainVisibleContentPosition(true)
+              // Hidden while the first position settles, as in the iOS feed.
+              .opacity(this.scrollRestoring ? 0 : 1)
               .onScrollFrameBegin((offset: number, state: ScrollState): OnScrollFrameBeginHandlerResult => {
-                if (offset < -2 && state !== ScrollState.Idle) {
+                if (offset < -2 && state !== ScrollState.Idle && !this.scrollRestoring) {
                   this.userScrolledUp = true;
-                }
-                return { offsetRemain: offset };
-              })
-              .onScrollIndex((_start: number, end: number) => {
-                if (this.messages.length === 0) {
-                  return;
-                }
-                if (this.userScrolledUp && end < this.messages.length - 1) {
+                  this.followingEnd = false;
                   this.isAtBottom = false;
                   this.showScrollToBottom = true;
                 }
+                return { offsetRemain: offset };
+              })
+              .onScrollVisibleContentChange((start: VisibleListContentInfo, end: VisibleListContentInfo) => {
+                if (this.scrollRestoring) {
+                  if (start.index >= 0) {
+                    this.visibleStartIndex = start.index;
+                  }
+                  this.maybeSettleRestore();
+                  return;
+                }
+                const rowCount: number = this.timelineDataSource.totalCount();
+                if (rowCount === 0) {
+                  return;
+                }
+                if (start.index >= 0 && start.index < rowCount) {
+                  this.visibleStartIndex = start.index;
+                }
+                if (!this.followingEnd && end.index < rowCount - 1) {
+                  this.isAtBottom = false;
+                  this.showScrollToBottom = true;
+                }
+                if (this.followingEnd) {
+                  // A fold or streamed row changed the height; keep the live end pinned.
+                  let atEnd: boolean = true;
+                  try {
+                    atEnd = this.scroller.isAtEnd();
+                  } catch (_caught) {
+                    atEnd = true;
+                  }
+                  if (!atEnd) {
+                    this.scrollToBottomNow();
+                  }
+                }
+                this.persistScrollAnchor();
               })
               .onReachEnd(() => {
+                if (this.scrollRestoring) {
+                  const target: ThreadScrollTarget | null = resolveThreadScrollTarget(
+                    this.scrollRowIds(),
+                    this.restoreAnchor,
+                  );
+                  if (target !== null && target.atEnd) {
+                    this.finishScrollRestore();
+                  } else {
+                    this.maybeSettleRestore();
+                  }
+                  return;
+                }
+                // Re-arm end following only at the end itself; a short release must not snap.
+                this.followingEnd = true;
                 this.userScrolledUp = false;
                 this.isAtBottom = true;
                 this.showScrollToBottom = false;
+                this.persistScrollAnchor();
+              })
+              .onScrollStop(() => {
+                if (this.scrollRestoring) {
+                  this.maybeSettleRestore();
+                  return;
+                }
+                if (this.timelineDataSource.totalCount() === 0) {
+                  return;
+                }
+                let atEnd: boolean = false;
+                try {
+                  atEnd = this.scroller.isAtEnd();
+                } catch (_caught) {
+                  atEnd = false;
+                }
+                if (atEnd) {
+                  this.followingEnd = true;
+                  this.userScrolledUp = false;
+                  this.isAtBottom = true;
+                  this.showScrollToBottom = false;
+                }
+                this.persistScrollAnchor();
               })
               .onAreaChange((_oldArea: Area, _newArea: Area) => {
+                if (this.scrollRestoring) {
+                  this.maybeSettleRestore();
+                  return;
+                }
                 // Keep the latest message visible above the keyboard when the viewport shrinks.
-                if (this.isAtBottom && !this.userScrolledUp && this.messages.length > 0) {
+                if (this.followingEnd && this.messages.length > 0) {
                   this.scrollToBottomNow();
                 }
               });
@@ -863,21 +1819,76 @@ export struct ThreadView {
           .height('100%')
           .backgroundColor(IosTheme.SCREEN_BG);
 
-          FloatingWorkingBar({
-            canStop: this.canStop,
-            stopping: this.stopping,
-            disconnected: this.disconnected,
-            showScrollToBottom: this.showScrollToBottom,
-            onStop: (): void => {
-              this.handleStop();
-            },
-            onScrollToBottom: (): void => {
-              this.handleScrollToBottomAction();
-            },
-          });
+          if (this.showScrollToBottom) {
+            ScrollToBottomButton({
+              onPress: (): void => {
+                this.handleScrollToBottomAction();
+              },
+            });
+          }
         }
         .width('100%')
         .layoutWeight(1);
+
+        if (this.hasInteractiveCards()) {
+          Scroll() {
+            Column({ space: 8 }) {
+              ForEach(
+                this.pendingRuntimeRequests,
+                (request: PendingRuntimeRequestView) => {
+                  if (request.category === 'user_input') {
+                    PendingUserInputCard({
+                      request: request,
+                      canRespond: request.responseCapability === 'live' && !this.disconnected,
+                      onSubmit: (requestId: string, answers: Record<string, Object>): Promise<void> =>
+                        this.onRespondUserInput(requestId, answers),
+                      onDismiss: (requestId: string): Promise<void> =>
+                        this.onDismissUserInput(requestId),
+                    });
+                  } else {
+                    PendingApprovalCard({
+                      request: request,
+                      canRespond: request.responseCapability === 'live' && !this.disconnected,
+                      onRespond: (requestId: string, decision: string, feedback: string): Promise<void> =>
+                        this.onRespondApproval(requestId, decision, feedback),
+                    });
+                  }
+                },
+                (request: PendingRuntimeRequestView): string =>
+                  `${request.requestId}|${request.status}|${request.responseCapability}`,
+              );
+
+              if (this.proposedPlan !== null) {
+                ProposedPlanCard({
+                  plan: this.proposedPlan,
+                  onImplement: (planId: string): Promise<void> => this.onImplementPlan(planId),
+                });
+              }
+
+              if (this.todoSteps.length > 0) {
+                TodoStepsCard({ steps: this.todoSteps });
+              }
+
+              if (this.queuedRuns.length > 0) {
+                ThreadQueueBar({
+                  runs: this.queuedRuns,
+                  canSteer: this.canSteerActiveTurn,
+                  paused: this.canResumeQueue,
+                  onSteer: (runId: string): Promise<void> => this.onSteerQueuedRun(runId),
+                  onEdit: (runId: string, text: string): Promise<void> => this.onEditQueuedRun(runId, text),
+                  onCancel: (runId: string): Promise<void> => this.onCancelQueuedRun(runId),
+                  onResume: (): Promise<void> => this.onResumeQueue(),
+                });
+              }
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 6, bottom: 6 });
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: 340 })
+          .scrollBar(BarState.Off)
+          .backgroundColor(IosTheme.SCREEN_BG);
+        }
 
       ComposerSurface({
         usesLargeControls: this.usesLargeControls,
@@ -889,6 +1900,15 @@ export struct ThreadView {
       .height('100%')
       .backgroundColor(IosTheme.SCREEN_BG);
 
+      if (this.previewAttachment !== null) {
+        ThreadAttachmentPreviewModal({
+          attachment: this.previewAttachment,
+          resolveAttachmentUrl: this.resolveAttachmentUrl,
+          onClose: (): void => {
+            this.previewAttachment = null;
+          },
+        });
+      }
     }
     .width('100%')
     .height('100%')

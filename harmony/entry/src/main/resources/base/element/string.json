@@ -11,6 +11,10 @@
     {
       "name": "EntryAbility_label",
       "value": "T3 Code Harmony"
+    },
+    {
+      "name": "microphone_reason",
+      "value": "Record voice input for dictation"
     }
   ]
 }

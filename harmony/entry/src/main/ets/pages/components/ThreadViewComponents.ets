@@ -1,5 +1,8 @@
-import { ThreadMessage } from '../../state/ThreadStore';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { ThreadAttachment, ThreadMessage } from '../../state/ThreadStore';
 import { IosTheme } from './IosTheme';
+import { NativeIcon, NativeIcons } from './NativeIcons';
+import { FileIcon } from './FileIcon';
 import { formatMessageTimestamp } from './ThreadListModel';
 import {
   MarkdownBlock,
@@ -14,15 +17,53 @@ interface MessageExtraFields {
   streaming?: boolean;
 }
 
-export class ThreadMessageDataSource implements IDataSource {
-  private items: ThreadMessage[] = [];
+export interface ThreadTimelineItem {
+  /** Stable row identity; a streaming update keeps it. */
+  id: string;
+  /** `user` | `assistant` | `system` | `run-fold` | `work-group` | `work-row` | `thinking`. */
+  kind: string;
+  message: ThreadMessage | null;
+  label: string;
+  detail: string;
+  expanded: boolean;
+  /** The row's turn item is still streaming (drives the live label weight). */
+  pending: boolean;
+  /** Run id (or a stable stand-in) for the fold and group toggles. */
+  runKey: string;
+  /** Changes whenever the row's rendered content changes. */
+  revision: string;
+}
+
+export interface ThreadTimelineOptions {
+  /** The server reports an active run for this thread. */
+  threadActive: boolean;
+  expandedRunKeys: string[];
+  collapsedRunKeys: string[];
+  collapsedGroupKeys: string[];
+  expandedRowIds: string[];
+  /** Rows whose withheld body is being fetched on demand. */
+  detailLoadingIds: string[];
+  /** Last failure per row, shown in the expanded body. */
+  detailErrors: Map<string, string>;
+  /** Rows the server no longer has a full body for. */
+  detailMissingIds: string[];
+  /** Rows whose fetched body turned out to be empty. */
+  detailAppliedIds: string[];
+}
+
+/**
+ * Incremental list source: streaming updates only notify the changed row, and an
+ * appended message only notifies its index, so long histories do not reload.
+ */
+export class ThreadTimelineDataSource implements IDataSource {
+  private items: ThreadTimelineItem[] = [];
   private listeners: DataChangeListener[] = [];
 
   totalCount(): number {
     return this.items.length;
   }
 
-  getData(index: number): ThreadMessage {
+  getData(index: number): ThreadTimelineItem {
     return this.items[index];
   }
 
@@ -39,12 +80,681 @@ export class ThreadMessageDataSource implements IDataSource {
     }
   }
 
-  replaceData(nextItems: ThreadMessage[]): void {
+  replaceData(nextItems: ThreadTimelineItem[]): void {
+    const previous: ThreadTimelineItem[] = this.items;
     this.items = nextItems.slice();
+    if (previous.length === 0) {
+      this.notifyReloaded();
+      return;
+    }
+    const common: number = Math.min(previous.length, nextItems.length);
+    let prefix: number = 0;
+    while (prefix < common && previous[prefix].id === nextItems[prefix].id) {
+      prefix += 1;
+    }
+    if (prefix === previous.length && nextItems.length > previous.length) {
+      for (let i: number = 0; i < previous.length; i++) {
+        if (previous[i].revision !== nextItems[i].revision) {
+          this.notifyChanged(i);
+        }
+      }
+      // Pure append: the existing rows keep their identity and state.
+      for (let i: number = previous.length; i < nextItems.length; i++) {
+        this.notifyAdded(i);
+      }
+      return;
+    }
+    if (previous.length === nextItems.length && prefix === previous.length) {
+      for (let i: number = 0; i < nextItems.length; i++) {
+        if (previous[i].revision !== nextItems[i].revision) {
+          this.notifyChanged(i);
+        }
+      }
+      return;
+    }
+    // A fold opened, a run settled, or history was replaced: reload once.
+    this.notifyReloaded();
+  }
+
+  private notifyReloaded(): void {
     for (let i: number = 0; i < this.listeners.length; i++) {
       this.listeners[i].onDataReloaded();
     }
   }
+
+  private notifyAdded(index: number): void {
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataAdd(index);
+    }
+  }
+
+  private notifyChanged(index: number): void {
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataChange(index);
+    }
+  }
+}
+
+const WORK_LABEL_MAX_LENGTH: number = 200;
+const WORK_DETAIL_MAX_HEIGHT: number = 240;
+
+const ATTACHMENT_CARD_WIDTH: number = 220;
+const ATTACHMENT_COLLAGE_CELL_HEIGHT: number = 104;
+const ATTACHMENT_COLLAGE_GAP: number = 2;
+const ATTACHMENT_SINGLE_IMAGE_HEIGHT: number = 160;
+
+function containsValue(values: string[], target: string): boolean {
+  return values.indexOf(target) >= 0;
+}
+
+/** Mirrors client-runtime turnItemDetailRevision: live rows share one revision. */
+export function threadMessageDetailRevision(message: ThreadMessage): string {
+  const status: string = message.status !== undefined ? message.status : '';
+  if (status === 'idle' || status === 'pending' || status === 'running' || status === 'waiting') {
+    return 'live';
+  }
+  return message.updatedAt !== undefined ? message.updatedAt : 'unknown';
+}
+
+function pushUniqueString(values: string[], value: string): string[] {
+  if (value.length === 0 || containsValue(values, value)) {
+    return values.slice();
+  }
+  const next: string[] = values.slice();
+  next.push(value);
+  return next;
+}
+
+function withoutStringValue(values: string[], value: string): string[] {
+  const next: string[] = [];
+  for (let i: number = 0; i < values.length; i++) {
+    if (values[i] !== value) {
+      next.push(values[i]);
+    }
+  }
+  return next;
+}
+
+/**
+ * Tracks on-demand body reads per row. A row asks once per revision: the explicit
+ * revision keeps live rows from re-asking on every stream chunk, and a new
+ * revision (or thread) starts a fresh attempt.
+ */
+export class ThreadDetailFetchState {
+  private readonly requests: Map<string, string> = new Map<string, string>();
+  private readonly results: Map<string, string> = new Map<string, string>();
+  private readonly errorsById: Map<string, string> = new Map<string, string>();
+  private missingIds: string[] = [];
+  private loadingIds: string[] = [];
+  private appliedIds: string[] = [];
+
+  reset(): void {
+    this.requests.clear();
+    this.results.clear();
+    this.errorsById.clear();
+    this.missingIds = [];
+    this.loadingIds = [];
+    this.appliedIds = [];
+  }
+
+  loading(): string[] {
+    return this.loadingIds;
+  }
+
+  errors(): Map<string, string> {
+    return this.errorsById;
+  }
+
+  missing(): string[] {
+    return this.missingIds;
+  }
+
+  applied(): string[] {
+    return this.appliedIds;
+  }
+
+  /** The revision to fetch now, or empty when the row is closed/in flight/already tried. */
+  next(threadId: string, message: ThreadMessage, expanded: boolean): string {
+    if (!expanded || message.detailOmitted !== true) {
+      return '';
+    }
+    if (this.requests.has(`${threadId}|${message.id}`)) {
+      return '';
+    }
+    const revision: string = threadMessageDetailRevision(message);
+    if (this.results.get(message.id) === revision) {
+      return '';
+    }
+    return revision;
+  }
+
+  begin(threadId: string, messageId: string, revision: string): void {
+    this.requests.set(`${threadId}|${messageId}`, revision);
+    this.errorsById.delete(messageId);
+    this.missingIds = withoutStringValue(this.missingIds, messageId);
+    this.appliedIds = withoutStringValue(this.appliedIds, messageId);
+    this.loadingIds = pushUniqueString(this.loadingIds, messageId);
+  }
+
+  finish(
+    threadId: string,
+    messageId: string,
+    revision: string,
+    outcome: string,
+    error: string,
+  ): void {
+    const key: string = `${threadId}|${messageId}`;
+    if (this.requests.get(key) === revision) {
+      this.requests.delete(key);
+    }
+    if (outcome === 'applied') {
+      this.results.set(messageId, revision);
+      this.errorsById.delete(messageId);
+      this.missingIds = withoutStringValue(this.missingIds, messageId);
+      this.appliedIds = pushUniqueString(this.appliedIds, messageId);
+    } else if (outcome === 'missing') {
+      this.results.set(messageId, revision);
+      this.missingIds = pushUniqueString(this.missingIds, messageId);
+    } else if (outcome === 'error') {
+      this.results.set(messageId, revision);
+      this.errorsById.set(messageId, error.length > 0 ? error : 'Unknown error');
+    } else if (outcome === 'stale') {
+      // This reply did not match the row. Mark the revision attempted so a
+      // repeated stale answer cannot spin; a newer revision still asks again.
+      this.results.set(messageId, revision);
+    }
+    // `unavailable` (store closed or another thread is open) stays retryable; the
+    // next message update re-asks instead of waiting for a revision change.
+    this.loadingIds = withoutStringValue(this.loadingIds, messageId);
+  }
+}
+
+function isRunActiveStatus(status: string): boolean {
+  return status === 'preparing' || status === 'queued' || status === 'starting' ||
+    status === 'running' || status === 'waiting';
+}
+
+function isRunStoppedStatus(status: string): boolean {
+  return status === 'interrupted' || status === 'cancelled';
+}
+
+function isItemActiveStatus(status: string): boolean {
+  return status === 'pending' || status === 'running' || status === 'waiting';
+}
+
+export function isThreadWorkMessage(message: ThreadMessage): boolean {
+  return message.role === 'work' || message.role === 'reasoning';
+}
+
+/** Changes whenever a row's attachment rows change, so the list rebinds them. */
+function attachmentsKey(message: ThreadMessage): string {
+  const attachments: ThreadAttachment[] | undefined = message.attachments;
+  if (attachments === undefined || attachments.length === 0) {
+    return '';
+  }
+  const parts: string[] = [];
+  for (let i: number = 0; i < attachments.length; i++) {
+    const item: ThreadAttachment = attachments[i];
+    parts.push(`${item.id}:${item.name}:${item.mimeType}:${item.sizeBytes}`);
+  }
+  return parts.join(',');
+}
+
+/** The short type an attachment row shows beside its real file name. */
+export function attachmentTypeLabel(attachment: ThreadAttachment): string {
+  const name: string = attachment.name;
+  const dot: number = name.lastIndexOf('.');
+  const extension: string = dot >= 0 ? name.substring(dot + 1).trim().toUpperCase() : '';
+  const kind: string = attachment.mimeType.toLowerCase().startsWith('image/') ? 'Image' : 'File';
+  if (extension.length === 0 || extension.length > 8) {
+    return kind;
+  }
+  return `${extension} ${kind}`;
+}
+
+/** The image types the bubble renders as thumbnails; other image mimes stay file cards. */
+const IMAGE_ATTACHMENT_MIME_TYPES: string[] = ['image/gif', 'image/jpeg', 'image/png', 'image/webp'];
+const IMAGE_ATTACHMENT_EXTENSIONS: string[] = ['gif', 'jpeg', 'jpg', 'png', 'webp'];
+
+function attachmentMimeType(attachment: ThreadAttachment): string {
+  const parts: string[] = attachment.mimeType.split(';');
+  return parts.length > 0 ? parts[0].trim().toLowerCase() : '';
+}
+
+function attachmentExtension(attachment: ThreadAttachment): string {
+  const dot: number = attachment.name.lastIndexOf('.');
+  return dot < 0 ? '' : attachment.name.substring(dot + 1).trim().toLowerCase();
+}
+
+/** Mirrors apps/mobile `imageMimeType`: a definite type wins; a generic one falls back to the name. */
+export function isImageAttachment(attachment: ThreadAttachment): boolean {
+  const mimeType: string = attachmentMimeType(attachment);
+  if (IMAGE_ATTACHMENT_MIME_TYPES.indexOf(mimeType) >= 0) {
+    return true;
+  }
+  const generic: boolean = mimeType.length === 0 ||
+    mimeType === 'application/octet-stream' ||
+    mimeType === 'binary/octet-stream' ||
+    mimeType === 'application/unknown';
+  if (!generic) {
+    return false;
+  }
+  return IMAGE_ATTACHMENT_EXTENSIONS.indexOf(attachmentExtension(attachment)) >= 0;
+}
+
+/** The bubble draws multiple images as a two-column collage, two cells per row. */
+export function attachmentImageRows(images: ThreadAttachment[]): ThreadAttachment[][] {
+  const rows: ThreadAttachment[][] = [];
+  for (let index: number = 0; index < images.length; index += 2) {
+    const row: ThreadAttachment[] = [];
+    row.push(images[index]);
+    if (index + 1 < images.length) {
+      row.push(images[index + 1]);
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+/** iOS `formatDuration`, driven only by the run's own stamps. */
+export function formatRunDuration(startIso: string, endIso: string): string {
+  if (startIso.length === 0 || endIso.length === 0) {
+    return '';
+  }
+  const startMs: number = Date.parse(startIso);
+  const endMs: number = Date.parse(endIso);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) {
+    return '';
+  }
+  const durationMs: number = endMs - startMs;
+  if (durationMs < 1000) {
+    return `${Math.max(1, Math.round(durationMs))}ms`;
+  }
+  if (durationMs < 10000) {
+    return `${Math.round(durationMs / 100) / 10}s`;
+  }
+  const totalSeconds: number = Math.round(durationMs / 1000);
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
+  const hours: number = Math.floor(totalSeconds / 3600);
+  const minutes: number = Math.floor((totalSeconds % 3600) / 60);
+  const seconds: number = totalSeconds % 60;
+  if (hours === 0) {
+    return `${minutes}m ${seconds}s`;
+  }
+  if (minutes > 0) {
+    return `${hours}h ${minutes}m ${seconds}s`;
+  }
+  return seconds > 0 ? `${hours}h ${seconds}s` : `${hours}h`;
+}
+
+function compactWorkLabel(text: string): string {
+  const collapsed: string = text.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= WORK_LABEL_MAX_LENGTH) {
+    return collapsed;
+  }
+  return `${collapsed.substring(0, WORK_LABEL_MAX_LENGTH)}…`;
+}
+
+function firstLine(text: string): string {
+  const normalized: string = text.replace(/\r\n/g, '\n');
+  const index: number = normalized.indexOf('\n');
+  return index >= 0 ? normalized.substring(0, index) : normalized;
+}
+
+function workRunKey(message: ThreadMessage): string {
+  if (message.runId !== undefined && message.runId.length > 0) {
+    return message.runId;
+  }
+  return `item:${message.id}`;
+}
+
+function matchesRun(first: ThreadMessage, candidate: ThreadMessage): boolean {
+  const firstRun: string = first.runId !== undefined ? first.runId : '';
+  const candidateRun: string = candidate.runId !== undefined ? candidate.runId : '';
+  if (firstRun.length > 0) {
+    return firstRun === candidateRun;
+  }
+  return candidateRun.length === 0;
+}
+
+function groupIsActive(group: ThreadMessage[]): boolean {
+  for (let i: number = 0; i < group.length; i++) {
+    const message: ThreadMessage = group[i];
+    if (message.pending) {
+      return true;
+    }
+    if (message.runStatus !== undefined && isRunActiveStatus(message.runStatus)) {
+      return true;
+    }
+    if (message.status !== undefined && isItemActiveStatus(message.status)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function runFoldLabel(group: ThreadMessage[], active: boolean): string {
+  const first: ThreadMessage = group[0];
+  const status: string = first.runStatus !== undefined ? first.runStatus : '';
+  const startedAt: string = first.runStartedAt !== undefined ? first.runStartedAt : '';
+  const completedAt: string = first.runCompletedAt !== undefined ? first.runCompletedAt : '';
+  const duration: string = formatRunDuration(startedAt, completedAt);
+  if (active || isRunActiveStatus(status)) {
+    return 'Working';
+  }
+  if (isRunStoppedStatus(status)) {
+    return duration.length > 0 ? `You stopped after ${duration}` : 'You stopped this response';
+  }
+  return duration.length > 0 ? `Worked for ${duration}` : 'Worked';
+}
+
+function pluralLabel(singular: string, plural: string, count: number): string {
+  return count === 1 ? singular : plural;
+}
+
+/** Mirrors the iOS tool-group summary: counts only, in the same priority order. */
+function summarizeWorkGroup(group: ThreadMessage[]): string {
+  let commands: number = 0;
+  let codeSearches: number = 0;
+  let webSearches: number = 0;
+  let tools: number = 0;
+  let reasoning: number = 0;
+  let edits: number = 0;
+  const changedFiles: string[] = [];
+  for (let i: number = 0; i < group.length; i++) {
+    const message: ThreadMessage = group[i];
+    const itemType: string = message.itemType !== undefined ? message.itemType : '';
+    if (message.role === 'reasoning' || itemType === 'reasoning') {
+      reasoning += 1;
+    } else if (itemType === 'command_execution') {
+      commands += 1;
+    } else if (itemType === 'file_change') {
+      if (message.text.length > 0) {
+        if (!containsValue(changedFiles, message.text)) {
+          changedFiles.push(message.text);
+        }
+        edits = changedFiles.length;
+      } else {
+        edits += 1;
+      }
+    } else if (itemType === 'file_search') {
+      codeSearches += 1;
+    } else if (itemType === 'web_search') {
+      webSearches += 1;
+    } else {
+      tools += 1;
+    }
+  }
+  const labels: string[] = [];
+  if (commands > 0) {
+    labels.push(`Ran ${commands} ${pluralLabel('command', 'commands', commands)}`);
+  }
+  if (edits > 0) {
+    labels.push(`Changed ${edits} ${pluralLabel('file', 'files', edits)}`);
+  }
+  if (codeSearches > 0) {
+    labels.push(`Searched code ${codeSearches} ${pluralLabel('time', 'times', codeSearches)}`);
+  }
+  if (webSearches > 0) {
+    labels.push(`Searched the web ${webSearches} ${pluralLabel('time', 'times', webSearches)}`);
+  }
+  if (tools > 0) {
+    labels.push(`Used ${tools} ${pluralLabel('tool', 'tools', tools)}`);
+  }
+  if (labels.length === 0) {
+    return reasoning === 1 ? 'Thought' : `Thought (×${reasoning})`;
+  }
+  const selected: string[] = labels.length <= 2 ? labels : [labels[0], labels[1]];
+  if (selected.length === 1) {
+    return selected[0];
+  }
+  const second: string = selected[1];
+  const lowered: string = second.length > 0
+    ? `${second.substring(0, 1).toLowerCase()}${second.substring(1)}`
+    : second;
+  return `${selected[0]} and ${lowered}`;
+}
+
+function reasoningLabel(message: ThreadMessage, expanded: boolean): string {
+  if (expanded) {
+    return message.pending ? 'Thinking' : 'Thought';
+  }
+  const preview: string = compactWorkLabel(firstLine(message.text));
+  if (preview.length > 0) {
+    return preview;
+  }
+  return message.pending ? 'Thinking' : 'Thought';
+}
+
+function workRowLabel(message: ThreadMessage, expanded: boolean): string {
+  const itemType: string = message.itemType !== undefined ? message.itemType : '';
+  if (message.role === 'reasoning' || itemType === 'reasoning') {
+    return reasoningLabel(message, expanded);
+  }
+  const label: string = compactWorkLabel(message.text);
+  if (label.length > 0) {
+    return label;
+  }
+  if (itemType === 'command_execution') {
+    return 'Command';
+  }
+  if (itemType === 'file_change') {
+    return 'Changed file';
+  }
+  if (itemType === 'file_search') {
+    return 'Searched code';
+  }
+  if (itemType === 'web_search') {
+    return 'Searched the web';
+  }
+  return 'Tool';
+}
+
+function workRowDetail(
+  message: ThreadMessage,
+  expanded: boolean,
+  options: ThreadTimelineOptions,
+): string {
+  if (!expanded) {
+    return '';
+  }
+  if (message.role === 'reasoning') {
+    return message.text;
+  }
+  if (message.detail !== undefined && message.detail.length > 0) {
+    return message.detail;
+  }
+  if (message.detailOmitted === true) {
+    if (containsValue(options.detailLoadingIds, message.id)) {
+      return 'Loading output…';
+    }
+    const error: string | undefined = options.detailErrors.get(message.id);
+    if (error !== undefined && error.length > 0) {
+      return `Couldn't load output: ${error}`;
+    }
+    if (containsValue(options.detailMissingIds, message.id)) {
+      return 'Output is no longer available.';
+    }
+    return 'Output not loaded';
+  }
+  if (containsValue(options.detailAppliedIds, message.id)) {
+    return 'No output.';
+  }
+  if (message.itemType === 'file_change') {
+    const parts: string[] = [];
+    if (message.additions !== undefined) {
+      parts.push(`+${message.additions}`);
+    }
+    if (message.deletions !== undefined) {
+      parts.push(`−${message.deletions}`);
+    }
+    return parts.join(' ');
+  }
+  return '';
+}
+
+function workRowRevision(message: ThreadMessage, label: string, detail: string, expanded: boolean): string {
+  const updatedAt: string = message.updatedAt !== undefined ? message.updatedAt : '';
+  return `${expanded ? '1' : '0'}|${message.pending ? '1' : '0'}|${label}|${detail.length}|${detail}|` +
+    `${message.text.length}|${updatedAt}`;
+}
+
+function appendRunRows(
+  rows: ThreadTimelineItem[],
+  group: ThreadMessage[],
+  runKey: string,
+  options: ThreadTimelineOptions,
+): void {
+  // A run can be split by a mid-turn answer; each block is its own fold so row
+  // ids stay unique and one block never toggles another. The first item's id
+  // keeps the key stable when older history is prepended.
+  const segmentKey: string = `${runKey}#${group[0].id}`;
+  const active: boolean = groupIsActive(group);
+  let expanded: boolean = active;
+  if (containsValue(options.expandedRunKeys, segmentKey)) {
+    expanded = true;
+  } else if (containsValue(options.collapsedRunKeys, segmentKey)) {
+    expanded = false;
+  }
+  const label: string = runFoldLabel(group, active);
+  rows.push({
+    id: `run:${segmentKey}`,
+    kind: 'run-fold',
+    message: null,
+    label: label,
+    detail: '',
+    expanded: expanded,
+    pending: active,
+    runKey: segmentKey,
+    revision: `${label}|${expanded ? '1' : '0'}`,
+  });
+  if (!expanded) {
+    return;
+  }
+  const groupLabel: string = summarizeWorkGroup(group);
+  const groupExpanded: boolean = !containsValue(options.collapsedGroupKeys, segmentKey);
+  rows.push({
+    id: `group:${segmentKey}`,
+    kind: 'work-group',
+    message: null,
+    label: groupLabel,
+    detail: '',
+    expanded: groupExpanded,
+    pending: active,
+    runKey: segmentKey,
+    revision: `${groupLabel}|${groupExpanded ? '1' : '0'}`,
+  });
+  if (!groupExpanded) {
+    return;
+  }
+  for (let i: number = 0; i < group.length; i++) {
+    const message: ThreadMessage = group[i];
+    const rowExpanded: boolean = containsValue(options.expandedRowIds, message.id);
+    const label: string = workRowLabel(message, rowExpanded);
+    const detail: string = workRowDetail(message, rowExpanded, options);
+    rows.push({
+      id: message.id,
+      kind: 'work-row',
+      message: message,
+      label: label,
+      detail: detail,
+      expanded: rowExpanded,
+      pending: message.pending,
+      runKey: segmentKey,
+      revision: workRowRevision(message, label, detail, rowExpanded),
+    });
+  }
+}
+
+/**
+ * Builds the flat timeline. Each run's work folds into one `Worked for …` row that
+ * is closed by default once the run settles and open while it is still running;
+ * inside, tool calls keep their own rows and each row expands alone.
+ */
+export function buildThreadTimeline(
+  messages: ThreadMessage[],
+  options: ThreadTimelineOptions,
+): ThreadTimelineItem[] {
+  const rows: ThreadTimelineItem[] = [];
+  // One fold per run: work after a mid-turn commentary still belongs to the same
+  // run, so collect it by run id before walking the feed.
+  const workByRun: Map<string, ThreadMessage[]> = new Map<string, ThreadMessage[]>();
+  let hasStreamingRow: boolean = false;
+  for (let p: number = 0; p < messages.length; p++) {
+    const message: ThreadMessage = messages[p];
+    if (message.pending) {
+      hasStreamingRow = true;
+    }
+    const runId: string = message.runId !== undefined ? message.runId : '';
+    if (isThreadWorkMessage(message) && runId.length > 0) {
+      const existing: ThreadMessage[] | undefined = workByRun.get(runId);
+      if (existing !== undefined) {
+        existing.push(message);
+      } else {
+        workByRun.set(runId, [message]);
+      }
+    }
+  }
+  const emittedRuns: Map<string, boolean> = new Map<string, boolean>();
+  let i: number = 0;
+  while (i < messages.length) {
+    const message: ThreadMessage = messages[i];
+    if (!isThreadWorkMessage(message)) {
+      const kind: string = message.role === 'user'
+        ? 'user'
+        : (message.role === 'system' ? 'system' : 'assistant');
+      const updatedAt: string = message.updatedAt !== undefined ? message.updatedAt : '';
+      rows.push({
+        id: `message:${message.id}`,
+        kind: kind,
+        message: message,
+        label: '',
+        detail: '',
+        expanded: false,
+        pending: message.pending,
+        runKey: '',
+        revision: `${message.pending ? '1' : '0'}|${message.status ?? ''}|${message.text.length}|${message.createdAt}|${updatedAt}` +
+          `|${attachmentsKey(message)}`,
+      });
+      i += 1;
+      continue;
+    }
+    const runId: string = message.runId !== undefined ? message.runId : '';
+    if (runId.length > 0) {
+      if (emittedRuns.has(runId)) {
+        i += 1;
+        continue;
+      }
+      emittedRuns.set(runId, true);
+      const group: ThreadMessage[] | undefined = workByRun.get(runId);
+      appendRunRows(rows, group !== undefined ? group : [message], runId, options);
+      i += 1;
+      continue;
+    }
+    const runKey: string = workRunKey(message);
+    let j: number = i + 1;
+    while (j < messages.length && isThreadWorkMessage(messages[j]) && matchesRun(message, messages[j])) {
+      j += 1;
+    }
+    appendRunRows(rows, messages.slice(i, j), runKey, options);
+    i = j;
+  }
+  if (options.threadActive && !hasStreamingRow) {
+    rows.push({
+      id: 'thinking',
+      kind: 'thinking',
+      message: null,
+      label: 'Thinking',
+      detail: '',
+      expanded: false,
+      pending: true,
+      runKey: '',
+      revision: 'thinking',
+    });
+  }
+  return rows;
 }
 
 function resolveAssistantTimestamp(message: ThreadMessage): string {
@@ -277,12 +987,222 @@ export struct MarkdownMessageContent {
   }
 }
 
+/**
+ * Resolves the signed, same-origin URL for one chat attachment. The URL is a bearer
+ * credential for that one file, so it is never logged or drawn as text.
+ */
+export type AttachmentUrlResolver = (attachment: ThreadAttachment) => Promise<string | null>;
+
+/** One file attachment in a user message; tapping it opens the preview layer. */
+@Component
+export struct MessageAttachmentFileCard {
+  @Prop attachment: ThreadAttachment | null = null;
+  /** Opens the attachment preview layer. */
+  onOpenAttachment: ((attachment: ThreadAttachment) => void) | null = null;
+
+  private name(): string {
+    return this.attachment !== null ? this.attachment.name : '';
+  }
+
+  private typeLabel(): string {
+    return this.attachment !== null ? attachmentTypeLabel(this.attachment) : '';
+  }
+
+  build() {
+    Row({ space: 8 }) {
+      FileIcon({ path: this.name(), kind: 'file', iconSize: 18 })
+      Column({ space: 1 }) {
+        Text(this.name())
+          .fontSize(13)
+          .fontColor(IosTheme.USER_BUBBLE_FG)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .copyOption(CopyOptions.LocalDevice);
+        Text(this.typeLabel())
+          .fontSize(11)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(1);
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+    }
+    .width('100%')
+    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+    .borderRadius(10)
+    .backgroundColor(IosTheme.CARD_BG)
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      const handler = this.onOpenAttachment;
+      const item = this.attachment;
+      if (handler !== null && item !== null) {
+        handler(item);
+      }
+    });
+  }
+}
+
+const ATTACHMENT_THUMB_LOADING: string = 'loading';
+const ATTACHMENT_THUMB_READY: string = 'ready';
+const ATTACHMENT_THUMB_FAILED: string = 'failed';
+
+/**
+ * One image attachment in a user bubble. The signed URL is resolved on mount; while it is
+ * missing, and once the image fails to load, the cell falls back to the file-name card so
+ * the attachment stays identifiable and tappable.
+ */
+@Component
+export struct MessageAttachmentImage {
+  @Prop @Watch('onAttachmentChanged') attachment: ThreadAttachment | null = null;
+  /** Mints the signed URL for the attachment; null when the host has none. */
+  resolveAttachmentUrl: AttachmentUrlResolver | null = null;
+  /** Opens the attachment preview layer. */
+  onOpenAttachment: ((attachment: ThreadAttachment) => void) | null = null;
+
+  @State url: string = '';
+  @State phase: string = ATTACHMENT_THUMB_LOADING;
+  private disposed: boolean = false;
+  private loadVersion: number = 0;
+
+  aboutToAppear(): void {
+    this.disposed = false;
+    this.load();
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+    this.loadVersion += 1;
+  }
+
+  onAttachmentChanged(): void {
+    if (!this.disposed) {
+      this.load();
+    }
+  }
+
+  private async load(): Promise<void> {
+    const item: ThreadAttachment | null = this.attachment;
+    const resolver: AttachmentUrlResolver | null = this.resolveAttachmentUrl;
+    const version: number = ++this.loadVersion;
+    this.url = '';
+    if (item === null || resolver === null) {
+      this.phase = ATTACHMENT_THUMB_FAILED;
+      return;
+    }
+    this.phase = ATTACHMENT_THUMB_LOADING;
+    try {
+      const resolved: string | null = await resolver(item);
+      if (this.disposed || version !== this.loadVersion) {
+        return;
+      }
+      if (resolved === null || resolved.length === 0) {
+        this.phase = ATTACHMENT_THUMB_FAILED;
+        return;
+      }
+      this.url = resolved;
+      this.phase = ATTACHMENT_THUMB_READY;
+    } catch (_caught) {
+      if (!this.disposed && version === this.loadVersion) {
+        this.phase = ATTACHMENT_THUMB_FAILED;
+      }
+    }
+  }
+
+  private name(): string {
+    return this.attachment !== null ? this.attachment.name : '';
+  }
+
+  private open(): void {
+    const handler = this.onOpenAttachment;
+    const item = this.attachment;
+    if (handler !== null && item !== null) {
+      handler(item);
+    }
+  }
+
+  build() {
+    Stack() {
+      if (this.phase === ATTACHMENT_THUMB_READY && this.url.length > 0) {
+        Image(this.url)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+          .draggable(false)
+          .accessibilityText(this.name())
+          .onError(() => {
+            this.phase = ATTACHMENT_THUMB_FAILED;
+          })
+          .onClick(() => {
+            this.open();
+          });
+      } else if (this.phase === ATTACHMENT_THUMB_FAILED) {
+        MessageAttachmentFileCard({
+          attachment: this.attachment,
+          onOpenAttachment: this.onOpenAttachment,
+        });
+      } else {
+        Column() {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color(IosTheme.FOREGROUND_MUTED);
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor(IosTheme.SUBTLE_BG);
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .borderRadius(10)
+    .clip(true);
+  }
+}
+
 @Component
 export struct UserMessageBubble {
   @Prop message: ThreadMessage | null = null;
+  /** Mints signed URLs for image thumbnails; null leaves every attachment as a name card. */
+  resolveAttachmentUrl: AttachmentUrlResolver | null = null;
+  /** Opens one attachment in the preview layer. */
+  onOpenAttachment: ((attachment: ThreadAttachment) => void) | null = null;
 
   private messageText(): string {
     return this.message !== null ? this.message.text : '';
+  }
+
+  private attachments(): ThreadAttachment[] {
+    if (this.message === null || this.message.attachments === undefined) {
+      return [];
+    }
+    return this.message.attachments;
+  }
+
+  /** Images render as thumbnails only when the host can mint their signed URLs. */
+  private imageAttachments(): ThreadAttachment[] {
+    const images: ThreadAttachment[] = [];
+    if (this.resolveAttachmentUrl === null) {
+      return images;
+    }
+    const items: ThreadAttachment[] = this.attachments();
+    for (let index: number = 0; index < items.length; index++) {
+      if (isImageAttachment(items[index])) {
+        images.push(items[index]);
+      }
+    }
+    return images;
+  }
+
+  private fileAttachments(): ThreadAttachment[] {
+    const files: ThreadAttachment[] = [];
+    const items: ThreadAttachment[] = this.attachments();
+    for (let index: number = 0; index < items.length; index++) {
+      if (this.resolveAttachmentUrl !== null && isImageAttachment(items[index])) {
+        continue;
+      }
+      files.push(items[index]);
+    }
+    return files;
   }
 
   private isPending(): boolean {
@@ -296,37 +1216,97 @@ export struct UserMessageBubble {
     return formatMessageTimestamp(this.message.createdAt);
   }
 
-  /** Two overlapping sheets read as the copy action under the bubble. */
-  @Builder
-  private CopyGlyph(color: string) {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(9)
-        .height(11)
-        .borderRadius(1.5)
-        .border({ width: 1.1, color: color })
-        .offset({ x: 2.2, y: -1.8 });
-      Column()
-        .width(9)
-        .height(11)
-        .borderRadius(1.5)
-        .border({ width: 1.1, color: color })
-        .offset({ x: -2.2, y: 1.8 });
+  /** Copies the bubble's plain text; feedback is a toast, never a silent no-op. */
+  private async copyMessage(): Promise<void> {
+    const text: string = this.messageText();
+    if (text.length === 0) {
+      return;
     }
-    .width(16)
-    .height(16);
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.showCopyToast('Copied');
+    } catch (_caught) {
+      this.showCopyToast('Could not copy');
+    }
+  }
+
+  private showCopyToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message });
+    } catch (_caught) {
+      // A toast is best-effort feedback.
+    }
+  }
+
+  @Builder
+  private AttachmentImages() {
+    if (this.imageAttachments().length === 1) {
+      Column() {
+        MessageAttachmentImage({
+          attachment: this.imageAttachments()[0],
+          resolveAttachmentUrl: this.resolveAttachmentUrl,
+          onOpenAttachment: this.onOpenAttachment,
+        });
+      }
+      .width(ATTACHMENT_CARD_WIDTH)
+      .height(ATTACHMENT_SINGLE_IMAGE_HEIGHT);
+    } else {
+      Column({ space: ATTACHMENT_COLLAGE_GAP }) {
+        ForEach(attachmentImageRows(this.imageAttachments()), (row: ThreadAttachment[], rowIndex: number) => {
+          Row({ space: ATTACHMENT_COLLAGE_GAP }) {
+            ForEach(row, (item: ThreadAttachment, columnIndex: number) => {
+              Column() {
+                MessageAttachmentImage({
+                  attachment: item,
+                  resolveAttachmentUrl: this.resolveAttachmentUrl,
+                  onOpenAttachment: this.onOpenAttachment,
+                });
+              }
+              .layoutWeight(1)
+              .height(ATTACHMENT_COLLAGE_CELL_HEIGHT);
+            }, (item: ThreadAttachment, columnIndex: number): string => `${rowIndex}:${columnIndex}:${item.id}`);
+          }
+          .width('100%');
+        }, (row: ThreadAttachment[], rowIndex: number): string => {
+          const firstId: string = row.length > 0 ? row[0].id : '';
+          return `${rowIndex}:${row.length}:${firstId}`;
+        });
+      }
+      .width(ATTACHMENT_CARD_WIDTH)
+      .borderRadius(12)
+      .clip(true)
+      .backgroundColor(IosTheme.BORDER);
+    }
   }
 
   build() {
     Column({ space: 4 }) {
       Row() {
         Blank();
-        Column() {
-          Text(this.messageText())
-            .fontSize(15)
-            .lineHeight(22)
-            .fontColor(IosTheme.USER_BUBBLE_FG)
-            .copyOption(CopyOptions.LocalDevice);
+        Column({ space: 6 }) {
+          if (this.imageAttachments().length > 0) {
+            this.AttachmentImages();
+          }
+          if (this.fileAttachments().length > 0) {
+            Column({ space: 4 }) {
+              ForEach(this.fileAttachments(), (item: ThreadAttachment) => {
+                MessageAttachmentFileCard({
+                  attachment: item,
+                  onOpenAttachment: this.onOpenAttachment,
+                });
+              }, (item: ThreadAttachment, index: number): string => `${index}:${item.id}:${item.name}`);
+            }
+            .width(ATTACHMENT_CARD_WIDTH)
+            .alignItems(HorizontalAlign.Start);
+          }
+          if (this.messageText().length > 0) {
+            Text(this.messageText())
+              .fontSize(15)
+              .lineHeight(22)
+              .fontColor(IosTheme.USER_BUBBLE_FG)
+              .copyOption(CopyOptions.LocalDevice);
+          }
         }
         .padding({ left: 14, right: 14, top: 10, bottom: 10 })
         .constraintSize({ maxWidth: '80%' })
@@ -348,7 +1328,19 @@ export struct UserMessageBubble {
             Text(this.timeLabel())
               .fontSize(11)
               .fontColor(IosTheme.FOREGROUND_MUTED);
-            this.CopyGlyph(IosTheme.FOREGROUND_MUTED);
+            Row() {
+              SymbolGlyph($r('sys.symbol.doc_filled_on_doc'))
+                .fontSize(14)
+                .fontColor([IosTheme.FOREGROUND_MUTED]);
+            }
+            .width(24)
+            .height(24)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .accessibilityText('Copy message')
+            .onClick(() => {
+              this.copyMessage().catch(() => {});
+            });
           }
         }
         .width('100%')
@@ -361,84 +1353,172 @@ export struct UserMessageBubble {
 }
 
 @Component
-export struct ReasoningBlock {
-  @Prop message: ThreadMessage | null = null;
-  // Expansion is controlled by the parent so it survives the list's per-update reloads.
+export struct DisclosureChevron {
   @Prop expanded: boolean = false;
-  /** How long the answer that follows took; empty when the stamps are missing. */
-  @Prop durationText: string = '';
-  onToggle: (id: string) => void = (_id: string): void => {};
+  @Prop glyphSize: number = 11;
+  @Prop pointsDownWhenClosed: boolean = false;
 
-  private reasoningText(): string {
-    return this.message !== null ? this.message.text : '';
+  build() {
+    SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_up') :
+      this.pointsDownWhenClosed ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
+      .fontSize(this.glyphSize)
+      .fontColor([IosTheme.FOREGROUND_MUTED])
+      .accessibilityLevel('no');
   }
+}
 
-  private messageId(): string {
-    return this.message !== null ? this.message.id : '';
-  }
+/** One settled run's whole turn of work, closed until the user opens it. */
+@Component
+export struct ThreadRunFoldRow {
+  @Prop label: string = 'Worked';
+  @Prop expanded: boolean = false;
+  onToggle: () => void = (): void => {};
 
-  private isStreaming(): boolean {
-    return this.message !== null && this.message.pending;
-  }
-
-  private statusLabel(): string {
-    if (this.isStreaming()) {
-      return 'Thinking…';
+  build() {
+    Row({ space: 6 }) {
+      Text(this.label)
+        .fontSize(13)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(1);
+      DisclosureChevron({ expanded: this.expanded, glyphSize: 11, pointsDownWhenClosed: true });
+      Blank();
     }
-    if (this.durationText.length > 0) {
-      return `Worked for ${this.durationText}`;
+    .width('100%')
+    .height(34)
+    .padding({ left: 2, right: 2 })
+    .accessibilityText(this.label)
+    .onClick(() => {
+      this.onToggle();
+    });
+  }
+}
+
+/** The counted tool summary shown inside an opened run. */
+@Component
+export struct ThreadWorkGroupRow {
+  @Prop label: string = '';
+  @Prop expanded: boolean = false;
+  onToggle: () => void = (): void => {};
+
+  build() {
+    Row({ space: 6 }) {
+      Text(this.label)
+        .fontSize(13)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(1);
+      DisclosureChevron({ expanded: this.expanded, glyphSize: 10 });
+      Blank();
     }
-    return 'Worked';
+    .width('100%')
+    .height(30)
+    .padding({ left: 2, right: 2 })
+    .accessibilityText(this.label)
+    .onClick(() => {
+      this.onToggle();
+    });
+  }
+}
+
+/** A single thought, command, tool or file row; it opens on its own. */
+@Component
+export struct ThreadWorkRow {
+  @Prop message: ThreadMessage | null = null;
+  @Prop label: string = '';
+  @Prop detail: string = '';
+  @Prop expanded: boolean = false;
+  @Prop pending: boolean = false;
+  onToggle: () => void = (): void => {};
+  /** Present when the command's full output can open in the terminal page. */
+  onOpenCommandTerminal: ((itemId: string, label: string) => void) | null = null;
+
+  private showTerminalAction(): boolean {
+    return this.onOpenCommandTerminal !== null &&
+      this.message !== null &&
+      this.message.itemType === 'command_execution';
   }
 
-  /** A stroked chevron pointing right, like the iOS row. */
-  @Builder
-  private ChevronGlyph(color: string, size: number) {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(size * 0.45)
-        .height(1.3)
-        .borderRadius(1)
-        .backgroundColor(color)
-        .rotate({ angle: 45 })
-        .offset({ x: -size * 0.16, y: size * 0.12 });
-      Column()
-        .width(size * 0.45)
-        .height(1.3)
-        .borderRadius(1)
-        .backgroundColor(color)
-        .rotate({ angle: -45 })
-        .offset({ x: size * 0.16, y: size * 0.12 });
+  private workIcon(): Resource {
+    if (this.message?.role === 'reasoning' || this.message?.itemType === 'reasoning') {
+      return $r('sys.symbol.lightbulb');
     }
-    .width(size)
-    .height(size)
-    .rotate({ angle: -90 });
+    switch (this.message?.itemType) {
+      case 'command_execution':
+        return $r('sys.symbol.code_square');
+      case 'file_change':
+        return $r('sys.symbol.square_and_pencil');
+      case 'file_search':
+      case 'web_search':
+        return $r('sys.symbol.magnifyingglass');
+      default:
+        return $r('sys.symbol.wrench_and_screwdriver');
+    }
   }
 
   build() {
-    Column({ space: 6 }) {
-      Row({ space: 8 }) {
-        Text(this.statusLabel())
-          .fontSize(13)
-          .fontColor(IosTheme.FOREGROUND_MUTED);
-        this.ChevronGlyph(IosTheme.FOREGROUND_MUTED, 12);
+    Column({ space: 4 }) {
+      Row({ space: 6 }) {
+        Row({ space: 6 }) {
+          SymbolGlyph(this.workIcon())
+            .fontSize(14)
+            .fontColor([IosTheme.FOREGROUND_MUTED])
+            .accessibilityLevel('no');
+          Text(this.label)
+            .fontSize(13)
+            .fontColor(this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
+          DisclosureChevron({ expanded: this.expanded, glyphSize: 10 });
+        }
+        .layoutWeight(1)
+        .height(30)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.onToggle();
+        });
+
+        if (this.showTerminalAction()) {
+          Row() {
+            NativeIcon({ name: NativeIcons.TERMINAL, glyphSize: 13, color: IosTheme.FOREGROUND_MUTED });
+          }
+          .width(24)
+          .height(24)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .accessibilityText('Open in terminal')
+          .onClick(() => {
+            const open: ((itemId: string, label: string) => void) | null = this.onOpenCommandTerminal;
+            if (open !== null && this.message !== null) {
+              open(this.message.id, this.label);
+            }
+          });
+        }
       }
       .width('100%')
-      .padding({ left: 4, right: 4, top: 4, bottom: 4 })
-      .onClick(() => {
-        this.onToggle(this.messageId());
-      });
+      .height(30)
+      .alignItems(VerticalAlign.Center);
 
-      if (this.expanded) {
-        Column() {
-          Text(this.reasoningText())
+      if (this.expanded && this.detail.length > 0) {
+        Scroll() {
+          Text(this.detail)
             .fontSize(12)
             .lineHeight(18)
             .fontFamily('monospace')
             .fontColor(IosTheme.FOREGROUND_TERTIARY)
-            .copyOption(CopyOptions.LocalDevice);
+            .copyOption(CopyOptions.LocalDevice)
+            .width('100%');
         }
         .width('100%')
+        .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT })
+        .scrollBar(BarState.Auto)
+        .nestedScroll({
+          scrollForward: NestedScrollMode.SELF_FIRST,
+          scrollBackward: NestedScrollMode.SELF_FIRST,
+        })
         .padding({ left: 10, right: 10, top: 8, bottom: 8 })
         .borderWidth({ left: 2 })
         .borderColor(IosTheme.BORDER)
@@ -446,14 +1526,39 @@ export struct ReasoningBlock {
       }
     }
     .width('100%')
-    .padding({ left: 4, right: 4, top: 2, bottom: 4 })
-    .alignItems(HorizontalAlign.Start);
+    .alignItems(HorizontalAlign.Start)
+    .padding({ top: 1, bottom: 1 });
+  }
+}
+
+/** Shown at the tail while the server reports an active run. */
+@Component
+export struct ThreadThinkingRow {
+  @Prop label: string = 'Thinking';
+
+  build() {
+    Row({ space: 6 }) {
+      SymbolGlyph($r('sys.symbol.lightbulb'))
+        .fontSize(14)
+        .fontColor([IosTheme.FOREGROUND_MUTED])
+        .accessibilityLevel('no');
+      Text(this.label)
+        .fontSize(13)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .maxLines(1);
+    }
+    .width('100%')
+    .height(30)
+    .padding({ left: 2, right: 2 })
+    .alignItems(VerticalAlign.Center);
   }
 }
 
 @Component
 export struct AssistantMessageView {
   @Prop message: ThreadMessage | null = null;
+  /** Present when this answer can be forked into a new thread. */
+  onFork: (() => void) | null = null;
 
   private displayText(): string {
     if (this.message === null || this.message.text.length === 0) {
@@ -474,61 +1579,26 @@ export struct AssistantMessageView {
     return ts.length > 0 ? formatMessageTimestamp(ts) : '';
   }
 
-  /** Two overlapping sheets read as the copy action under the answer. */
-  @Builder
-  private CopyGlyph(color: string) {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(9)
-        .height(11)
-        .borderRadius(1.5)
-        .border({ width: 1.1, color: color })
-        .offset({ x: 2.2, y: -1.8 });
-      Column()
-        .width(9)
-        .height(11)
-        .borderRadius(1.5)
-        .border({ width: 1.1, color: color })
-        .offset({ x: -2.2, y: 1.8 });
+  private async copyMessage(): Promise<void> {
+    const text: string = this.message !== null ? this.message.text : '';
+    if (text.length === 0) {
+      return;
     }
-    .width(16)
-    .height(16);
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.showCopyToast('Copied');
+    } catch (_caught) {
+      this.showCopyToast('Could not copy');
+    }
   }
 
-  /** A stem with two nodes reads as the branch action. */
-  @Builder
-  private BranchGlyph(color: string) {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(1.1)
-        .height(11)
-        .backgroundColor(color)
-        .offset({ x: -3, y: 0 });
-      Column()
-        .width(1.1)
-        .height(6)
-        .backgroundColor(color)
-        .offset({ x: 3, y: -2 });
-      Column()
-        .width(6)
-        .height(1.1)
-        .backgroundColor(color)
-        .offset({ x: 0, y: -4 });
-      Column()
-        .width(3.6)
-        .height(3.6)
-        .borderRadius(2)
-        .border({ width: 1.1, color: color })
-        .offset({ x: -3, y: -5 });
-      Column()
-        .width(3.6)
-        .height(3.6)
-        .borderRadius(2)
-        .border({ width: 1.1, color: color })
-        .offset({ x: 3, y: -5 });
+  private showCopyToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: message });
+    } catch (_caught) {
+      // A toast is best-effort feedback.
     }
-    .width(16)
-    .height(16);
   }
 
   build() {
@@ -552,8 +1622,37 @@ export struct AssistantMessageView {
             .alignItems(VerticalAlign.Center);
           }
           if (this.timeLabel().length > 0) {
-            this.CopyGlyph(IosTheme.FOREGROUND_MUTED);
-            this.BranchGlyph(IosTheme.FOREGROUND_MUTED);
+            Row() {
+              SymbolGlyph($r('sys.symbol.doc_filled_on_doc'))
+                .fontSize(14)
+                .fontColor([IosTheme.FOREGROUND_MUTED]);
+            }
+            .width(24)
+            .height(24)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .accessibilityText('Copy message')
+            .onClick(() => {
+              this.copyMessage().catch(() => {});
+            });
+            if (this.onFork !== null) {
+              Row() {
+                SymbolGlyph($r('sys.symbol.arrow_triangle_merge'))
+                  .fontSize(14)
+                  .fontColor([IosTheme.FOREGROUND_MUTED]);
+              }
+              .width(24)
+              .height(24)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .accessibilityText('Branch from here')
+              .onClick(() => {
+                const fork: (() => void) | null = this.onFork;
+                if (fork !== null) {
+                  fork();
+                }
+              });
+            }
             Text(this.timeLabel())
               .fontSize(11)
               .fontColor(IosTheme.FOREGROUND_MUTED);
@@ -593,85 +1692,26 @@ export struct SystemMessageView {
 }
 
 @Component
-export struct FloatingWorkingBar {
-  @Prop canStop: boolean = false;
-  @Prop stopping: boolean = false;
-  @Prop disconnected: boolean = false;
-  @Prop showScrollToBottom: boolean = false;
-
-  onStop: () => void = (): void => {};
-  onScrollToBottom: () => void = (): void => {};
+export struct ScrollToBottomButton {
+  onPress: () => void = (): void => {};
 
   build() {
-    if (this.canStop || this.stopping || this.showScrollToBottom) {
-      Row({ space: 8 }) {
-        if (this.canStop || this.stopping) {
-          Row({ space: 0 }) {
-            Row({ space: 5 }) {
-              LoadingProgress()
-                .width(12)
-                .height(12)
-                .color(IosTheme.FOREGROUND_MUTED);
-              Text(this.stopping ? 'Stopping…' : 'Working…')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(IosTheme.FOREGROUND);
-            }
-            .padding({ left: 12, right: 8 });
-
-            Column()
-              .width('1px')
-              .height(14)
-              .backgroundColor(IosTheme.BORDER);
-
-            Row() {
-              Text(this.stopping ? 'Stopping' : 'Stop')
-                .fontSize(12)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(IosTheme.DANGER_FG);
-            }
-            .height(34)
-            .padding({ left: 10, right: 12 })
-            .justifyContent(FlexAlign.Center)
-            .enabled(!this.stopping && !this.disconnected)
-            .opacity(this.stopping || this.disconnected ? 0.5 : 1)
-            .onClick(() => {
-              this.onStop();
-            });
-          }
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor('#F2FFFFFF')
-          .border({ width: 1, color: IosTheme.BORDER })
-          .shadow({ radius: 12, color: '#18000000', offsetX: 0, offsetY: 3 });
-        }
-
-        if (this.showScrollToBottom) {
-          Row({ space: 4 }) {
-            Text('↓')
-              .fontSize(14)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(IosTheme.FOREGROUND);
-            Text('Scroll to bottom')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(IosTheme.FOREGROUND);
-          }
-          .height(34)
-          .padding({ left: 10, right: 10 })
-          .borderRadius(17)
-          .backgroundColor('#F2FFFFFF')
-          .border({ width: 1, color: IosTheme.BORDER })
-          .shadow({ radius: 12, color: '#18000000', offsetX: 0, offsetY: 3 })
-          .justifyContent(FlexAlign.Center)
-          .onClick(() => {
-            this.onScrollToBottom();
-          });
-        }
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.End)
-      .padding({ left: 16, right: 12, bottom: 10 });
+    Row() {
+      SymbolGlyph($r('sys.symbol.chevron_down'))
+        .fontSize(16)
+        .fontColor([IosTheme.FOREGROUND]);
     }
+    .width(36)
+    .height(36)
+    .borderRadius(18)
+    .backgroundColor(IosTheme.CARD_BG)
+    .border({ width: 1, color: IosTheme.BORDER })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .margin({ bottom: 8 })
+    .accessibilityText('Scroll to bottom')
+    .onClick(() => {
+      this.onPress();
+    });
   }
 }

@@ -210,12 +210,13 @@ export struct ComposerActionButton {
   @Builder
   private InnerCircle() {
     Row() {
-      if (this.busy) {
+      if (this.busy && this.kind !== 'stop') {
         LoadingProgress()
           .width(this.usesLargeControls ? 18 : 14)
           .height(this.usesLargeControls ? 18 : 14)
           .color(this.variant === 'danger' ? IosTheme.DANGER_FG : IosTheme.PRIMARY_FOREGROUND);
       } else if (this.kind === 'stop') {
+        // The stop control keeps its red square while the interrupt settles.
         Column()
           .width(this.usesLargeControls ? 12 : 10)
           .height(this.usesLargeControls ? 12 : 10)

@@ -7,13 +7,14 @@ export struct Connect {
   @Prop phase: ConnectionPhase = 'idle';
   @Prop statusMessage: string = '';
   @Prop errorMessage: string = '';
-  @Prop hasSavedCredential: boolean = false;
+  /** True while a paired session exists behind this screen; Cancel returns to it. */
+  @Prop canCancel: boolean = false;
   @Prop wideLayout: boolean = false;
 
   onServerUrlChange: (value: string) => void = (_value: string): void => {};
   onPairingUrlChange: (value: string) => void = (_value: string): void => {};
   onConnect: () => void = (): void => {};
-  onResumeSaved: () => void = (): void => {};
+  onCancel: () => void = (): void => {};
 
   private isBusy(): boolean {
     return this.phase === 'pairing' || this.phase === 'connecting';
@@ -74,15 +75,15 @@ export struct Connect {
             this.onConnect();
           });
 
-        if (this.hasSavedCredential) {
-          Button('Reconnect with saved credential')
+        if (this.canCancel) {
+          Button('Cancel')
             .width('100%')
             .type(ButtonType.Normal)
-            .backgroundColor('#EEF2FF')
-            .fontColor('#1D4ED8')
+            .backgroundColor('#F3F4F6')
+            .fontColor('#374151')
             .enabled(!this.isBusy())
             .onClick(() => {
-              this.onResumeSaved();
+              this.onCancel();
             });
         }
 

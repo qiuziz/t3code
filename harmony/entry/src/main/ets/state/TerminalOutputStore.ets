@@ -257,6 +257,11 @@ export class TerminalOutputStore {
     return entry !== undefined ? entry.text : '';
   }
 
+  /** Same read as `text`, under the name callers of the command view use. */
+  getOutput(itemId: string): string {
+    return this.text(itemId);
+  }
+
   isRunning(itemId: string): boolean {
     const entry: TerminalOutputEntry | undefined = this.entries.get(itemId);
     return entry !== undefined ? entry.running : false;
@@ -268,7 +273,31 @@ export class TerminalOutputStore {
   }
 
   onChange(handler: () => void): void {
-    this.changeHandlers.push(handler);
+    if (this.changeHandlers.indexOf(handler) < 0) {
+      this.changeHandlers.push(handler);
+    }
+  }
+
+  removeChangeHandler(handler: () => void): void {
+    const index: number = this.changeHandlers.indexOf(handler);
+    if (index >= 0) {
+      this.changeHandlers.splice(index, 1);
+    }
+  }
+
+  /** Drops one item's stream and buffered text, for a caller stepping off that command. */
+  release(itemId: string): void {
+    const normalizedItemId: string = itemId.trim();
+    const entry: TerminalOutputEntry | undefined = this.entries.get(normalizedItemId);
+    if (entry === undefined) {
+      return;
+    }
+    this.entries.delete(normalizedItemId);
+    if (entry.subscription !== null) {
+      const sub: RpcSubscription<object> = entry.subscription;
+      entry.subscription = null;
+      sub.interrupt();
+    }
   }
 
   unsubscribeAll(): void {

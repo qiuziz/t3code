@@ -1,0 +1,162 @@
+/**
+ * The app's icon vocabulary, drawn with HarmonyOS system symbols so every
+ * surface uses the same native weight and shape instead of hand-built strokes.
+ *
+ * Keys are semantic: the thread list, the composer and the work timeline name
+ * the same idea with the same key, so an icon change lands everywhere at once.
+ * The mapping comments name the SF Symbol the iOS client uses, which keeps
+ * parity review mechanical.
+ */
+export class NativeIcons {
+  static readonly SEARCH: string = 'search'; // magnifyingglass
+  static readonly CLOSE: string = 'close'; // xmark
+  static readonly COMPOSE: string = 'compose'; // square.and.pencil
+  static readonly PLUS: string = 'plus'; // plus
+  static readonly BACK: string = 'back'; // chevron.left
+  static readonly CHEVRON_DOWN: string = 'chevronDown'; // chevron.down
+  static readonly CHEVRON_UP: string = 'chevronUp'; // chevron.up
+  static readonly CHEVRON_RIGHT: string = 'chevronRight'; // chevron.right
+  static readonly MENU: string = 'menu'; // line.3.horizontal
+  static readonly MORE: string = 'more'; // ellipsis
+
+  static readonly FOLDER: string = 'folder'; // folder
+  static readonly FILES: string = 'files'; // doc.text
+  static readonly TERMINAL: string = 'terminal'; // apple.terminal (system has no terminal; code.slash)
+  static readonly BRANCH: string = 'branch'; // arrow.triangle.branch (closest: arrow.triangle.merge)
+  static readonly PULL_REQUESTS: string = 'pullRequests'; // arrow.triangle.pull
+
+  static readonly THREADS: string = 'threads'; // text.bubble
+  static readonly USAGE: string = 'usage'; // chart.bar.xaxis
+  static readonly SETTINGS: string = 'settings'; // gearshape
+
+  static readonly PIN: string = 'pin'; // pin.fill
+  static readonly CLOCK: string = 'clock'; // clock
+  static readonly REFRESH: string = 'refresh'; // arrow.clockwise
+  static readonly LINK: string = 'link'; // link
+  static readonly BELL: string = 'bell'; // bell
+  static readonly GLOBE: string = 'globe'; // globe (system: globe.and.keyboard)
+  static readonly TRASH: string = 'trash'; // trash
+  static readonly PLAY: string = 'play'; // play.fill
+  static readonly SEND: string = 'send'; // arrow.up.circle.fill
+  static readonly MIC: string = 'mic'; // mic
+
+  // Thread status icons (apps/mobile thread-list-v2-items STATUS_LABEL_BY_STATUS).
+  static readonly STATUS_WORKING: string = 'statusWorking'; // circle.dashed
+  static readonly STATUS_WAITING: string = 'statusWaiting'; // circle.dashed.inset.filled
+  static readonly STATUS_DONE: string = 'statusDone'; // checkmark.circle
+  static readonly STATUS_FAILED: string = 'statusFailed'; // exclamationmark.circle
+  static readonly STATUS_APPROVAL: string = 'statusApproval'; // exclamationmark.shield
+  static readonly STATUS_INPUT: string = 'statusInput'; // questionmark.bubble
+  static readonly STATUS_REQUEST: string = 'statusRequest'; // person.crop.circle
+
+  // The row's host line and the work timeline's row kinds.
+  static readonly HOST: string = 'host'; // display
+  static readonly WORK_THINKING: string = 'workThinking'; // brain
+  static readonly WORK_TOOL: string = 'workTool'; // wrench.and.screwdriver
+  static readonly WORK_SEARCH: string = 'workSearch'; // magnifyingglass
+  static readonly WORK_READ: string = 'workRead'; // doc.text
+  static readonly WORK_FILE: string = 'workFile'; // doc.text
+  static readonly WORK_WEB: string = 'workWeb'; // globe
+  static readonly DOT: string = 'dot'; // circle.fill
+}
+
+@Component
+export struct NativeIcon {
+  @Prop name: string = NativeIcons.DOT;
+  /** `size` collides with CustomComponent's own attribute, so the glyph size is named. */
+  @Prop glyphSize: number = 18;
+  @Prop color: string = '#27272A';
+
+  /** The system symbol behind a semantic key; unknown keys fall back to a dot. */
+  private symbol(): Resource {
+    switch (this.name) {
+      case NativeIcons.SEARCH:
+      case NativeIcons.WORK_SEARCH:
+        return $r('sys.symbol.magnifyingglass');
+      case NativeIcons.CLOSE:
+        return $r('sys.symbol.xmark');
+      case NativeIcons.COMPOSE:
+        return $r('sys.symbol.square_and_pencil');
+      case NativeIcons.PLUS:
+        return $r('sys.symbol.plus');
+      case NativeIcons.BACK:
+        return $r('sys.symbol.chevron_left');
+      case NativeIcons.CHEVRON_DOWN:
+        return $r('sys.symbol.chevron_down');
+      case NativeIcons.CHEVRON_UP:
+        return $r('sys.symbol.chevron_up');
+      case NativeIcons.CHEVRON_RIGHT:
+        return $r('sys.symbol.chevron_right');
+      case NativeIcons.MENU:
+        return $r('sys.symbol.line_3_horizontal');
+      case NativeIcons.MORE:
+        return $r('sys.symbol.ellipsis_message');
+      case NativeIcons.FOLDER:
+        return $r('sys.symbol.folder');
+      case NativeIcons.FILES:
+      case NativeIcons.WORK_READ:
+      case NativeIcons.WORK_FILE:
+        return $r('sys.symbol.doc_text');
+      case NativeIcons.TERMINAL:
+        return $r('sys.symbol.code_slash');
+      case NativeIcons.BRANCH:
+      case NativeIcons.PULL_REQUESTS:
+        return $r('sys.symbol.arrow_triangle_merge');
+      case NativeIcons.THREADS:
+        return $r('sys.symbol.text_bubble_left_2');
+      case NativeIcons.USAGE:
+        return $r('sys.symbol.histogram');
+      case NativeIcons.SETTINGS:
+        return $r('sys.symbol.gearshape');
+      case NativeIcons.PIN:
+        return $r('sys.symbol.pin');
+      case NativeIcons.CLOCK:
+        return $r('sys.symbol.clock');
+      case NativeIcons.REFRESH:
+        return $r('sys.symbol.arrow_clockwise');
+      case NativeIcons.LINK:
+        return $r('sys.symbol.link');
+      case NativeIcons.BELL:
+        return $r('sys.symbol.bell');
+      case NativeIcons.GLOBE:
+      case NativeIcons.WORK_WEB:
+        return $r('sys.symbol.globe_and_keyboard');
+      case NativeIcons.TRASH:
+        return $r('sys.symbol.trash');
+      case NativeIcons.PLAY:
+        return $r('sys.symbol.play_fill');
+      case NativeIcons.SEND:
+        return $r('sys.symbol.arrow_up_circle_fill');
+      case NativeIcons.MIC:
+        return $r('sys.symbol.mic');
+      case NativeIcons.STATUS_WORKING:
+        return $r('sys.symbol.circle_dashed');
+      case NativeIcons.STATUS_WAITING:
+        return $r('sys.symbol.dot_circle');
+      case NativeIcons.STATUS_DONE:
+        return $r('sys.symbol.checkmark_circle');
+      case NativeIcons.STATUS_FAILED:
+        return $r('sys.symbol.exclamationmark_circle');
+      case NativeIcons.STATUS_APPROVAL:
+        return $r('sys.symbol.exclamationmark_shield_fill');
+      case NativeIcons.STATUS_INPUT:
+        return $r('sys.symbol.questionmark_circle');
+      case NativeIcons.STATUS_REQUEST:
+        return $r('sys.symbol.person_crop_circle_fill');
+      case NativeIcons.HOST:
+        return $r('sys.symbol.display');
+      case NativeIcons.WORK_THINKING:
+        return $r('sys.symbol.lightbulb');
+      case NativeIcons.WORK_TOOL:
+        return $r('sys.symbol.wrench_and_screwdriver');
+      default:
+        return $r('sys.symbol.dot_circle');
+    }
+  }
+
+  build() {
+    SymbolGlyph(this.symbol())
+      .fontSize(this.glyphSize)
+      .fontColor([this.color]);
+  }
+}

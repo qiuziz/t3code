@@ -69,6 +69,6 @@ export PATH=/Applications/DevEco-Studio.app/Contents/tools/node/bin:$PATH
 
 ## 规划
 
-已交付：M0 工程骨架 + M1 连接/会话/列表/消息流 + 指定设备发布测试包。
+已交付：M0 工程骨架 + M1 连接/会话/列表/消息流 + iOS 对齐功能（底部 4 Tab 导航、语音输入、Files 目录与多媒体/PDF 预览、Diff 审阅、多会话 PTY 终端、PR 列表与详情、Usage、Settings、附件上传与内联预览、草稿工作区与分支分页搜索、顶栏 Git 操作与项目脚本菜单）+ 指定设备发布测试包。
 
-未交付：Push、语音输入、Diff/终端视图、附件上传、左滑手势、底部 tab 栏、深色主题。全量工期见交接文档。
+未交付：Push 推送、左滑手势、深色主题、多环境切换与部分 Settings 子页。全量工期见交接文档。

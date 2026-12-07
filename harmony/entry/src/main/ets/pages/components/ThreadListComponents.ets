@@ -1,5 +1,7 @@
 import { ThreadSummary } from '../../state/ThreadStore';
+import { UnsentTaskDraft } from '../../state/UnsentDraftsStore';
 import { IosTheme } from './IosTheme';
+import { NativeIcon, NativeIcons } from './NativeIcons';
 import {
   FilterOption,
   RowTrailingSlot,
@@ -14,6 +16,29 @@ import {
   resolveRowTrailingSlot,
   resolveThreadStatusBadge,
 } from './ThreadListModel';
+
+/** The semantic icon key a status badge draws (see NativeIcons). */
+export function resolveStatusIconName(status: ThreadListStatusKind): string {
+  switch (status) {
+    case 'working':
+      return NativeIcons.STATUS_WORKING;
+    case 'waiting':
+      return NativeIcons.STATUS_WAITING;
+    case 'done':
+      return NativeIcons.STATUS_DONE;
+    case 'failed':
+    case 'limited':
+      return NativeIcons.STATUS_FAILED;
+    case 'approval':
+      return NativeIcons.STATUS_APPROVAL;
+    case 'input':
+      return NativeIcons.STATUS_INPUT;
+    case 'request':
+      return NativeIcons.STATUS_REQUEST;
+    default:
+      return NativeIcons.DOT;
+  }
+}
 
 @Component
 export struct ThreadListFilterBar {
@@ -90,29 +115,6 @@ export struct ThreadListFilterBar {
     return items;
   }
 
-  /** A stroked chevron; the reference draws it, not a filled triangle. */
-  @Builder
-  private ChevronGlyph(color: string, size: number) {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(size * 0.45)
-        .height(1.3)
-        .borderRadius(1)
-        .backgroundColor(color)
-        .rotate({ angle: 45 })
-        .offset({ x: -size * 0.16, y: size * 0.12 });
-      Column()
-        .width(size * 0.45)
-        .height(1.3)
-        .borderRadius(1)
-        .backgroundColor(color)
-        .rotate({ angle: -45 })
-        .offset({ x: size * 0.16, y: size * 0.12 });
-    }
-    .width(size)
-    .height(size);
-  }
-
   build() {
     Scroll() {
       Row({ space: 8 }) {
@@ -124,7 +126,7 @@ export struct ThreadListFilterBar {
             .maxLines(1)
             .constraintSize({ maxWidth: 160 })
             .textOverflow({ overflow: TextOverflow.Ellipsis });
-          this.ChevronGlyph(IosTheme.FOREGROUND_MUTED, 12);
+          NativeIcon({ name: NativeIcons.CHEVRON_DOWN, glyphSize: 11, color: IosTheme.FOREGROUND_MUTED });
         }
         .height(30)
         .padding({ left: 14, right: 12 })
@@ -142,7 +144,7 @@ export struct ThreadListFilterBar {
             .maxLines(1)
             .constraintSize({ maxWidth: 160 })
             .textOverflow({ overflow: TextOverflow.Ellipsis });
-          this.ChevronGlyph(IosTheme.FOREGROUND_MUTED, 12);
+          NativeIcon({ name: NativeIcons.CHEVRON_DOWN, glyphSize: 11, color: IosTheme.FOREGROUND_MUTED });
         }
         .height(30)
         .padding({ left: 14, right: 12 })
@@ -154,10 +156,7 @@ export struct ThreadListFilterBar {
 
         if (this.selectedEnvironmentKey.length > 0 || this.selectedProjectKey.length > 0) {
           Row() {
-            Text('✕')
-              .fontSize(10)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(IosTheme.FOREGROUND_MUTED);
+            NativeIcon({ name: NativeIcons.CLOSE, glyphSize: 11, color: IosTheme.FOREGROUND_MUTED });
           }
           .width(22)
           .height(22)
@@ -204,30 +203,6 @@ export struct ThreadListSectionHeader {
     return this.isSidebarPane() ? IosTheme.DRAWER_BORDER : IosTheme.BORDER;
   }
 
-  /** A stroked chevron; the reference draws it, not a filled triangle. */
-  @Builder
-  private ChevronGlyph(color: string, size: number, rotation: number) {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(size * 0.45)
-        .height(1.3)
-        .borderRadius(1)
-        .backgroundColor(color)
-        .rotate({ angle: 45 })
-        .offset({ x: -size * 0.16, y: size * 0.12 });
-      Column()
-        .width(size * 0.45)
-        .height(1.3)
-        .borderRadius(1)
-        .backgroundColor(color)
-        .rotate({ angle: -45 })
-        .offset({ x: size * 0.16, y: size * 0.12 });
-    }
-    .width(size)
-    .height(size)
-    .rotate({ angle: rotation });
-  }
-
   build() {
     Row({ space: 12 }) {
       Text(this.label)
@@ -240,7 +215,11 @@ export struct ThreadListSectionHeader {
         .color(this.dividerColor())
         .layoutWeight(1);
 
-      this.ChevronGlyph(this.labelColor(), 12, this.expanded ? 180 : 0);
+      NativeIcon({
+        name: this.expanded ? NativeIcons.CHEVRON_UP : NativeIcons.CHEVRON_DOWN,
+        glyphSize: 12,
+        color: this.labelColor(),
+      });
     }
     .width('100%')
     .padding({
@@ -260,12 +239,24 @@ export struct ThreadListSectionHeader {
 export struct ThreadListRowCard {
   @Prop thread: ThreadSummary | null = null;
   @Prop metadata: ThreadMetadata | null = null;
+  @Prop fallbackHostLabel: string = '';
   @Prop variant: string = 'card';
   @Prop pane: string = 'screen';
   @Prop selected: boolean = false;
   @Prop showTrailingDivider: boolean = true;
 
   onSelect: () => void = (): void => {};
+  onPin: () => void = (): void => {};
+  onUnpin: () => void = (): void => {};
+  onSettle: () => void = (): void => {};
+  onUnsettle: () => void = (): void => {};
+  onOpenSnooze: () => void = (): void => {};
+  onUnsnooze: () => void = (): void => {};
+  onMarkUnread: () => void = (): void => {};
+  onOpenRename: () => void = (): void => {};
+  onRegenerateTitle: () => void = (): void => {};
+  onArchive: () => void = (): void => {};
+  onRequestDelete: () => void = (): void => {};
 
   private safeTitle(): string {
     return this.thread !== null ? this.thread.title : '';
@@ -277,6 +268,26 @@ export struct ThreadListRowCard {
 
   private lastErrorText(): string {
     return this.metadata !== null ? this.metadata.lastError : '';
+  }
+
+  private hostLabel(): string {
+    const label: string = this.metadata !== null ? this.metadata.environmentLabel : '';
+    if (label.length > 0) {
+      return label;
+    }
+    return this.fallbackHostLabel.trim();
+  }
+
+  private isPinned(): boolean {
+    return this.metadata !== null && this.metadata.isPinned;
+  }
+
+  private isSettled(): boolean {
+    return this.metadata !== null && this.metadata.isSettled;
+  }
+
+  private isSnoozed(): boolean {
+    return this.metadata !== null && this.metadata.isSnoozed;
   }
 
   private statusKind(): ThreadListStatusKind {
@@ -363,6 +374,21 @@ export struct ThreadListRowCard {
     .alignItems(VerticalAlign.Center);
   }
 
+  /** The host line: the machine glyph plus the environment label, like iOS. */
+  @Builder
+  private HostLine() {
+    Row({ space: 5 }) {
+      NativeIcon({ name: NativeIcons.HOST, glyphSize: 12, color: this.mutedColor() });
+      Text(this.hostLabel())
+        .fontSize(12)
+        .fontColor(this.mutedColor())
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: 200 });
+    }
+    .alignItems(VerticalAlign.Center);
+  }
+
   private badge(): ThreadStatusBadge {
     return resolveThreadStatusBadge(this.statusKind());
   }
@@ -393,45 +419,16 @@ export struct ThreadListRowCard {
     return resolveRowTrailingSlot(this.metadata, Date.now());
   }
 
-  /** Pinned rows keep a thin pin glyph; the section carries no header. */
+  /** Pinned rows keep a pin glyph before the time, like iOS. */
   @Builder
   private PinGlyph() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Column()
-        .width(7)
-        .height(5)
-        .borderRadius(1.5)
-        .border({ width: 1.2, color: this.mutedColor() })
-        .offset({ x: 1.5, y: 0 });
-      Column()
-        .width(1.2)
-        .height(4.5)
-        .backgroundColor(this.mutedColor())
-        .offset({ x: 4.4, y: 4.2 });
-    }
-    .width(10)
-    .height(10);
+    NativeIcon({ name: NativeIcons.PIN, glyphSize: 11, color: this.mutedColor() });
   }
 
-  /** Working is a dashed ring, Waiting a ring with an inset dot; both read as icon only. */
+  /** The status glyph: dashed ring while working, check when done, and so on. */
   @Builder
-  private StatusDot() {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(10)
-        .height(10)
-        .borderRadius(5)
-        .border({ width: 1.4, color: this.badgeColor() });
-      if (this.statusKind() === 'waiting') {
-        Column()
-          .width(4)
-          .height(4)
-          .borderRadius(2)
-          .backgroundColor(this.badgeColor());
-      }
-    }
-    .width(12)
-    .height(12);
+  private StatusGlyph() {
+    NativeIcon({ name: resolveStatusIconName(this.statusKind()), glyphSize: 13, color: this.badgeColor() });
   }
 
   /** The project badge is a rounded square, like the iOS row. */
@@ -450,34 +447,6 @@ export struct ThreadListRowCard {
     .opacity(faded ? 0.4 : 1);
   }
 
-  /** A green tick marks the Done badge, like the iOS row. */
-  @Builder
-  private CheckGlyph() {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(12)
-        .height(12)
-        .borderRadius(6)
-        .border({ width: 1.4, color: this.badgeColor() });
-      Column()
-        .width(5)
-        .height(1.4)
-        .borderRadius(1)
-        .backgroundColor(this.badgeColor())
-        .rotate({ angle: 45 })
-        .offset({ x: -1.2, y: 0.6 });
-      Column()
-        .width(7)
-        .height(1.4)
-        .borderRadius(1)
-        .backgroundColor(this.badgeColor())
-        .rotate({ angle: -45 })
-        .offset({ x: 1.2, y: -0.6 });
-    }
-    .width(14)
-    .height(14);
-  }
-
   /** Trailing slot: pin, badge or time. Fixed width keeps the title clear of it. */
   @Builder
   private TrailingSlot() {
@@ -486,7 +455,7 @@ export struct ThreadListRowCard {
         this.PinGlyph();
       }
       if (this.trailing().showStatusIcon) {
-        this.StatusDot();
+        this.StatusGlyph();
         if (this.trailing().timeText.length > 0) {
           Text(this.trailing().timeText)
             .fontSize(12)
@@ -494,9 +463,7 @@ export struct ThreadListRowCard {
             .fontColor(this.badgeColor());
         }
       } else if (this.trailing().showBadge) {
-        if (this.statusKind() === 'done') {
-          this.CheckGlyph();
-        }
+        this.StatusGlyph();
         Text(this.trailing().badgeLabel)
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
@@ -533,10 +500,15 @@ export struct ThreadListRowCard {
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
-      if (this.hasProvider()) {
-        Row() {
+      if (this.hostLabel().length > 0 || this.hasProvider()) {
+        Row({ space: 6 }) {
+          if (this.hostLabel().length > 0) {
+            this.HostLine();
+          }
           Blank();
-          this.ProviderLine();
+          if (this.hasProvider()) {
+            this.ProviderLine();
+          }
         }
         .width('100%');
       }
@@ -604,6 +576,8 @@ export struct ThreadListRowCard {
       .width('100%')
       .alignItems(VerticalAlign.Top);
 
+      // The second line pairs the host on the left with the provider on the right,
+      // like the iOS row; a failure replaces the host with its error text.
       Row({ space: 6 }) {
         if ((this.rawStatusKind() === 'failed' || this.rawStatusKind() === 'limited') && this.lastErrorText().length > 0) {
           Text(this.lastErrorText())
@@ -612,6 +586,11 @@ export struct ThreadListRowCard {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
+        } else if (this.hostLabel().length > 0) {
+          Row() {
+            this.HostLine();
+          }
+          .layoutWeight(1);
         } else {
           Blank();
         }
@@ -635,6 +614,57 @@ export struct ThreadListRowCard {
       return IosTheme.DRAWER_BG;
     }
     return IosTheme.SCREEN_BG;
+  }
+
+  @Builder
+  private RowContextMenu() {
+    Menu() {
+      MenuItem({ content: this.isPinned() ? 'Unpin' : 'Pin' })
+        .onClick(() => {
+          if (this.isPinned()) {
+            this.onUnpin();
+          } else {
+            this.onPin();
+          }
+        });
+      MenuItem({ content: this.isSettled() ? 'Unsettle' : 'Settle' })
+        .onClick(() => {
+          if (this.isSettled()) {
+            this.onUnsettle();
+          } else {
+            this.onSettle();
+          }
+        });
+      MenuItem({ content: this.isSnoozed() ? 'Wake' : 'Snooze' })
+        .onClick(() => {
+          if (this.isSnoozed()) {
+            this.onUnsnooze();
+          } else {
+            this.onOpenSnooze();
+          }
+        });
+      MenuItem({ content: 'Mark unread' })
+        .onClick(() => {
+          this.onMarkUnread();
+        });
+      MenuItem({ content: 'Rename' })
+        .onClick(() => {
+          this.onOpenRename();
+        });
+      MenuItem({ content: 'Regenerate title' })
+        .onClick(() => {
+          this.onRegenerateTitle();
+        });
+      MenuItem({ content: 'Archive' })
+        .onClick(() => {
+          this.onArchive();
+        });
+      MenuItem({ content: 'Delete' })
+        .contentFontColor(IosTheme.DANGER_FG)
+        .onClick(() => {
+          this.onRequestDelete();
+        });
+    }
   }
 
   build() {
@@ -662,6 +692,188 @@ export struct ThreadListRowCard {
     .clip(this.isSidebarPane())
     .backgroundColor(this.rowBackground())
     .opacity(this.metadata !== null && this.metadata.recede && !this.selected ? 0.55 : 1)
+    .bindContextMenu(this.RowContextMenu, ResponseType.LongPress)
+    .onClick(() => {
+      this.onSelect();
+    });
+  }
+}
+
+@Component
+export struct UnsentDraftRowCard {
+  @Prop draft: UnsentTaskDraft | null = null;
+  @Prop fallbackHostLabel: string = '';
+  @Prop pane: string = 'screen';
+  @Prop showTrailingDivider: boolean = true;
+
+  onSelect: () => void = (): void => {};
+  onDiscard: () => void = (): void => {};
+
+  private isSidebarPane(): boolean {
+    return this.pane === 'sidebar';
+  }
+
+  private projectTitle(): string {
+    return this.draft !== null ? this.draft.projectTitle.trim() : '';
+  }
+
+  private previewText(): string {
+    if (this.draft === null) {
+      return '';
+    }
+    const text: string = this.draft.text.trim();
+    if (text.length > 0) {
+      return text;
+    }
+    const project: string = this.projectTitle();
+    return project.length > 0 ? project : 'Untitled draft';
+  }
+
+  private avatarSeed(): string {
+    const project: string = this.projectTitle();
+    return project.length > 0 ? project : 'Draft';
+  }
+
+  private avatarInitial(): string {
+    const seed: string = this.avatarSeed().trim();
+    return seed.length > 0 ? seed.substring(0, 1).toUpperCase() : 'D';
+  }
+
+  private hostLabel(): string {
+    return this.fallbackHostLabel.trim();
+  }
+
+  private timeText(): string {
+    if (this.draft === null || this.draft.updatedAtMs <= 0) {
+      return '';
+    }
+    return formatRelativeTimeLabel(new Date(this.draft.updatedAtMs).toISOString());
+  }
+
+  private rowPadding(): Padding {
+    if (this.isSidebarPane()) {
+      return {
+        left: IosTheme.SIDEBAR_CARD_PADDING_H,
+        right: IosTheme.SIDEBAR_CARD_PADDING_H,
+        top: IosTheme.SIDEBAR_CARD_PADDING_V,
+        bottom: IosTheme.SIDEBAR_CARD_PADDING_V,
+      };
+    }
+    return {
+      left: IosTheme.LIST_HORIZONTAL_PADDING,
+      right: IosTheme.LIST_HORIZONTAL_PADDING,
+      top: IosTheme.ROW_VERTICAL_PADDING,
+      bottom: IosTheme.ROW_VERTICAL_PADDING,
+    };
+  }
+
+  @Builder
+  private DraftContextMenu() {
+    Menu() {
+      MenuItem({ content: 'Discard draft' })
+        .contentFontColor(IosTheme.DANGER_FG)
+        .onClick(() => {
+          this.onDiscard();
+        });
+    }
+  }
+
+  build() {
+    Column() {
+      Column({ space: 4 }) {
+        Row({ space: IosTheme.PROJECT_ICON_GAP }) {
+          Column() {
+            Stack({ alignContent: Alignment.Center }) {
+              Text(this.avatarInitial())
+                .fontSize(11)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(resolveAvatarTextColor(this.avatarSeed()));
+            }
+            .width(IosTheme.PROJECT_ICON_SIZE)
+            .height(IosTheme.PROJECT_ICON_SIZE)
+            .borderRadius(6)
+            .backgroundColor(resolveAvatarBgColor(this.avatarSeed()));
+          }
+          .height(22)
+          .justifyContent(FlexAlign.Center);
+
+          Text(this.previewText())
+            .fontSize(16)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG : IosTheme.FOREGROUND)
+            .lineHeight(22)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
+
+          Row({ space: 4 }) {
+            NativeIcon({ name: NativeIcons.COMPOSE, glyphSize: 13, color: IosTheme.AMBER });
+            Text('Draft')
+              .fontSize(12)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(IosTheme.AMBER);
+          }
+          .height(22)
+          .alignItems(VerticalAlign.Center);
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top);
+
+        if (this.hostLabel().length > 0 || this.projectTitle().length > 0 || this.timeText().length > 0) {
+          Row({ space: 6 }) {
+            if (this.hostLabel().length > 0) {
+              Row({ space: 5 }) {
+                NativeIcon({
+                  name: NativeIcons.HOST,
+                  glyphSize: 12,
+                  color: this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_TERTIARY,
+                });
+                Text(this.hostLabel())
+                  .fontSize(12)
+                  .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_TERTIARY)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ maxWidth: 180 });
+              }
+              .alignItems(VerticalAlign.Center);
+            } else if (this.projectTitle().length > 0) {
+              Text(this.projectTitle())
+                .fontSize(12)
+                .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_TERTIARY)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
+            Blank();
+            if (this.timeText().length > 0) {
+              Text(this.timeText())
+                .fontSize(12)
+                .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_TERTIARY);
+            }
+          }
+          .width('100%')
+          .padding({ left: IosTheme.PROJECT_ICON_SIZE + IosTheme.PROJECT_ICON_GAP });
+        }
+      }
+      .width('100%')
+      .constraintSize({ minHeight: this.isSidebarPane() ? IosTheme.SIDEBAR_ROW_MIN_HEIGHT : IosTheme.CARD_ROW_MIN_HEIGHT })
+      .padding(this.rowPadding());
+
+      if (this.showTrailingDivider && !this.isSidebarPane()) {
+        Row() {
+          Divider()
+            .strokeWidth('1px')
+            .color(IosTheme.BORDER_SUBTLE)
+            .width('100%');
+        }
+        .width('100%')
+        .padding({ left: IosTheme.LIST_HORIZONTAL_PADDING });
+      }
+    }
+    .width('100%')
+    .borderRadius(this.isSidebarPane() ? IosTheme.SIDEBAR_CARD_RADIUS : 0)
+    .clip(this.isSidebarPane())
+    .backgroundColor(this.isSidebarPane() ? IosTheme.DRAWER_BG : IosTheme.SCREEN_BG)
+    .bindContextMenu(this.DraftContextMenu, ResponseType.LongPress)
     .onClick(() => {
       this.onSelect();
     });

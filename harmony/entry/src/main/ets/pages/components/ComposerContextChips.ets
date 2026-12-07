@@ -13,6 +13,8 @@ export interface ComposerContextChipItem {
 @Component
 export struct ComposerContextChips {
   @Prop chips: ComposerContextChipItem[] = [];
+  /** False while the owning composer is committing a send; a delete must not race it. */
+  @Prop canRemove: boolean = true;
 
   onPressChip: (chip: ComposerContextChipItem) => void = (_chip: ComposerContextChipItem): void => {};
   onRemoveChip: (chip: ComposerContextChipItem) => void = (_chip: ComposerContextChipItem): void => {};
@@ -53,7 +55,7 @@ export struct ComposerContextChips {
                   .constraintSize({ maxWidth: 180 })
                   .textOverflow({ overflow: TextOverflow.Ellipsis });
 
-                if (chip.removable === true) {
+                if (chip.removable === true && this.canRemove) {
                   Text('✕')
                     .fontSize(10)
                     .fontWeight(FontWeight.Bold)

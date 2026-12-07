@@ -1,4 +1,5 @@
 import { IosTheme } from './IosTheme';
+import { NativeIcon, NativeIcons } from './NativeIcons';
 
 @Component
 export struct ComposerAttachmentButton {
@@ -10,11 +11,7 @@ export struct ComposerAttachmentButton {
   onPickFiles: () => Promise<void> = async (): Promise<void> => {};
 
   private iconSize(): number {
-    return this.usesLargeControls ? 24 : 20;
-  }
-
-  private strokeWidth(): number {
-    return this.usesLargeControls ? 2.0 : 1.8;
+    return this.usesLargeControls ? 22 : 18;
   }
 
   private buildAttachmentMenu(): MenuElement[] {
@@ -34,28 +31,10 @@ export struct ComposerAttachmentButton {
     return items;
   }
 
-  @Builder
-  private PlusGlyph() {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(this.iconSize())
-        .height(this.strokeWidth())
-        .borderRadius(1)
-        .backgroundColor(IosTheme.FOREGROUND);
-      Column()
-        .width(this.strokeWidth())
-        .height(this.iconSize())
-        .borderRadius(1)
-        .backgroundColor(IosTheme.FOREGROUND);
-    }
-    .width(this.iconSize())
-    .height(this.iconSize());
-  }
-
   build() {
     if (!this.disabled && this.supportsFiles) {
       Row() {
-        this.PlusGlyph();
+        NativeIcon({ name: NativeIcons.PLUS, glyphSize: this.iconSize(), color: IosTheme.FOREGROUND });
       }
       .width(44)
       .height(44)
@@ -65,7 +44,7 @@ export struct ComposerAttachmentButton {
       .bindMenu(this.buildAttachmentMenu());
     } else {
       Row() {
-        this.PlusGlyph();
+        NativeIcon({ name: NativeIcons.PLUS, glyphSize: this.iconSize(), color: IosTheme.FOREGROUND });
       }
       .width(44)
       .height(44)

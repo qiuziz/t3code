@@ -428,7 +428,7 @@ export struct ModelPickerSheet {
 
       // Search input: Find a model
       Row({ space: 8 }) {
-        TextInput({ placeholder: 'Find a model', text: this.searchQuery })
+        TextInput({ placeholder: 'Find a model', text: $$this.searchQuery })
           .layoutWeight(1)
           .height(38)
           .fontSize(14)
@@ -621,7 +621,8 @@ export struct ModelPickerSheet {
                 }
                 .width('100%');
               },
-              (group: ProviderGroupItem): string => group.providerKey,
+              (group: ProviderGroupItem): string =>
+                `${group.providerKey}|${this.searchQuery}|${this.favoritesOnly ? '1' : '0'}|${this.showLegacy ? '1' : '0'}|${this.isProviderCollapsed(group.providerKey) ? '1' : '0'}|${group.models.length}`,
             );
           }
 

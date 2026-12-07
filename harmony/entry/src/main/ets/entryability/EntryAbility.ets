@@ -4,6 +4,9 @@ import { window } from '@kit.ArkUI';
 
 const DOMAIN = 0x0000;
 const PENDING_PAIRING_KEY = 't3PendingPairingUrl';
+const APP_FOREGROUND_KEY = 't3AppForeground';
+const BACKGROUNDED_AT_KEY = 't3AppBackgroundedAtMs';
+const LAST_BACKGROUND_MS_KEY = 't3LastBackgroundMs';
 
 /** Reads `t3code://pair?pairingUrl=<encoded>`; the mobile app uses the same app link. */
 export function pairingUrlFromWant(want: Want): string {
@@ -46,6 +49,7 @@ function routePairingWant(want: Want): void {
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    AppStorage.setOrCreate(APP_FOREGROUND_KEY, true);
     routePairingWant(want);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
   }
@@ -77,12 +81,18 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
-    // Ability has brought to foreground
+    const backgroundedAtMs: number = AppStorage.get<number>(BACKGROUNDED_AT_KEY) ?? 0;
+    if (backgroundedAtMs > 0) {
+      AppStorage.setOrCreate(LAST_BACKGROUND_MS_KEY, Date.now() - backgroundedAtMs);
+      AppStorage.setOrCreate(BACKGROUNDED_AT_KEY, 0);
+    }
+    AppStorage.setOrCreate(APP_FOREGROUND_KEY, true);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
   }
 
   onBackground(): void {
-    // Ability has back to background
+    AppStorage.setOrCreate(BACKGROUNDED_AT_KEY, Date.now());
+    AppStorage.setOrCreate(APP_FOREGROUND_KEY, false);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
   }
 }

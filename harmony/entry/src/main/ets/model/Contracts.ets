@@ -72,12 +72,23 @@ interface WebSocketTicketWire {
   expiresAt: string;
 }
 
-interface MessageDispatchInput {
+/**
+ * `message.dispatch` delivery: send now, queue behind the active run, or steer it.
+ * `targetRunId` is set only for `steer_active`.
+ */
+export interface MessageDispatchMode {
+  type: string;
+  targetRunId?: string;
+}
+
+export interface MessageDispatchInput {
   threadId: string;
   text: string;
   commandId: string;
   messageId: string;
   attachments?: object[];
+  dispatchMode?: MessageDispatchMode;
+  modelSelection?: object;
 }
 
 interface MessageDispatchCommand {
@@ -90,10 +101,7 @@ interface MessageDispatchCommand {
   creationSource: string;
   attachments: object[];
   dispatchMode: MessageDispatchMode;
-}
-
-interface MessageDispatchMode {
-  type: string;
+  modelSelection?: object;
 }
 
 export function decodeEnvironmentDescriptor(raw: object): ExecutionEnvironmentDescriptor {
@@ -154,6 +162,9 @@ export function decodeThreadStreamItem(raw: object): ThreadStreamItem {
 }
 
 export function buildMessageDispatchCommand(input: MessageDispatchInput): object {
+  const mode: MessageDispatchMode = input.dispatchMode !== undefined
+    ? input.dispatchMode
+    : { type: 'start_immediately' };
   const command: MessageDispatchCommand = {
     type: 'message.dispatch',
     commandId: input.commandId,
@@ -163,8 +174,11 @@ export function buildMessageDispatchCommand(input: MessageDispatchInput): object
     createdBy: 'user',
     creationSource: 'mobile',
     attachments: input.attachments !== undefined ? input.attachments : [],
-    dispatchMode: { type: 'start_immediately' },
+    dispatchMode: mode,
   };
+  if (input.modelSelection !== undefined) {
+    command.modelSelection = input.modelSelection;
+  }
   return command;
 }
 

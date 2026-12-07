@@ -39,7 +39,6 @@ export function formatErrorMessage(caught: Object): string {
 export function isThreadActiveStatus(status: string): boolean {
   return (
     status === 'preparing' ||
-    status === 'queued' ||
     status === 'starting' ||
     status === 'running' ||
     status === 'waiting'

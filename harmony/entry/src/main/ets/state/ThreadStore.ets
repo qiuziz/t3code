@@ -1,28 +1,31 @@
-import { EnvironmentApi } from '../net/EnvironmentApi';
+import { EnvironmentApi, ThreadHistoryItem, ThreadHistoryPage } from '../net/EnvironmentApi';
 import { RpcClient, RpcSubscription } from '../rpc/RpcClient';
 import { EMPTY_PAYLOAD } from '../rpc/RpcFrame';
 import {
+  MessageDispatchMode,
   ShellStreamItem,
   ShellThreadSummary,
   ThreadStreamItem,
   buildMessageDispatchCommand,
 } from '../model/Contracts';
 import { randomUuidV4 } from '../net/Crypto';
-import { formatErrorMessage, isThreadActiveStatus } from '../model/ViewModels';
+import { formatErrorMessage } from '../model/ViewModels';
 
 const METHOD_SUBSCRIBE_SHELL: string = 'orchestration.subscribeShell';
 const METHOD_SUBSCRIBE_THREAD: string = 'orchestration.subscribeThread';
 const METHOD_GET_OLDER_SETTLED_THREADS: string = 'orchestration.getOlderSettledThreads';
 const METHOD_DISPATCH_COMMAND: string = 'orchestration.dispatchCommand';
-const METHOD_FORCE_STOP_THREAD: string = 'orchestration.forceStopThread';
 const METHOD_LAUNCH_THREAD: string = 'orchestration.launchThread';
-/** Older messages are only reachable once the HTTP history endpoint is wired in. */
-const HISTORY_PAGING_SUPPORTED: boolean = false;
+/** Long command output is withheld from the feed; this reads the full item on demand. */
+const METHOD_GET_TURN_ITEM: string = 'orchestration.getTurnItem';
+const TURN_ITEM_DETAIL_TIMEOUT_MS: number = 10000;
 // The only wire route to the provider + model catalog; `server.getSettings` has no models.
 const METHOD_GET_CONFIG: string = 'server.getConfig';
 const METHOD_ENSURE_SCRATCH: string = 'projects.ensureScratch';
 // OrchestrationV2GetOlderSettledThreadsInput caps `limit` at 50.
 const OLDER_SETTLED_PAGE_SIZE: number = 50;
+// Bodies of a history page are read in small batches, not all at once.
+const HISTORY_HYDRATE_BATCH_SIZE: number = 8;
 
 export interface ThreadSummary {
   id: string;
@@ -34,6 +37,7 @@ export interface ThreadSummary {
   environmentId: string;
   environmentLabel: string;
   branch: string;
+  worktreePath?: string;
   /** The provider instance the thread runs on; empty when the shell named none. */
   providerInstanceId: string;
   pinnedAt: string;
@@ -62,11 +66,21 @@ export interface ThreadSummary {
   hasActionableProposedPlan: boolean;
 }
 
+export interface ProjectScriptSummary {
+  id: string;
+  name: string;
+  command: string;
+  icon: string;
+  runOnWorktreeCreate: boolean;
+  runOnSettle: boolean;
+}
+
 /** A project the shell snapshot lists; mirrors `OrchestrationProjectShell`. */
 export interface ProjectSummary {
   id: string;
   title: string;
   workspaceRoot: string;
+  scripts: ProjectScriptSummary[];
 }
 
 export interface ProviderOptionSelection {
@@ -119,9 +133,19 @@ export interface LaunchThreadInput {
   runtimeMode?: string;
   interactionMode?: string;
   workspaceStrategy?: LaunchThreadWorkspaceStrategy;
+  /**
+   * Draft workspace fields; used only when `workspaceStrategy` is absent. Local
+   * mode keeps the checkout (or an existing worktree); worktree mode creates one
+   * from `branch` as its base ref.
+   */
+  workspaceMode?: string;
+  branch?: string;
+  worktreePath?: string;
+  startFromOrigin?: boolean;
+  attachments?: object[];
 }
 
-export type ThreadMessageRole = 'user' | 'assistant' | 'system' | 'reasoning';
+export type ThreadMessageRole = 'user' | 'assistant' | 'system' | 'reasoning' | 'work';
 
 export interface ThreadMessage {
   id: string;
@@ -131,7 +155,130 @@ export interface ThreadMessage {
   /** When the message last changed; absent on optimistic sends. */
   updatedAt?: string;
   pending: boolean;
+  /** Official turn-item type for a work row (`command_execution`, `dynamic_tool`, ...). */
+  itemType?: string;
+  /** The thread the turn item belongs to; inherited rows read from their source thread. */
+  sourceThreadId?: string;
+  /** Official run id; work rows with one run id fold together. */
+  runId?: string;
+  /** Official turn-item lifecycle status. */
+  status?: string;
+  /** Official run start stamp (`workStartedAt` before `startedAt`); never guessed. */
+  runStartedAt?: string;
+  /** Official run completion stamp; absent while the run is unsettled. */
+  runCompletedAt?: string;
+  /** Official run status, so the feed can fold a settled run without asking again. */
+  runStatus?: string;
+  /** Official detail (command output, tool input/output, diff, search results). */
+  detail?: string;
+  /** The wire withheld the detail; the feed must not invent one. */
+  detailOmitted?: boolean;
+  /** Official file-change line counts. */
+  additions?: number;
+  deletions?: number;
+  /** The message's ChatAttachment rows, as the wire sent them; absent on older rows. */
+  attachments?: ThreadAttachment[];
 }
+
+/** `packages/contracts` ChatAttachment, as the feed needs it. */
+export interface ThreadAttachment {
+  type: string;
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+/** A selectable approval outcome the server offered; absent options fall back to defaults. */
+export interface ApprovalOptionView {
+  decision: string;
+  label: string;
+  warning: string;
+}
+
+export interface UserInputOptionView {
+  label: string;
+  description: string;
+  value: string;
+  preview: string;
+}
+
+export interface UserInputQuestionView {
+  id: string;
+  header: string;
+  question: string;
+  options: UserInputOptionView[];
+  multiSelect: boolean;
+  allowCustomAnswer: boolean;
+  initialAnswer: string;
+  required: boolean;
+}
+
+/**
+ * One open request the run is waiting on. `category` is `approval` or `user_input`;
+ * an approval carries prompt/command/options, a user input carries questions.
+ */
+export interface PendingRuntimeRequestView {
+  requestId: string;
+  nodeId: string;
+  /** Wire kind (`command`, `file-change`, `user_input`, ...). */
+  kind: string;
+  /** `approval` | `user_input`. */
+  category: string;
+  status: string;
+  createdAt: string;
+  /** `live` | `message` | `not_resumable`. */
+  responseCapability: string;
+  supportsFeedback: boolean;
+  dismissible: boolean;
+  title: string;
+  prompt: string;
+  /** The command an approval asks to run; empty for other approvals. */
+  command: string;
+  reason: string;
+  appName: string;
+  options: ApprovalOptionView[];
+  questions: UserInputQuestionView[];
+}
+
+export interface TodoStepView {
+  id: string;
+  text: string;
+  status: string;
+}
+
+export interface ProposedPlanView {
+  id: string;
+  runId: string;
+  nodeId: string;
+  status: string;
+  markdown: string;
+  steps: TodoStepView[];
+  explanation: string;
+}
+
+export interface QueuedRunView {
+  runId: string;
+  messageId: string;
+  ordinal: number;
+  queuePosition: number;
+  status: string;
+  held: boolean;
+  requestedAt: string;
+  text: string;
+}
+
+export interface CommandExecutionItemView {
+  itemId: string;
+  label: string;
+  status: string;
+}
+
+/** The ways the composer can deliver a message while a run is active. */
+export type SendMessageMode = 'default' | 'queue' | 'steer';
+
+/** The approval outcomes the contract defines. */
+export type ApprovalDecision = 'accept' | 'acceptForSession' | 'acceptAlways' | 'decline' | 'cancel';
 
 interface SubscribeShellPayload {
   requestCompletionMarker: boolean;
@@ -146,8 +293,92 @@ interface SubscribeThreadPayload {
   acceptBoundedSnapshot: boolean;
 }
 
-interface ForceStopThreadPayload {
+interface ThreadStopCommand {
+  type: string;
+  commandId: string;
   threadId: string;
+}
+
+/** The extra fields a thread command may carry, beyond type/commandId/threadId. */
+interface ThreadCommandExtra {
+  reason?: string;
+  snoozedUntil?: string;
+  title?: string;
+  regenerateTitle?: boolean;
+}
+
+/** A thread command and the optional fields its contract names. */
+interface ThreadCommand {
+  type: string;
+  commandId: string;
+  threadId: string;
+  reason?: string;
+  snoozedUntil?: string;
+  title?: string;
+  regenerateTitle?: boolean;
+}
+
+interface ThreadForkSourcePoint {
+  type: string;
+  runId?: string;
+}
+
+interface ThreadForkCommand {
+  type: string;
+  commandId: string;
+  createdBy: string;
+  creationSource: string;
+  sourceThreadId: string;
+  targetThreadId: string;
+  sourcePoint: ThreadForkSourcePoint;
+}
+
+interface QueuedMessagePromoteCommand {
+  type: string;
+  commandId: string;
+  threadId: string;
+  queuedRunId: string;
+  targetRunId: string;
+}
+
+interface QueuedRunCommand {
+  type: string;
+  commandId: string;
+  threadId: string;
+  runId: string;
+}
+
+interface QueuedRunEditCommand {
+  type: string;
+  commandId: string;
+  threadId: string;
+  runId: string;
+  text: string;
+}
+
+interface RuntimeRequestRespondCommand {
+  type: string;
+  commandId: string;
+  threadId: string;
+  requestId: string;
+  decision?: string;
+  feedback?: string;
+  answers?: Record<string, Object>;
+}
+
+interface UserInputDismissCommand {
+  type: string;
+  commandId: string;
+  threadId: string;
+  requestId: string;
+}
+
+interface RunInterruptCommand {
+  type: string;
+  commandId: string;
+  threadId: string;
+  runId: string;
+  holdQueue: boolean;
 }
 
 interface LaunchThreadPayload {
@@ -208,6 +439,7 @@ interface RawShellThread {
   interactionMode?: string;
   lineage?: RawThreadLineage;
   branch?: string | null;
+  worktreePath?: string | null;
   pinnedAt?: string | null;
   settledOverride?: string | null;
   settledAt?: string | null;
@@ -237,6 +469,15 @@ interface RawPendingRuntimeRequest {
   createdAt?: string;
 }
 
+interface RawProjectScript {
+  id?: string;
+  name?: string;
+  command?: string;
+  icon?: string;
+  runOnWorktreeCreate?: boolean;
+  runOnSettle?: boolean;
+}
+
 interface RawShellProject {
   id?: string;
   title?: string;
@@ -245,6 +486,8 @@ interface RawShellProject {
   environmentLabel?: string;
   archivedAt?: string | null;
   defaultModelSelection?: object | null;
+  defaultThreadEnvMode?: string | null;
+  scripts?: RawProjectScript[];
 }
 
 interface RawShellSnapshot {
@@ -330,6 +573,9 @@ interface RawModelPreferencesEntry {
 
 interface RawProjectOverrideEntry {
   providerInstances?: Record<string, RawProviderInstanceEntry>;
+  defaultThreadEnvMode?: string | null;
+  newWorktreesStartFromOrigin?: boolean;
+  defaultProjectScripts?: RawProjectScript[];
 }
 
 interface RawServerSettingsEntry {
@@ -337,11 +583,25 @@ interface RawServerSettingsEntry {
   projectSettingsOverrides?: Record<string, RawProjectOverrideEntry>;
   // Null means "never configured"; defaults fill missing keys, not null.
   providerModelPreferences?: Record<string, RawModelPreferencesEntry> | null;
+  defaultThreadEnvMode?: string | null;
+  newWorktreesStartFromOrigin?: boolean;
+  defaultProjectScripts?: RawProjectScript[];
+  projectScriptOverrides?: Record<string, RawProjectScript[] | null>;
+  projectSettingsFolded?: boolean;
 }
 
 interface RawServerConfigEntry {
   providers?: RawProviderEntry[];
   settings?: RawServerSettingsEntry;
+  environment?: RawStopEnvironment;
+}
+
+interface RawStopEnvironment {
+  capabilities?: RawStopCapabilities;
+}
+
+interface RawStopCapabilities {
+  threadStop?: boolean;
 }
 
 interface RawShellStreamItem {
@@ -368,6 +628,17 @@ interface RawConversationMessage {
   streaming?: boolean;
   createdAt?: string;
   updatedAt?: string;
+  runId?: string | null;
+  attachments?: object[];
+}
+
+/** `packages/contracts` ChatAttachment, as the wire carries it. */
+interface RawChatAttachment {
+  type?: string;
+  id?: string;
+  name?: string;
+  mimeType?: string;
+  sizeBytes?: number;
 }
 
 interface RawFailureInfo {
@@ -376,15 +647,57 @@ interface RawFailureInfo {
 
 interface RawTurnItem {
   id?: string;
+  threadId?: string;
   type?: string;
   messageId?: string;
   text?: string;
   markdown?: string;
   message?: string;
+  title?: string | null;
   streaming?: boolean;
   createdAt?: string;
   updatedAt?: string;
   failure?: RawFailureInfo;
+  runId?: string | null;
+  status?: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  ordinal?: number;
+  input?: Object;
+  output?: Object;
+  outputOmitted?: boolean;
+  outputIndicatesFailure?: boolean;
+  exitCode?: number;
+  additions?: number;
+  deletions?: number;
+  fileName?: string;
+  diffStr?: string;
+  pattern?: string;
+  patterns?: string[];
+  results?: object[];
+  toolName?: string | null;
+  requestId?: string;
+  requestKind?: string;
+  prompt?: string;
+  reason?: string;
+  appName?: string;
+  options?: RawApprovalOption[];
+  questions?: RawUserInputQuestion[];
+  responseMode?: string;
+  nodeId?: string | null;
+  attachments?: object[];
+}
+
+interface RawFileSearchResult {
+  fileName?: string;
+  line?: number;
+  column?: number;
+}
+
+interface RawWebSearchResult {
+  title?: string;
+  url?: string;
+  snippet?: string;
 }
 
 interface RawProjectedTurnItem {
@@ -395,12 +708,106 @@ interface RawProjectedTurnItem {
 interface RawRunRecord {
   id?: string;
   status?: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  workStartedAt?: string;
+  /** The queued seat this run holds; absent for a run that already started. */
+  queuePosition?: number | null;
+  /** True while the queue waits for the user to resume it. */
+  queueHeld?: boolean;
+  /** The message that started this run; queued runs show it as their summary. */
+  userMessageId?: string;
+  ordinal?: number;
+  requestedAt?: string;
+}
+
+/** `packages/contracts` OrchestrationV2RuntimeRequest, as the wire carries it. */
+interface RawRuntimeRequest {
+  id?: string;
+  nodeId?: string;
+  kind?: string;
+  status?: string;
+  responseCapability?: RawRuntimeRequestCapability;
+  createdAt?: string;
+  decision?: string;
+  feedback?: string;
+}
+
+interface RawRuntimeRequestCapability {
+  type?: string;
+  supportsFeedback?: boolean;
+  reason?: string;
+}
+
+/** `packages/contracts` OrchestrationV2UserInputQuestion, as the wire carries it. */
+interface RawUserInputQuestion {
+  id?: string;
+  header?: string;
+  question?: string;
+  options?: RawUserInputOption[];
+  multiSelect?: boolean;
+  allowCustomAnswer?: boolean;
+  initialAnswer?: string;
+  required?: boolean;
+}
+
+interface RawUserInputOption {
+  label?: string;
+  description?: string;
+  value?: string;
+  preview?: string;
+}
+
+/** `packages/contracts` ProviderApprovalOption, as the wire carries it. */
+interface RawApprovalOption {
+  decision?: string;
+  label?: string;
+  warning?: string;
+}
+
+/** `packages/contracts` OrchestrationV2PlanArtifact, as the wire carries it. */
+interface RawPlanArtifact {
+  id?: string;
+  threadId?: string;
+  runId?: string | null;
+  nodeId?: string;
+  kind?: string;
+  status?: string;
+  markdown?: string;
+  steps?: RawPlanStep[];
+  explanation?: string;
+}
+
+interface RawPlanStep {
+  id?: string;
+  text?: string;
+  status?: string;
+}
+
+/** The approval and question turn items a runtime request points at. */
+interface RawRequestTurnItem {
+  type?: string;
+  requestId?: string;
+  nodeId?: string;
+  requestKind?: string;
+  prompt?: string;
+  reason?: string;
+  title?: string | null;
+  appName?: string;
+  command?: string;
+  options?: RawApprovalOption[];
+  questions?: RawUserInputQuestion[];
+  responseMode?: string;
 }
 
 interface RawAppThread {
   id?: string;
   title?: string;
   status?: string;
+  worktreePath?: string | null;
+  branch?: string | null;
+  archivedAt?: string | null;
+  deletedAt?: string | null;
 }
 
 interface RawThreadProjection {
@@ -409,9 +816,28 @@ interface RawThreadProjection {
   visibleTurnItems?: RawProjectedTurnItem[];
   turnItems?: RawTurnItem[];
   runs?: RawRunRecord[];
+  runtimeRequests?: RawRuntimeRequest[];
+  plans?: RawPlanArtifact[];
+  checkpoints?: RawCheckpoint[];
+  /** The queue waits for the user; the composer offers Resume instead of sending. */
+  queuePaused?: boolean;
   projection?: RawThreadProjection;
   historyCursor?: string | null;
   hasMoreHistory?: boolean;
+}
+
+interface RawCheckpoint {
+  id?: string;
+  runId?: string | null;
+  status?: string;
+  capturedAt?: string;
+  /** The run ordinal the checkpoint belongs to; the turn a diff counts up to. */
+  appRunOrdinal?: number | null;
+  ordinalWithinScope?: number;
+}
+
+interface RawThreadTranscript {
+  items?: RawProjectedTurnItem[];
 }
 
 interface RawThreadStreamItem {
@@ -423,6 +849,23 @@ interface RawThreadStreamItem {
   event?: object;
   historyCursor?: string | null;
   hasMoreHistory?: boolean;
+}
+
+interface TurnItemDetailInput {
+  threadId: string;
+  itemId: string;
+  /** The row revision the caller holds; the server ignores it, stale replies are dropped locally. */
+  revision: string;
+}
+
+interface TurnItemDetailResult {
+  item?: RawTurnItem | null;
+}
+
+export interface ThreadTurnItemDetailOutcome {
+  /** `applied` | `missing` | `stale` | `error` | `unavailable`. */
+  status: string;
+  message?: string;
 }
 
 interface RawDomainEvent {
@@ -478,7 +921,7 @@ function safeBool(value: boolean | undefined): boolean {
   return value === true;
 }
 
-function safeInt(value: number | undefined): number {
+function safeInt(value: number | null | undefined): number {
   return typeof value === 'number' ? value : 0;
 }
 
@@ -517,6 +960,7 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
     environmentId: project !== undefined ? safeString(project.environmentId) : '',
     environmentLabel: project !== undefined ? safeString(project.environmentLabel) : '',
     branch: safeString(raw.branch),
+    worktreePath: safeString(raw.worktreePath),
     providerInstanceId: safeString(raw.providerInstanceId),
     pinnedAt: safeString(raw.pinnedAt),
     settledOverride: safeString(raw.settledOverride),
@@ -545,6 +989,22 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
   };
 }
 
+/** Copies the optional command fields onto the command the server reads. */
+function applyThreadCommandExtra(command: ThreadCommand, extra: ThreadCommandExtra): void {
+  if (extra.reason !== undefined) {
+    command.reason = extra.reason;
+  }
+  if (extra.snoozedUntil !== undefined) {
+    command.snoozedUntil = extra.snoozedUntil;
+  }
+  if (extra.title !== undefined) {
+    command.title = extra.title;
+  }
+  if (extra.regenerateTitle !== undefined) {
+    command.regenerateTitle = extra.regenerateTitle;
+  }
+}
+
 function compareIsoDesc(left: string, right: string): number {
   const leftMs: number = Date.parse(left);
   const rightMs: number = Date.parse(right);
@@ -564,15 +1024,321 @@ function normalizeMessageRole(raw: string | undefined): ThreadMessageRole {
   return 'assistant';
 }
 
+const WORK_DETAIL_MAX_LENGTH: number = 4000;
+
+function stringifyWorkValue(value: Object | undefined): string {
+  if (value === undefined || value === null) {
+    return '';
+  }
+  if (typeof value === 'string') {
+    return value.toString();
+  }
+  try {
+    const encoded: string | undefined = JSON.stringify(value);
+    return typeof encoded === 'string' ? encoded : '';
+  } catch (_caught) {
+    return '';
+  }
+}
+
+/** History can carry megabytes of tool output; cap the copy the feed keeps. */
+function capWorkDetail(text: string): string {
+  if (text.length <= WORK_DETAIL_MAX_LENGTH) {
+    return text;
+  }
+  return `${text.substring(0, WORK_DETAIL_MAX_LENGTH)}\n…`;
+}
+
+function formatFileSearchResults(rawResults: object[] | undefined): string {
+  if (!Array.isArray(rawResults) || rawResults.length === 0) {
+    return '';
+  }
+  const lines: string[] = [];
+  for (let i: number = 0; i < rawResults.length && i < 100; i++) {
+    const result: RawFileSearchResult = rawResults[i] as RawFileSearchResult;
+    const fileName: string = typeof result.fileName === 'string' ? result.fileName : '';
+    if (fileName.length === 0) {
+      continue;
+    }
+    const line: string = typeof result.line === 'number' ? `:${result.line}` : '';
+    lines.push(`${fileName}${line}`);
+  }
+  return capWorkDetail(lines.join('\n'));
+}
+
+function formatWebSearchResults(rawResults: object[] | undefined): string {
+  if (!Array.isArray(rawResults) || rawResults.length === 0) {
+    return '';
+  }
+  const lines: string[] = [];
+  for (let i: number = 0; i < rawResults.length && i < 50; i++) {
+    const result: RawWebSearchResult = rawResults[i] as RawWebSearchResult;
+    const title: string = typeof result.title === 'string' ? result.title : '';
+    const url: string = typeof result.url === 'string' ? result.url : '';
+    const snippet: string = typeof result.snippet === 'string' ? result.snippet : '';
+    const heading: string = title.length > 0 ? title : url;
+    if (heading.length === 0 && snippet.length === 0) {
+      continue;
+    }
+    let block: string = heading;
+    if (title.length > 0 && url.length > 0) {
+      block = `${block}\n${url}`;
+    }
+    if (snippet.length > 0) {
+      block = block.length > 0 ? `${block}\n${snippet}` : snippet;
+    }
+    lines.push(block);
+  }
+  return capWorkDetail(lines.join('\n\n'));
+}
+
+/** Keeps only the timing a feed needs, so a long thread does not retain every run body. */
+function toRunRecord(raw: RawRunRecord): RawRunRecord | null {
+  const id: string = typeof raw.id === 'string' ? raw.id : '';
+  if (id.length === 0) {
+    return null;
+  }
+  const record: RawRunRecord = { id: id };
+  if (typeof raw.status === 'string') {
+    record.status = raw.status;
+  }
+  if (typeof raw.startedAt === 'string') {
+    record.startedAt = raw.startedAt;
+  }
+  if (typeof raw.completedAt === 'string') {
+    record.completedAt = raw.completedAt;
+  }
+  if (typeof raw.workStartedAt === 'string') {
+    record.workStartedAt = raw.workStartedAt;
+  }
+  if (typeof raw.queuePosition === 'number') {
+    record.queuePosition = raw.queuePosition;
+  }
+  if (raw.queueHeld === true) {
+    record.queueHeld = true;
+  }
+  if (typeof raw.userMessageId === 'string') {
+    record.userMessageId = raw.userMessageId;
+  }
+  if (typeof raw.ordinal === 'number') {
+    record.ordinal = raw.ordinal;
+  }
+  if (typeof raw.requestedAt === 'string') {
+    record.requestedAt = raw.requestedAt;
+  }
+  return record;
+}
+
+// Mirrors client-runtime threadExecution.ts: a waiting run is busy, but not interruptible.
+const WORKING_RUN_STATUSES: string[] = ['preparing', 'starting', 'running', 'waiting'];
+const INTERRUPTIBLE_RUN_STATUSES: string[] = ['preparing', 'starting', 'running'];
+
+/** A run that is working, not one that waits in the queue. */
+function isWorkingRunStatus(status: string): boolean {
+  return WORKING_RUN_STATUSES.indexOf(status) >= 0;
+}
+
+/** The run a Stop may target; a queued seat never is one, and neither is a waiting run. */
+function isInterruptibleRunStatus(status: string): boolean {
+  return INTERRUPTIBLE_RUN_STATUSES.indexOf(status) >= 0;
+}
+
+/** A queued seat is not a working status; the queue bar shows it while the feed stays idle. */
+function normalizeThreadDisplayStatus(status: string): string {
+  return status === 'queued' ? 'idle' : status;
+}
+
+/** The highest-ordinal run among `statuses`; a row without an id never wins. */
+function latestRunWithStatus(runs: RawRunRecord[], statuses: string[]): RawRunRecord | null {
+  let target: RawRunRecord | null = null;
+  let targetOrdinal: number = -1;
+  for (let i: number = 0; i < runs.length; i++) {
+    const run: RawRunRecord = runs[i];
+    const id: string = typeof run.id === 'string' ? run.id : '';
+    if (id.length === 0 || typeof run.status !== 'string' || statuses.indexOf(run.status) < 0) {
+      continue;
+    }
+    const ordinal: number = typeof run.ordinal === 'number' ? run.ordinal : i;
+    if (target === null || ordinal >= targetOrdinal) {
+      target = run;
+      targetOrdinal = ordinal;
+    }
+  }
+  return target;
+}
+
+/**
+ * The run a Stop targets: the highest-ordinal interruptible run. A queued seat waits
+ * its turn and never takes the running run's Stop, so Stop cannot interrupt it.
+ */
+function pickStopTargetRun(runs: RawRunRecord[]): RawRunRecord | null {
+  return latestRunWithStatus(runs, INTERRUPTIBLE_RUN_STATUSES);
+}
+
+/** Reads the wire's ChatAttachment list; a malformed row is dropped, never invented. */
+function toThreadAttachments(raw: object[] | undefined): ThreadAttachment[] {
+  const out: ThreadAttachment[] = [];
+  if (raw === undefined || raw.length === 0) {
+    return out;
+  }
+  for (let i: number = 0; i < raw.length; i++) {
+    const item: RawChatAttachment = raw[i] as RawChatAttachment;
+    const name: string = typeof item.name === 'string' ? item.name.trim() : '';
+    if (name.length === 0) {
+      continue;
+    }
+    out.push({
+      type: typeof item.type === 'string' && item.type.length > 0 ? item.type : 'file',
+      id: typeof item.id === 'string' ? item.id : name,
+      name: name,
+      mimeType: typeof item.mimeType === 'string' ? item.mimeType : '',
+      sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : 0,
+    });
+  }
+  return out;
+}
+
+function isActiveTurnItemStatus(status: string): boolean {
+  return status === 'pending' || status === 'running' || status === 'waiting';
+}
+
+/** Copies the official run stamps onto a row; missing fields stay missing. */
+function attachRunInfo(message: ThreadMessage, runMap: Map<string, RawRunRecord>): void {
+  const runId: string = message.runId !== undefined ? message.runId : '';
+  if (runId.length === 0) {
+    return;
+  }
+  const run: RawRunRecord | undefined = runMap.get(runId);
+  if (run === undefined) {
+    return;
+  }
+  let startedAt: string = '';
+  if (typeof run.workStartedAt === 'string' && run.workStartedAt.length > 0) {
+    startedAt = run.workStartedAt;
+  } else if (typeof run.startedAt === 'string') {
+    startedAt = run.startedAt;
+  }
+  if (startedAt.length > 0) {
+    message.runStartedAt = startedAt;
+  }
+  if (typeof run.completedAt === 'string' && run.completedAt.length > 0) {
+    message.runCompletedAt = run.completedAt;
+  }
+  if (typeof run.status === 'string' && run.status.length > 0) {
+    message.runStatus = run.status;
+  }
+}
+
+function isLiveTurnItemStatus(status: string): boolean {
+  return status === 'idle' || status === 'pending' || status === 'running' || status === 'waiting';
+}
+
+/** Mirrors client-runtime turnItemDetailRevision: every live item shares one revision. */
+function rawTurnItemDetailRevision(item: RawTurnItem): string {
+  const status: string = typeof item.status === 'string' ? item.status : '';
+  if (isLiveTurnItemStatus(status)) {
+    return 'live';
+  }
+  return typeof item.updatedAt === 'string' && item.updatedAt.length > 0 ? item.updatedAt : 'unknown';
+}
+
+function messageDetailRevision(message: ThreadMessage): string {
+  const status: string = message.status !== undefined ? message.status : '';
+  if (isLiveTurnItemStatus(status)) {
+    return 'live';
+  }
+  return message.updatedAt !== undefined && message.updatedAt.length > 0 ? message.updatedAt : 'unknown';
+}
+
+/**
+ * A reply may only replace a row that has not moved past it: a settled row never
+ * accepts a live reply, and an older timestamp never overwrites a newer one.
+ */
+function isStaleTurnItemDetail(item: RawTurnItem, current: ThreadMessage): boolean {
+  const responseRevision: string = rawTurnItemDetailRevision(item);
+  const currentRevision: string = messageDetailRevision(current);
+  if (responseRevision === currentRevision) {
+    return false;
+  }
+  if (currentRevision === 'live') {
+    return false;
+  }
+  if (responseRevision === 'live') {
+    return true;
+  }
+  if (currentRevision === 'unknown') {
+    return false;
+  }
+  if (responseRevision === 'unknown') {
+    return true;
+  }
+  const responseMs: number = Date.parse(responseRevision);
+  const currentMs: number = Date.parse(currentRevision);
+  if (Number.isNaN(responseMs) || Number.isNaN(currentMs)) {
+    return true;
+  }
+  return responseMs < currentMs;
+}
+
+/** Explicitly typed wire outcomes keep ArkTS from rejecting bare literals. */
+function detailOutcome(status: string): ThreadTurnItemDetailOutcome {
+  const outcome: ThreadTurnItemDetailOutcome = { status: status };
+  return outcome;
+}
+
+function detailErrorOutcome(message: string): ThreadTurnItemDetailOutcome {
+  const outcome: ThreadTurnItemDetailOutcome = { status: 'error', message: message };
+  return outcome;
+}
+
+function createWorkMessage(
+  rawItem: RawTurnItem,
+  itemType: string,
+  text: string,
+  createdAt: string,
+  updatedAt: string,
+  detail: string,
+): ThreadMessage {
+  const status: string = typeof rawItem.status === 'string' ? rawItem.status : '';
+  const message: ThreadMessage = {
+    id: typeof rawItem.id === 'string' ? rawItem.id : '',
+    role: 'work',
+    text: text,
+    createdAt: createdAt,
+    updatedAt: updatedAt,
+    pending: rawItem.streaming === true || isActiveTurnItemStatus(status),
+    itemType: itemType,
+  };
+  if (status.length > 0) {
+    message.status = status;
+  }
+  if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+    message.runId = rawItem.runId;
+  }
+  if (typeof rawItem.threadId === 'string' && rawItem.threadId.length > 0) {
+    message.sourceThreadId = rawItem.threadId;
+  }
+  if (detail.length > 0) {
+    message.detail = detail;
+  }
+  if (rawItem.outputOmitted === true && detail.length === 0) {
+    message.detailOmitted = true;
+  }
+  return message;
+}
+
 function extractTurnItemAsMessage(
   rawItem: RawTurnItem,
   fallbackCreatedAt: string,
   messageTextById: Map<string, string>,
+  runMap: Map<string, RawRunRecord>,
 ): ThreadMessage | null {
   const itemType: string = typeof rawItem.type === 'string' ? rawItem.type : '';
   const createdAt: string = typeof rawItem.createdAt === 'string'
     ? rawItem.createdAt
-    : (typeof rawItem.updatedAt === 'string' ? rawItem.updatedAt : fallbackCreatedAt);
+    : (typeof rawItem.startedAt === 'string'
+      ? rawItem.startedAt
+      : (typeof rawItem.updatedAt === 'string' ? rawItem.updatedAt : fallbackCreatedAt));
   const updatedAt: string = typeof rawItem.updatedAt === 'string' ? rawItem.updatedAt : createdAt;
   if (itemType === 'user_message') {
     const id: string = typeof rawItem.messageId === 'string' && rawItem.messageId.length > 0
@@ -584,7 +1350,22 @@ function extractTurnItemAsMessage(
     const text: string = typeof rawItem.text === 'string' && rawItem.text.length > 0
       ? rawItem.text
       : (messageTextById.get(id) ?? '');
-    return { id: id, role: 'user', text: text, createdAt: createdAt, updatedAt: updatedAt, pending: false };
+    const message: ThreadMessage = {
+      id: id,
+      role: 'user',
+      text: text,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      pending: false,
+    };
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      message.runId = rawItem.runId;
+    }
+    const attachments: ThreadAttachment[] = toThreadAttachments(rawItem.attachments);
+    if (attachments.length > 0) {
+      message.attachments = attachments;
+    }
+    return message;
   }
   if (itemType === 'assistant_message') {
     const id: string = typeof rawItem.messageId === 'string' && rawItem.messageId.length > 0
@@ -596,7 +1377,7 @@ function extractTurnItemAsMessage(
     const text: string = typeof rawItem.text === 'string' && rawItem.text.length > 0
       ? rawItem.text
       : (messageTextById.get(id) ?? '');
-    return {
+    const message: ThreadMessage = {
       id: id,
       role: 'assistant',
       text: text,
@@ -604,6 +1385,11 @@ function extractTurnItemAsMessage(
       updatedAt: updatedAt,
       pending: rawItem.streaming === true,
     };
+    // Branch from here forks this row's run, so the run id must survive the projection.
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      message.runId = rawItem.runId;
+    }
+    return message;
   }
   if (itemType === 'proposed_plan') {
     const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
@@ -644,15 +1430,143 @@ function extractTurnItemAsMessage(
     if (id.length === 0 || text.length === 0) {
       return null;
     }
-    const streaming: boolean = rawItem.streaming === true;
-    return {
+    const status: string = typeof rawItem.status === 'string' ? rawItem.status : '';
+    const message: ThreadMessage = {
       id: id,
       role: 'reasoning',
       text: text,
       createdAt: createdAt,
       updatedAt: updatedAt,
-      pending: streaming,
+      pending: rawItem.streaming === true || isActiveTurnItemStatus(status),
+      itemType: 'reasoning',
     };
+    if (status.length > 0) {
+      message.status = status;
+    }
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      message.runId = rawItem.runId;
+    }
+    if (typeof rawItem.threadId === 'string' && rawItem.threadId.length > 0) {
+      message.sourceThreadId = rawItem.threadId;
+    }
+    attachRunInfo(message, runMap);
+    return message;
+  }
+  if (itemType === 'command_execution') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    if (id.length === 0) {
+      return null;
+    }
+    const input: string = stringifyWorkValue(rawItem.input);
+    const text: string = input.length > 0
+      ? input
+      : (typeof rawItem.title === 'string' ? rawItem.title : '');
+    const output: string = stringifyWorkValue(rawItem.output);
+    const message: ThreadMessage = createWorkMessage(
+      rawItem,
+      'command_execution',
+      text,
+      createdAt,
+      updatedAt,
+      capWorkDetail(output),
+    );
+    attachRunInfo(message, runMap);
+    return message;
+  }
+  if (itemType === 'dynamic_tool') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    if (id.length === 0) {
+      return null;
+    }
+    const toolName: string = typeof rawItem.toolName === 'string' && rawItem.toolName.length > 0
+      ? rawItem.toolName
+      : (typeof rawItem.title === 'string' ? rawItem.title : '');
+    const inputText: string = stringifyWorkValue(rawItem.input);
+    const outputText: string = stringifyWorkValue(rawItem.output);
+    let detail: string = '';
+    if (inputText.length > 0 && outputText.length > 0) {
+      detail = `${inputText}\n\n${outputText}`;
+    } else {
+      detail = inputText.length > 0 ? inputText : outputText;
+    }
+    const message: ThreadMessage = createWorkMessage(
+      rawItem,
+      'dynamic_tool',
+      toolName,
+      createdAt,
+      updatedAt,
+      capWorkDetail(detail),
+    );
+    attachRunInfo(message, runMap);
+    return message;
+  }
+  if (itemType === 'file_change') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    if (id.length === 0) {
+      return null;
+    }
+    const fileName: string = typeof rawItem.fileName === 'string' ? rawItem.fileName : '';
+    const diff: string = typeof rawItem.diffStr === 'string' ? rawItem.diffStr : '';
+    const message: ThreadMessage = createWorkMessage(
+      rawItem,
+      'file_change',
+      fileName,
+      createdAt,
+      updatedAt,
+      capWorkDetail(diff),
+    );
+    if (typeof rawItem.additions === 'number') {
+      message.additions = rawItem.additions;
+    }
+    if (typeof rawItem.deletions === 'number') {
+      message.deletions = rawItem.deletions;
+    }
+    attachRunInfo(message, runMap);
+    return message;
+  }
+  if (itemType === 'file_search') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    if (id.length === 0) {
+      return null;
+    }
+    const pattern: string = typeof rawItem.pattern === 'string' ? rawItem.pattern : '';
+    const message: ThreadMessage = createWorkMessage(
+      rawItem,
+      'file_search',
+      pattern,
+      createdAt,
+      updatedAt,
+      formatFileSearchResults(rawItem.results),
+    );
+    attachRunInfo(message, runMap);
+    return message;
+  }
+  if (itemType === 'web_search') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    if (id.length === 0) {
+      return null;
+    }
+    let query: string = '';
+    if (Array.isArray(rawItem.patterns)) {
+      const patterns: string[] = rawItem.patterns;
+      const parts: string[] = [];
+      for (let i: number = 0; i < patterns.length; i++) {
+        if (typeof patterns[i] === 'string' && patterns[i].length > 0) {
+          parts.push(patterns[i]);
+        }
+      }
+      query = parts.join(' · ');
+    }
+    const message: ThreadMessage = createWorkMessage(
+      rawItem,
+      'web_search',
+      query,
+      createdAt,
+      updatedAt,
+      formatWebSearchResults(rawItem.results),
+    );
+    attachRunInfo(message, runMap);
+    return message;
   }
   return null;
 }
@@ -673,6 +1587,77 @@ function toModelSelection(raw: object | null | undefined): ModelSelection | null
   return { instanceId: instanceId, model: model };
 }
 
+function normalizeThreadEnvMode(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  const trimmed: string = raw.trim();
+  return trimmed === 'local' || trimmed === 'worktree' ? trimmed : '';
+}
+
+function parseProjectScripts(rawScripts: RawProjectScript[] | undefined): ProjectScriptSummary[] {
+  if (!Array.isArray(rawScripts)) {
+    return [];
+  }
+  const out: ProjectScriptSummary[] = [];
+  for (let i: number = 0; i < rawScripts.length; i++) {
+    const item: RawProjectScript | undefined = rawScripts[i];
+    if (item === undefined || item === null || typeof item !== 'object') {
+      continue;
+    }
+    const id: string = typeof item.id === 'string' ? item.id.trim() : '';
+    const name: string = typeof item.name === 'string' ? item.name.trim() : '';
+    const command: string = typeof item.command === 'string' ? item.command.trim() : '';
+    if (id.length === 0 || name.length === 0 || command.length === 0) {
+      continue;
+    }
+    const icon: string = typeof item.icon === 'string' && item.icon.trim().length > 0
+      ? item.icon.trim()
+      : 'play';
+    out.push({
+      id: id,
+      name: name,
+      command: command,
+      icon: icon,
+      runOnWorktreeCreate: item.runOnWorktreeCreate === true,
+      runOnSettle: item.runOnSettle === true,
+    });
+  }
+  return out;
+}
+
+/** Mirrors packages/shared/src/projectScripts.ts `resolveProjectScripts`. */
+function resolveProjectScripts(
+  settings: RawServerSettingsEntry | undefined,
+  projectId: string,
+  projectScripts: ProjectScriptSummary[],
+): ProjectScriptSummary[] {
+  if (settings !== undefined) {
+    if (settings.projectSettingsOverrides !== undefined && projectId.length > 0) {
+      const override: RawProjectOverrideEntry | undefined = settings.projectSettingsOverrides[projectId];
+      if (override !== undefined && override.defaultProjectScripts !== undefined) {
+        return parseProjectScripts(override.defaultProjectScripts);
+      }
+    }
+    if (settings.projectSettingsFolded === true) {
+      return parseProjectScripts(settings.defaultProjectScripts);
+    }
+    if (settings.projectScriptOverrides !== undefined && projectId.length > 0) {
+      const legacy: RawProjectScript[] | null | undefined = settings.projectScriptOverrides[projectId];
+      if (legacy === null) {
+        return parseProjectScripts(settings.defaultProjectScripts);
+      }
+      if (legacy !== undefined) {
+        return parseProjectScripts(legacy);
+      }
+    }
+  }
+  if (projectScripts.length > 0) {
+    return projectScripts.slice();
+  }
+  return parseProjectScripts(settings !== undefined ? settings.defaultProjectScripts : undefined);
+}
+
 function toProjectSummary(raw: RawShellProject): ProjectSummary | null {
   const id: string = typeof raw.id === 'string' ? raw.id.trim() : '';
   if (id.length === 0) {
@@ -682,7 +1667,12 @@ function toProjectSummary(raw: RawShellProject): ProjectSummary | null {
     ? raw.title.trim()
     : id;
   const workspaceRoot: string = typeof raw.workspaceRoot === 'string' ? raw.workspaceRoot : '';
-  return { id: id, title: title, workspaceRoot: workspaceRoot };
+  return {
+    id: id,
+    title: title,
+    workspaceRoot: workspaceRoot,
+    scripts: parseProjectScripts(raw.scripts),
+  };
 }
 
 /** Mirrors PROVIDER_DISPLAY_NAMES in packages/contracts/src/model.ts. */
@@ -903,10 +1893,147 @@ function titleSeedFrom(text: string): string {
   return collapsed.length > 40 ? `${collapsed.substring(0, 40)}…` : collapsed;
 }
 
+function toApprovalOptionViews(raw: RawApprovalOption[] | undefined): ApprovalOptionView[] {
+  const out: ApprovalOptionView[] = [];
+  if (!Array.isArray(raw)) {
+    return out;
+  }
+  for (let i = 0; i < raw.length; i++) {
+    const option: RawApprovalOption = raw[i];
+    const decision: string = safeString(option.decision);
+    if (decision.length === 0) {
+      continue;
+    }
+    out.push({
+      decision: decision,
+      label: safeString(option.label),
+      warning: safeString(option.warning),
+    });
+  }
+  return out;
+}
+
+function toUserInputOptionViews(raw: RawUserInputOption[] | undefined): UserInputOptionView[] {
+  const out: UserInputOptionView[] = [];
+  if (!Array.isArray(raw)) {
+    return out;
+  }
+  for (let i = 0; i < raw.length; i++) {
+    const option: RawUserInputOption = raw[i];
+    const label: string = safeString(option.label);
+    if (label.length === 0) {
+      continue;
+    }
+    const value: string = safeString(option.value);
+    out.push({
+      label: label,
+      description: safeString(option.description),
+      // An option without a value answers with its label, as the server matches it.
+      value: value.length > 0 ? value : label,
+      preview: safeString(option.preview),
+    });
+  }
+  return out;
+}
+
+function toUserInputQuestionViews(raw: RawUserInputQuestion[] | undefined): UserInputQuestionView[] {
+  const out: UserInputQuestionView[] = [];
+  if (!Array.isArray(raw)) {
+    return out;
+  }
+  for (let i = 0; i < raw.length; i++) {
+    const question: RawUserInputQuestion = raw[i];
+    const id: string = safeString(question.id);
+    if (id.length === 0) {
+      continue;
+    }
+    out.push({
+      id: id,
+      header: safeString(question.header),
+      question: safeString(question.question),
+      options: toUserInputOptionViews(question.options),
+      multiSelect: question.multiSelect === true,
+      allowCustomAnswer: question.allowCustomAnswer !== false,
+      initialAnswer: safeString(question.initialAnswer),
+      required: question.required !== false,
+    });
+  }
+  return out;
+}
+
+function toTodoStepViews(raw: RawPlanStep[] | undefined): TodoStepView[] {
+  const out: TodoStepView[] = [];
+  if (!Array.isArray(raw)) {
+    return out;
+  }
+  for (let i = 0; i < raw.length; i++) {
+    const step: RawPlanStep = raw[i];
+    const id: string = safeString(step.id);
+    if (id.length === 0) {
+      continue;
+    }
+    out.push({
+      id: id,
+      text: safeString(step.text),
+      status: safeString(step.status),
+    });
+  }
+  return out;
+}
+
+function compareIsoAsc(left: string, right: string): number {
+  const leftMs: number = Date.parse(left);
+  const rightMs: number = Date.parse(right);
+  if (!Number.isNaN(leftMs) && !Number.isNaN(rightMs)) {
+    return leftMs - rightMs;
+  }
+  if (left === right) {
+    return 0;
+  }
+  return left > right ? 1 : -1;
+}
+
+function firstLine(text: string): string {
+  const trimmed: string = text.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const newlineAt: number = trimmed.indexOf('\n');
+  return newlineAt < 0 ? trimmed : trimmed.substring(0, newlineAt);
+}
+
+function toProposedPlanView(plan: RawPlanArtifact): ProposedPlanView {
+  return {
+    id: safeString(plan.id),
+    runId: safeString(plan.runId),
+    nodeId: safeString(plan.nodeId),
+    status: safeString(plan.status),
+    markdown: safeString(plan.markdown),
+    steps: toTodoStepViews(plan.steps),
+    explanation: safeString(plan.explanation),
+  };
+}
+
+/** The default approval answers every provider offers when it names no options. */
+function defaultApprovalOptions(): ApprovalOptionView[] {
+  return [
+    { decision: 'accept', label: 'Approve', warning: '' },
+    { decision: 'acceptForSession', label: 'Allow for session', warning: '' },
+    { decision: 'decline', label: 'Decline', warning: '' },
+  ];
+}
+
 export class ThreadStore {
   private readonly client: RpcClient;
   private readonly threadMap: Map<string, ThreadSummary> = new Map<string, ThreadSummary>();
   private readonly messageMap: Map<string, ThreadMessage> = new Map<string, ThreadMessage>();
+  /** Official run records by id: the only source for "Worked for …" durations. */
+  private readonly runMap: Map<string, RawRunRecord> = new Map<string, RawRunRecord>();
+  /**
+   * Full bodies read on demand. Snapshot and live wire projections omit them again,
+   * so the fetched text survives here until a newer detail read replaces it.
+   */
+  private readonly fetchedDetails: Map<string, string> = new Map<string, string>();
   private messageOrder: string[] = [];
   private readonly threadsChangedHandlers: Array<() => void> = [];
   private readonly messagesChangedHandlers: Array<() => void> = [];
@@ -916,11 +2043,20 @@ export class ThreadStore {
   private threadSubscription: RpcSubscription<ThreadStreamItem> | null = null;
   private activeThreadId: string | null = null;
   private activeThreadStatusValue: string = 'idle';
+  private activeThreadWorktreePath: string | null = null;
   private activeRunId: string | null = null;
+  /** The run that is really working; a queued run is not steerable. */
+  private activeTurnRunId: string | null = null;
   private openGeneration: number = 0;
   private historyCursorValue: string | null = null;
   private hasMoreHistoryValue: boolean = false;
   private threadLoadingValue: boolean = false;
+  private threadSnapshotReceived: boolean = false;
+  private threadStopSupported: boolean = false;
+  /** A stop was dispatched and the server has not settled the run yet. */
+  private stopPendingValue: boolean = false;
+  /** The run the pending stop targeted; empty for a thread-level stop. */
+  private stopPendingRunId: string = '';
   private shellSynchronizedValue: boolean = false;
   private shellSnapshotSequenceValue: number = 0;
   private api: EnvironmentApi | undefined = undefined;
@@ -942,9 +2078,38 @@ export class ThreadStore {
   private modelOptionsCache: ModelOption[] = [];
   private modelOptionsLoaded: boolean = false;
   private modelOptionsSettings: RawServerSettingsEntry | undefined = undefined;
+  private serverDefaultThreadEnvMode: string = '';
+  private serverNewWorktreesStartFromOrigin: boolean = true;
   private shellLaunchThreadHints: Map<string, RawShellThread> = new Map<string, RawShellThread>();
   private shellLaunchProjects: Map<string, RawShellProject> = new Map<string, RawShellProject>();
   private closed: boolean = false;
+  /** In-flight detail reads by `thread|item|revision`, so one row never asks twice. */
+  private readonly turnItemDetailRequests: Map<string, Promise<ThreadTurnItemDetailOutcome>> =
+    new Map<string, Promise<ThreadTurnItemDetailOutcome>>();
+  /** The requests a run is waiting on, by request id. */
+  private readonly runtimeRequestMap: Map<string, RawRuntimeRequest> = new Map<string, RawRuntimeRequest>();
+  /** The plan artifacts of this thread, by plan id. */
+  private readonly planMap: Map<string, RawPlanArtifact> = new Map<string, RawPlanArtifact>();
+  /** The approval and question turn items, by the request id they belong to. */
+  private readonly requestItemMap: Map<string, RawRequestTurnItem> = new Map<string, RawRequestTurnItem>();
+  /** The runs of this thread, including the queued ones the feed does not show. */
+  private readonly queuedRunMap: Map<string, RawRunRecord> = new Map<string, RawRunRecord>();
+  /** True while the queue waits for the user to resume it. */
+  private queuePausedValue: boolean = false;
+  /** The checkpoints of this thread, in capture order. */
+  private readonly checkpointMap: Map<string, RawCheckpoint> = new Map<string, RawCheckpoint>();
+  /** The archived threads; the active list shows the rest. */
+  private readonly archivedThreadMap: Map<string, ThreadSummary> = new Map<string, ThreadSummary>();
+  /** The text of every message of this thread, so a queued run can show its own. */
+  private readonly messageTextById: Map<string, string> = new Map<string, string>();
+  /** The user rows this client sent; a queued one outlives the snapshot that missed it. */
+  private optimisticUserIds: string[] = [];
+  /** The branch the thread works on, read from the thread projection. */
+  private activeThreadBranchValue: string = '';
+  /** The number of runs this thread has run. */
+  private activeThreadTurnCountValue: number = 0;
+  /** True while an older history page is loading, so the UI can show it. */
+  private historyLoadingValue: boolean = false;
 
   constructor(client: RpcClient, api?: EnvironmentApi) {
     this.client = client;
@@ -964,6 +2129,9 @@ export class ThreadStore {
     if (this.api !== undefined) {
       try {
         const rawSnapshot: object = await this.api.shellSnapshot();
+        if (this.closed) {
+          return;
+        }
         const snapshot: RawShellSnapshot = rawSnapshot as RawShellSnapshot;
         this.shellSnapshotSequenceValue = readShellSnapshotSequence(snapshot);
         // Remember projects first: a summary reads its project title from this map.
@@ -981,6 +2149,9 @@ export class ThreadStore {
         const failed: Error = caught as Error;
         this.shellSeedError = typeof failed.message === 'string' ? failed.message : `${caught}`;
       }
+    }
+    if (this.closed) {
+      return;
     }
     const payload: SubscribeShellPayload = {
       requestCompletionMarker: true,
@@ -1063,7 +2234,11 @@ export class ThreadStore {
         this.rememberShellThreadHint(row);
         const summary: ThreadSummary | null = toThreadSummary(row, this.shellLaunchProjects);
         if (summary !== null && isListedShellThread(row)) {
-          this.threadMap.set(summary.id, summary);
+          if (summary.archivedAt.length > 0) {
+            this.archivedThreadMap.set(summary.id, summary);
+          } else {
+            this.threadMap.set(summary.id, summary);
+          }
         }
         if (typeof row.settledAt === 'string' && row.settledAt.length > 0) {
           lastSettledAt = row.settledAt;
@@ -1141,14 +2316,30 @@ export class ThreadStore {
       this.threadSubscription.interrupt();
       this.threadSubscription = null;
     }
+    const previousThreadId: string | null = this.activeThreadId;
     this.activeThreadId = threadId;
+    this.activeThreadWorktreePath = null;
     const shellSummary: ThreadSummary | undefined = this.threadMap.get(threadId);
-    this.activeThreadStatusValue = shellSummary !== undefined ? shellSummary.status : 'idle';
+    this.activeThreadStatusValue = shellSummary !== undefined
+      ? normalizeThreadDisplayStatus(shellSummary.status)
+      : 'idle';
     this.activeRunId = null;
+    this.activeTurnRunId = null;
     this.messageMap.clear();
     this.messageOrder = [];
+    this.runMap.clear();
+    this.messageTextById.clear();
+    this.optimisticUserIds = [];
+    this.resetThreadInteractionState();
+    // Reopening the same thread on reconnect keeps bodies already read; a switch drops them.
+    if (previousThreadId !== threadId) {
+      this.fetchedDetails.clear();
+    }
+    this.stopPendingValue = false;
+    this.stopPendingRunId = '';
     this.historyCursorValue = null;
     this.hasMoreHistoryValue = false;
+    this.threadSnapshotReceived = false;
     this.threadLoadingValue = true;
     this.emitMessagesChanged();
 
@@ -1191,12 +2382,66 @@ export class ThreadStore {
     return this.activeThreadId;
   }
 
+  closeThread(): void {
+    this.openGeneration += 1;
+    if (this.threadSubscription !== null) {
+      this.threadSubscription.interrupt();
+      this.threadSubscription = null;
+    }
+    this.activeThreadId = null;
+    this.activeThreadWorktreePath = null;
+    this.activeRunId = null;
+    this.activeTurnRunId = null;
+    this.stopPendingValue = false;
+    this.stopPendingRunId = '';
+    this.messageMap.clear();
+    this.messageOrder = [];
+    this.runMap.clear();
+    this.messageTextById.clear();
+    this.optimisticUserIds = [];
+    this.fetchedDetails.clear();
+    this.resetThreadInteractionState();
+  }
+
+  /** Drops the per-thread state only the open thread's snapshots fill. */
+  private resetThreadInteractionState(): void {
+    this.runtimeRequestMap.clear();
+    this.planMap.clear();
+    this.requestItemMap.clear();
+    this.queuedRunMap.clear();
+    this.checkpointMap.clear();
+    this.queuePausedValue = false;
+    this.activeThreadBranchValue = '';
+    this.activeThreadTurnCountValue = 0;
+    this.historyLoadingValue = false;
+  }
+
   currentThreadStatus(): string {
     return this.activeThreadStatusValue;
   }
 
+  currentThreadWorkspaceRoot(): string {
+    const id: string | null = this.activeThreadId;
+    if (id === null) {
+      return '';
+    }
+    const thread: ThreadSummary | undefined = this.threadMap.get(id);
+    if (this.activeThreadWorktreePath !== null) {
+      return this.activeThreadWorktreePath;
+    }
+    if (thread === undefined) {
+      return '';
+    }
+    const worktreePath: string = thread.worktreePath ?? '';
+    return worktreePath.length > 0 ? worktreePath : this.projectById(thread.projectId)?.workspaceRoot ?? '';
+  }
+
   isThreadLoading(): boolean {
     return this.threadLoadingValue;
+  }
+
+  hasCurrentThreadSnapshot(): boolean {
+    return this.threadSnapshotReceived;
   }
 
   isShellSynchronized(): boolean {
@@ -1207,7 +2452,7 @@ export class ThreadStore {
     return this.newestThreadProjectId !== null ? this.newestThreadProjectId : this.defaultProjectId;
   }
 
-  private projectIdForThread(threadId: string): string | null {
+  projectIdForThread(threadId: string): string | null {
     const hint: RawShellThread | undefined = this.shellLaunchThreadHints.get(threadId);
     if (hint === undefined) {
       return null;
@@ -1266,6 +2511,66 @@ export class ThreadStore {
       return null;
     }
     return toProjectSummary(raw);
+  }
+
+  projectScriptsForThread(threadId: string): ProjectScriptSummary[] {
+    const projectId: string | null = this.projectIdForThread(threadId);
+    if (projectId === null) {
+      return [];
+    }
+    const project: ProjectSummary | null = this.projectById(projectId);
+    return resolveProjectScripts(
+      this.modelOptionsSettings,
+      projectId,
+      project !== null ? project.scripts : [],
+    );
+  }
+
+  defaultThreadEnvModeForProject(projectId: string): string {
+    const normalizedId: string = projectId.trim();
+    const settings: RawServerSettingsEntry | undefined = this.modelOptionsSettings;
+    if (
+      normalizedId.length > 0 &&
+      settings !== undefined &&
+      settings.projectSettingsOverrides !== undefined
+    ) {
+      const override: RawProjectOverrideEntry | undefined = settings.projectSettingsOverrides[normalizedId];
+      if (override !== undefined) {
+        const overrideMode: string = normalizeThreadEnvMode(override.defaultThreadEnvMode);
+        if (overrideMode.length > 0) {
+          return overrideMode;
+        }
+      }
+    }
+    if (normalizedId.length > 0) {
+      const raw: RawShellProject | undefined = this.shellLaunchProjects.get(normalizedId);
+      if (raw !== undefined) {
+        const projectMode: string = normalizeThreadEnvMode(raw.defaultThreadEnvMode);
+        if (projectMode.length > 0) {
+          return projectMode;
+        }
+      }
+    }
+    if (this.serverDefaultThreadEnvMode.length > 0) {
+      return this.serverDefaultThreadEnvMode;
+    }
+    return 'local';
+  }
+
+  newWorktreesStartFromOrigin(projectId: string = ''): boolean {
+    const normalizedId: string = projectId.trim();
+    const settings: RawServerSettingsEntry | undefined = this.modelOptionsSettings;
+    if (
+      normalizedId.length > 0 &&
+      settings !== undefined &&
+      settings.projectSettingsOverrides !== undefined
+    ) {
+      const override: RawProjectOverrideEntry | undefined = settings.projectSettingsOverrides[normalizedId];
+      if (override !== undefined && typeof override.newWorktreesStartFromOrigin === 'boolean') {
+        return override.newWorktreesStartFromOrigin;
+      }
+    }
+    return this.serverNewWorktreesStartFromOrigin;
   }
 
   /** The project's own default model; the first choice a new task falls back to. */
@@ -1368,9 +2673,46 @@ export class ThreadStore {
     }
     const raw: object = await this.client.request(METHOD_GET_CONFIG, EMPTY_PAYLOAD);
     const config: RawServerConfigEntry = raw as RawServerConfigEntry;
+    const prevMode: string = this.serverDefaultThreadEnvMode;
+    const prevOrigin: boolean = this.serverNewWorktreesStartFromOrigin;
+    const prevSettings: RawServerSettingsEntry | undefined = this.modelOptionsSettings;
+    const prevOverrides: Record<string, RawProjectOverrideEntry> | undefined =
+      prevSettings !== undefined ? prevSettings.projectSettingsOverrides : undefined;
+    const prevDefaultScripts: RawProjectScript[] | undefined =
+      prevSettings !== undefined ? prevSettings.defaultProjectScripts : undefined;
+    const prevScriptOverrides: Record<string, RawProjectScript[] | null> | undefined =
+      prevSettings !== undefined ? prevSettings.projectScriptOverrides : undefined;
+    const prevFolded: boolean = prevSettings !== undefined && prevSettings.projectSettingsFolded === true;
+    this.threadStopSupported = config.environment?.capabilities?.threadStop === true;
     this.modelOptionsSettings = config.settings;
+    this.serverDefaultThreadEnvMode = normalizeThreadEnvMode(
+      config.settings !== undefined ? config.settings.defaultThreadEnvMode : undefined,
+    );
+    this.serverNewWorktreesStartFromOrigin = config.settings !== undefined &&
+      config.settings.newWorktreesStartFromOrigin === false
+      ? false
+      : true;
     this.modelOptionsCache = buildModelOptions(config);
     this.modelOptionsLoaded = true;
+    const nextOverrides: Record<string, RawProjectOverrideEntry> | undefined =
+      config.settings !== undefined ? config.settings.projectSettingsOverrides : undefined;
+    const nextDefaultScripts: RawProjectScript[] | undefined =
+      config.settings !== undefined ? config.settings.defaultProjectScripts : undefined;
+    const nextScriptOverrides: Record<string, RawProjectScript[] | null> | undefined =
+      config.settings !== undefined ? config.settings.projectScriptOverrides : undefined;
+    const nextFolded: boolean = config.settings !== undefined && config.settings.projectSettingsFolded === true;
+    const scriptsSettingsChanged: boolean =
+      prevFolded !== nextFolded ||
+      JSON.stringify(prevDefaultScripts ?? null) !== JSON.stringify(nextDefaultScripts ?? null) ||
+      JSON.stringify(prevScriptOverrides ?? null) !== JSON.stringify(nextScriptOverrides ?? null);
+    if (
+      prevMode !== this.serverDefaultThreadEnvMode ||
+      prevOrigin !== this.serverNewWorktreesStartFromOrigin ||
+      prevOverrides !== nextOverrides ||
+      scriptsSettingsChanged
+    ) {
+      this.emitThreadsChanged();
+    }
     return this.modelOptionsCache.slice();
   }
 
@@ -1420,11 +2762,32 @@ export class ThreadStore {
       throw new Error('Select a project');
     }
     const text: string = input.text.trim();
-    if (text.length === 0) {
+    const attachments: object[] = input.attachments !== undefined ? input.attachments : [];
+    if (text.length === 0 && attachments.length === 0) {
       throw new Error('The message must not be empty');
     }
-    const strategy: LaunchThreadWorkspaceStrategy = { type: 'root' };
-    const attachments: object[] = [];
+    const requestedMode: string = input.workspaceMode !== undefined ? input.workspaceMode.trim() : '';
+    const requestedBranch: string = input.branch !== undefined ? input.branch.trim() : '';
+    const requestedWorktree: string = input.worktreePath !== undefined ? input.worktreePath.trim() : '';
+    let strategy: LaunchThreadWorkspaceStrategy = { type: 'root' };
+    if (input.workspaceStrategy !== undefined) {
+      strategy = input.workspaceStrategy;
+    } else if (requestedMode === 'worktree') {
+      // A new worktree's base ref; the server generates and later names its branch.
+      strategy = { type: 'worktree', baseRef: requestedBranch.length > 0 ? requestedBranch : 'HEAD' };
+      if (input.startFromOrigin === true) {
+        strategy.startFromOrigin = true;
+      }
+    } else if (requestedWorktree.length > 0) {
+      // A branch already checked out in another worktree runs there, not in the project root.
+      strategy = { type: 'existing_worktree', worktreePath: requestedWorktree };
+      if (requestedBranch.length > 0) {
+        strategy.branch = requestedBranch;
+      }
+    } else if (requestedBranch.length > 0) {
+      // The checkout was switched by the explicit branch pick; record that branch.
+      strategy = { type: 'root', branch: requestedBranch };
+    }
     const initialMessage: LaunchThreadInitialMessage = {
       text: text,
       messageId: randomUuidV4(),
@@ -1432,7 +2795,7 @@ export class ThreadStore {
     };
     const resolvedTitle: string = input.title !== undefined && input.title.trim().length > 0
       ? input.title.trim()
-      : titleSeedFrom(text);
+      : (text.length > 0 ? titleSeedFrom(text) : 'New thread');
     const payload: LaunchThreadPayload = {
       commandId: randomUuidV4(),
       creationSource: 'mobile',
@@ -1515,14 +2878,204 @@ export class ThreadStore {
     await this.client.request(METHOD_DISPATCH_COMMAND, command);
   }
 
+  /**
+   * Only an interruptible run can be stopped, as on iOS. A queued seat is released with
+   * Resume, and a waiting run is answered rather than stopped. The thread-level stop stays
+   * as the fallback for a projection that omitted the run record.
+   */
   canStopCurrentThread(): boolean {
-    return this.activeRunId !== null || isThreadActiveStatus(this.activeThreadStatusValue);
+    return this.activeRunId !== null ||
+      (this.threadStopSupported && isInterruptibleRunStatus(this.activeThreadStatusValue));
+  }
+
+  /**
+   * Composer contract: a stop was requested and the run has not settled.
+   * While true the composer should show a stopping state and not dispatch another stop;
+   * the thread status itself stays whatever the server last reported.
+   */
+  isStopPending(): boolean {
+    return this.stopPendingValue;
   }
 
   hasMoreHistory(): boolean {
-    // The bounded snapshot only carries the newest window and the HTTP history endpoint
-    // is not wired in, so the UI must not offer a control that cannot load anything.
-    return HISTORY_PAGING_SUPPORTED && this.hasMoreHistoryValue;
+    // A cursor only exists while the server still has older rows to hand out.
+    return this.api !== undefined && this.historyCursorValue !== null;
+  }
+
+  /** True while an older history page is on the wire, so the UI can hold the control. */
+  isLoadingHistory(): boolean {
+    return this.historyLoadingValue;
+  }
+
+  /** The requests this thread's run is waiting on; only pending ones are listed. */
+  pendingRuntimeRequests(): PendingRuntimeRequestView[] {
+    const out: PendingRuntimeRequestView[] = [];
+    this.runtimeRequestMap.forEach((request: RawRuntimeRequest) => {
+      const view: PendingRuntimeRequestView | null = this.toPendingRequestView(request);
+      if (view !== null) {
+        out.push(view);
+      }
+    });
+    out.sort((a: PendingRuntimeRequestView, b: PendingRuntimeRequestView) =>
+      compareIsoAsc(a.createdAt, b.createdAt));
+    return out;
+  }
+
+  /** The plan the run proposed and still waits for; null when there is none. */
+  activeProposedPlan(): ProposedPlanView | null {
+    let active: RawPlanArtifact | null = null;
+    let draft: RawPlanArtifact | null = null;
+    const plans: RawPlanArtifact[] = Array.from(this.planMap.values());
+    for (let i: number = 0; i < plans.length; i++) {
+      const plan: RawPlanArtifact = plans[i];
+      if (plan.kind !== 'proposed_plan') {
+        continue;
+      }
+      if (plan.status === 'active') {
+        active = plan;
+        break;
+      }
+      if (plan.status === 'draft') {
+        draft = plan;
+      }
+    }
+    const chosen: RawPlanArtifact | null = active !== null ? active : draft;
+    return chosen === null ? null : toProposedPlanView(chosen);
+  }
+
+  /** The steps of the run's todo list; empty when it has none. */
+  activeTodoSteps(): TodoStepView[] {
+    let active: RawPlanArtifact | null = null;
+    let draft: RawPlanArtifact | null = null;
+    const plans: RawPlanArtifact[] = Array.from(this.planMap.values());
+    for (let i: number = 0; i < plans.length; i++) {
+      const plan: RawPlanArtifact = plans[i];
+      if (plan.kind !== 'todo_list') {
+        continue;
+      }
+      if (plan.status === 'active') {
+        active = plan;
+        break;
+      }
+      if (plan.status === 'draft') {
+        draft = plan;
+      }
+    }
+    const chosen: RawPlanArtifact | null = active !== null ? active : draft;
+    return chosen === null ? [] : toTodoStepViews(chosen.steps);
+  }
+
+  /** The messages the user queued behind the active run, in queue order. */
+  queuedRuns(): QueuedRunView[] {
+    const out: QueuedRunView[] = [];
+    this.queuedRunMap.forEach((run: RawRunRecord) => {
+      const runId: string = safeString(run.id);
+      if (runId.length === 0) {
+        return;
+      }
+      const messageId: string = safeString(run.userMessageId);
+      out.push({
+        runId: runId,
+        messageId: messageId,
+        ordinal: safeInt(run.ordinal),
+        queuePosition: safeInt(run.queuePosition),
+        status: safeString(run.status),
+        held: run.queueHeld === true,
+        requestedAt: safeString(run.requestedAt),
+        text: this.messageTextById.get(messageId) ?? '',
+      });
+    });
+    out.sort((a: QueuedRunView, b: QueuedRunView) => {
+      if (a.queuePosition !== b.queuePosition) {
+        return a.queuePosition - b.queuePosition;
+      }
+      return a.ordinal - b.ordinal;
+    });
+    return out;
+  }
+
+  /** The run the composer may steer; a queued seat is not an open turn. */
+  canSteerActiveTurn(): boolean {
+    return this.steerableRunId() !== null;
+  }
+
+  /** The active run when steering it is meaningful; null while only a queue waits. */
+  private steerableRunId(): string | null {
+    return this.activeTurnRunId;
+  }
+
+  /** The queue waits for the user before it runs the next message. */
+  canResumeQueue(): boolean {
+    return this.queuePausedValue;
+  }
+
+  queueCount(): number {
+    return this.queuedRunMap.size;
+  }
+
+  /**
+   * How many turns this thread has had. A checkpoint names the run ordinal it
+   * belongs to, so a checkpointed thread counts its turns; otherwise the runs do.
+   */
+  currentThreadTurnCount(): number {
+    let checkpointTurn: number = 0;
+    this.checkpointMap.forEach((checkpoint: RawCheckpoint) => {
+      const ordinal: number = safeInt(checkpoint.appRunOrdinal);
+      if (ordinal > checkpointTurn) {
+        checkpointTurn = ordinal;
+      }
+    });
+    return checkpointTurn > 0 ? checkpointTurn : this.activeThreadTurnCountValue;
+  }
+
+  /** The branch this thread works on; empty when it has none. */
+  currentThreadBranch(): string {
+    if (this.activeThreadBranchValue.length > 0) {
+      return this.activeThreadBranchValue;
+    }
+    const threadId: string | null = this.activeThreadId;
+    if (threadId === null) {
+      return '';
+    }
+    let summary: ThreadSummary | undefined = this.threadMap.get(threadId);
+    if (summary === undefined) {
+      summary = this.archivedThreadMap.get(threadId);
+    }
+    return summary !== undefined ? summary.branch : '';
+  }
+
+  /** Every command this thread ran, so the terminal page can list them. */
+  currentThreadCommandItems(): CommandExecutionItemView[] {
+    const out: CommandExecutionItemView[] = [];
+    const threadId: string | null = this.activeThreadId;
+    for (let i = 0; i < this.messageOrder.length; i++) {
+      const message: ThreadMessage | undefined = this.messageMap.get(this.messageOrder[i]);
+      if (message === undefined || message.itemType !== 'command_execution') {
+        continue;
+      }
+      // Inherited rows belong to a child thread's own transcript.
+      if (message.sourceThreadId !== undefined && message.sourceThreadId !== threadId) {
+        continue;
+      }
+      out.push({
+        itemId: message.id,
+        label: firstLine(message.text),
+        status: message.status !== undefined ? message.status : '',
+      });
+    }
+    return out;
+  }
+
+  /** The archived threads; the list shows the active ones only. */
+  archivedThreads(): ThreadSummary[] {
+    const out: ThreadSummary[] = [];
+    this.archivedThreadMap.forEach((summary: ThreadSummary) => {
+      if (summary.archivedAt.length > 0) {
+        out.push(summary);
+      }
+    });
+    out.sort((a: ThreadSummary, b: ThreadSummary) => compareIsoDesc(a.updatedAt, b.updatedAt));
+    return out;
   }
 
   messages(): ThreadMessage[] {
@@ -1532,22 +3085,8 @@ export class ThreadStore {
       if (msg === undefined) {
         continue;
       }
-      // Providers emit reasoning as several adjacent items; collapse a run into one
-      // collapsible block while keeping its real position in the turn.
-      const last: ThreadMessage | null = out.length > 0 ? out[out.length - 1] : null;
-      if (msg.role === 'reasoning' && last !== null && last.role === 'reasoning') {
-        const mergedText: string = last.text.length > 0 && msg.text.length > 0
-          ? `${last.text}\n\n${msg.text}`
-          : `${last.text}${msg.text}`;
-        out[out.length - 1] = {
-          id: last.id,
-          role: 'reasoning',
-          text: mergedText,
-          createdAt: last.createdAt.length > 0 ? last.createdAt : msg.createdAt,
-          pending: last.pending || msg.pending,
-        };
-        continue;
-      }
+      // Each turn item keeps its own row: the feed groups a run's work itself, and a
+      // merged reasoning block could no longer expand per step.
       out.push(msg);
     }
     return out;
@@ -1561,7 +3100,15 @@ export class ThreadStore {
     this.errorHandlers.push(handler);
   }
 
-  async sendMessage(text: string): Promise<void> {
+  /**
+   * Sends a message. With an active run the message steers it, queues behind it,
+   * or starts a new turn, depending on the mode.
+   */
+  async sendMessage(
+    text: string,
+    mode?: SendMessageMode,
+    attachments?: object[],
+  ): Promise<void> {
     if (this.closed) {
       throw new Error('The thread store is closed');
     }
@@ -1570,7 +3117,8 @@ export class ThreadStore {
       throw new Error('Select a thread first');
     }
     const trimmed: string = text.trim();
-    if (trimmed.length === 0) {
+    const attachmentList: object[] = attachments !== undefined ? attachments : [];
+    if (trimmed.length === 0 && attachmentList.length === 0) {
       throw new Error('The message must not be empty');
     }
     const commandId: string = randomUuidV4();
@@ -1578,30 +3126,267 @@ export class ThreadStore {
     const optimistic: ThreadMessage = {
       id: messageId,
       role: 'user',
-      text: text,
+      // An attachment-only send has no prose; the bubble shows its attachment rows.
+      text: trimmed.length > 0 ? text : '',
       createdAt: new Date().toISOString(),
       pending: true,
     };
+    const optimisticAttachments: ThreadAttachment[] = toThreadAttachments(attachmentList);
+    if (optimisticAttachments.length > 0) {
+      optimistic.attachments = optimisticAttachments;
+    }
     this.upsertMessage(optimistic);
+    this.optimisticUserIds.push(messageId);
     this.emitMessagesChanged();
 
+    const activeRunId: string | null = this.steerableRunId();
+    let dispatchMode: MessageDispatchMode = { type: 'start_immediately' };
+    if (activeRunId !== null) {
+      if (mode === 'steer') {
+        dispatchMode = { type: 'steer_active', targetRunId: activeRunId };
+      } else if (mode === 'queue') {
+        dispatchMode = { type: 'queue_after_active' };
+      }
+    }
     const command: object = buildMessageDispatchCommand({
       threadId: threadId,
       text: text,
       commandId: commandId,
       messageId: messageId,
-      attachments: [],
+      attachments: attachments !== undefined ? attachments : [],
+      dispatchMode: dispatchMode,
     });
     try {
       await this.client.request(METHOD_DISPATCH_COMMAND, command);
+      // The server accepted the message; the echo carries the real row from here on.
+      const sent: ThreadMessage | undefined = this.messageMap.get(messageId);
+      if (sent !== undefined && sent.pending) {
+        sent.pending = false;
+        this.emitMessagesChanged();
+      }
     } catch (caught) {
       const existing: ThreadMessage | undefined = this.messageMap.get(messageId);
       if (existing !== undefined && existing.pending) {
         this.removeMessage(messageId);
         this.emitMessagesChanged();
       }
+      this.forgetOptimisticUser(messageId);
       throw new Error(formatErrorMessage(caught as Object));
     }
+  }
+
+  /** Drops a sent row the server never took, so it does not linger in the feed. */
+  private forgetOptimisticUser(messageId: string): void {
+    const next: string[] = [];
+    for (let i = 0; i < this.optimisticUserIds.length; i++) {
+      if (this.optimisticUserIds[i] !== messageId) {
+        next.push(this.optimisticUserIds[i]);
+      }
+    }
+    this.optimisticUserIds = next;
+  }
+
+  /** Pins a thread to the top of the list. */
+  async pinThread(threadId: string): Promise<void> {
+    await this.dispatchThreadCommand('thread.pin', threadId);
+  }
+
+  /** Removes a thread from the pinned list. */
+  async unpinThread(threadId: string): Promise<void> {
+    await this.dispatchThreadCommand('thread.unpin', threadId);
+  }
+
+  /** Marks a thread settled, as the user closing it does. */
+  async settleThread(threadId: string): Promise<void> {
+    await this.dispatchThreadCommand('thread.settle', threadId);
+  }
+
+  /** Brings a settled thread back to the active list. */
+  async unsettleThread(threadId: string): Promise<void> {
+    await this.dispatchThreadCommand('thread.unsettle', threadId, { reason: 'user' });
+  }
+
+  /** Hides a thread until the given time. */
+  async snoozeThread(threadId: string, snoozedUntilIso: string): Promise<void> {
+    await this.dispatchThreadCommand('thread.snooze', threadId, { snoozedUntil: snoozedUntilIso });
+  }
+
+  /** Brings a snoozed thread back now. */
+  async unsnoozeThread(threadId: string): Promise<void> {
+    await this.dispatchThreadCommand('thread.unsnooze', threadId, { reason: 'user' });
+  }
+
+  /** Moves a thread out of the active list. */
+  async archiveThread(threadId: string): Promise<void> {
+    await this.dispatchThreadCommand('thread.archive', threadId);
+  }
+
+  /** Brings an archived thread back to the active list. */
+  async unarchiveThread(threadId: string): Promise<void> {
+    await this.dispatchThreadCommand('thread.unarchive', threadId);
+  }
+
+  /** Deletes a thread. */
+  async deleteThread(threadId: string): Promise<void> {
+    await this.dispatchThreadCommand('thread.delete', threadId);
+  }
+
+  /** Marks a thread unread, so the list shows it as new again. */
+  async markThreadUnread(threadId: string): Promise<void> {
+    await this.dispatchThreadCommand('thread.mark-unread', threadId);
+  }
+
+  /** Renames a thread. */
+  async renameThread(threadId: string, title: string): Promise<void> {
+    const trimmed: string = title.trim();
+    if (trimmed.length === 0) {
+      throw new Error('The title must not be empty');
+    }
+    await this.dispatchThreadCommand('thread.metadata.update', threadId, { title: trimmed });
+  }
+
+  /** Asks the server to write a fresh title for a thread. */
+  async regenerateThreadTitle(threadId: string): Promise<void> {
+    await this.dispatchThreadCommand('thread.metadata.update', threadId, { regenerateTitle: true });
+  }
+
+  /**
+   * Forks a thread into a new one and returns the new thread's id. Without a run
+   * the fork starts from the thread's latest stable point.
+   */
+  async forkThread(sourceThreadId: string, runId?: string): Promise<string> {
+    const source: string = sourceThreadId.trim();
+    if (source.length === 0) {
+      throw new Error('The source thread is missing');
+    }
+    const targetThreadId: string = randomUuidV4();
+    const sourcePoint: ThreadForkSourcePoint = runId !== undefined && runId.length > 0
+      ? { type: 'run', runId: runId }
+      : { type: 'latest_stable' };
+    const command: ThreadForkCommand = {
+      type: 'thread.fork',
+      commandId: randomUuidV4(),
+      createdBy: 'user',
+      creationSource: 'mobile',
+      sourceThreadId: source,
+      targetThreadId: targetThreadId,
+      sourcePoint: sourcePoint,
+    };
+    await this.client.request(METHOD_DISPATCH_COMMAND, command);
+    return targetThreadId;
+  }
+
+  /** Releases the queue so the next queued message starts. */
+  async resumeQueue(): Promise<void> {
+    await this.dispatchThreadCommand('queue.resume', this.requireThreadId());
+  }
+
+  /** Turns a queued message into a steer for the running turn. */
+  async promoteQueuedRunToSteer(queuedRunId: string): Promise<void> {
+    const threadId: string = this.requireThreadId();
+    const targetRunId: string | null = this.steerableRunId();
+    if (targetRunId === null) {
+      throw new Error('No run is active to steer');
+    }
+    const command: QueuedMessagePromoteCommand = {
+      type: 'queued-message.promote-to-steer',
+      commandId: randomUuidV4(),
+      threadId: threadId,
+      queuedRunId: queuedRunId,
+      targetRunId: targetRunId,
+    };
+    await this.client.request(METHOD_DISPATCH_COMMAND, command);
+  }
+
+  /** Removes a queued message. */
+  async cancelQueuedRun(runId: string): Promise<void> {
+    const command: QueuedRunCommand = {
+      type: 'queued-run.cancel',
+      commandId: randomUuidV4(),
+      threadId: this.requireThreadId(),
+      runId: runId,
+    };
+    await this.client.request(METHOD_DISPATCH_COMMAND, command);
+  }
+
+  /** Rewrites the text of a queued message. */
+  async editQueuedRun(runId: string, text: string): Promise<void> {
+    const command: QueuedRunEditCommand = {
+      type: 'queued-run.edit',
+      commandId: randomUuidV4(),
+      threadId: this.requireThreadId(),
+      runId: runId,
+      text: text,
+    };
+    await this.client.request(METHOD_DISPATCH_COMMAND, command);
+  }
+
+  /** Answers an approval request the run is waiting on. */
+  async respondApproval(requestId: string, decision: ApprovalDecision, feedback?: string): Promise<void> {
+    const command: RuntimeRequestRespondCommand = {
+      type: 'runtime-request.respond',
+      commandId: randomUuidV4(),
+      threadId: this.requireThreadId(),
+      requestId: requestId,
+      decision: decision,
+    };
+    if (feedback !== undefined && feedback.length > 0) {
+      command.feedback = feedback;
+    }
+    await this.client.request(METHOD_DISPATCH_COMMAND, command);
+  }
+
+  /** Answers a question the run is waiting on. */
+  async respondUserInput(requestId: string, answers: Record<string, Object>): Promise<void> {
+    const command: RuntimeRequestRespondCommand = {
+      type: 'runtime-request.respond',
+      commandId: randomUuidV4(),
+      threadId: this.requireThreadId(),
+      requestId: requestId,
+      answers: answers,
+    };
+    await this.client.request(METHOD_DISPATCH_COMMAND, command);
+  }
+
+  /** Dismisses a question the run asked. */
+  async dismissUserInput(requestId: string): Promise<void> {
+    const command: UserInputDismissCommand = {
+      type: 'thread.user-input.dismiss',
+      commandId: randomUuidV4(),
+      threadId: this.requireThreadId(),
+      requestId: requestId,
+    };
+    await this.client.request(METHOD_DISPATCH_COMMAND, command);
+  }
+
+  /** The thread the commands act on; every command names one. */
+  private requireThreadId(): string {
+    const threadId: string | null = this.activeThreadId;
+    if (threadId === null || threadId.length === 0) {
+      throw new Error('Select a thread first');
+    }
+    return threadId;
+  }
+
+  /** Sends a thread command with the fields its contract names. */
+  private async dispatchThreadCommand(
+    type: string,
+    threadId: string,
+    extra?: ThreadCommandExtra,
+  ): Promise<void> {
+    const trimmed: string = threadId.trim();
+    if (trimmed.length === 0) {
+      throw new Error('The thread is missing');
+    }
+    const command: ThreadCommand = {
+      type: type,
+      commandId: randomUuidV4(),
+      threadId: trimmed,
+    };
+    if (extra !== undefined) {
+      applyThreadCommandExtra(command, extra);
+    }
+    await this.client.request(METHOD_DISPATCH_COMMAND, command);
   }
 
   async stopThread(): Promise<void> {
@@ -1612,37 +3397,359 @@ export class ThreadStore {
     if (threadId === null || threadId.length === 0) {
       throw new Error('Select a thread first');
     }
-    const payload: ForceStopThreadPayload = { threadId: threadId };
-    await this.client.request(METHOD_FORCE_STOP_THREAD, payload);
-  }
-
-  // TODO(history): use historyCursor to load older messages once the HTTP history endpoint
-  // is wired in. Until then hasMoreHistory() stays false, so no control reaches this.
-  async loadOlderHistory(): Promise<void> {
-    if (this.historyCursorValue === null || !this.hasMoreHistoryValue) {
+    if (this.stopPendingValue || !this.canStopCurrentThread()) {
       return;
     }
-    return;
+    const runId: string | null = this.activeRunId;
+    let command: RunInterruptCommand | ThreadStopCommand;
+    if (runId !== null) {
+      const interrupt: RunInterruptCommand = {
+        type: 'run.interrupt',
+        commandId: randomUuidV4(),
+        threadId: threadId,
+        runId: runId,
+        holdQueue: true,
+      };
+      command = interrupt;
+    } else {
+      const stop: ThreadStopCommand = {
+        type: 'thread.stop',
+        commandId: randomUuidV4(),
+        threadId: threadId,
+      };
+      command = stop;
+    }
+    const generation: number = this.openGeneration;
+    this.stopPendingValue = true;
+    this.stopPendingRunId = runId ?? '';
+    this.emitMessagesChanged();
+    try {
+      await this.client.request(METHOD_DISPATCH_COMMAND, command);
+    } catch (caught) {
+      if (this.openGeneration === generation && this.activeRunId === runId) {
+        this.stopPendingValue = false;
+        this.stopPendingRunId = '';
+        this.emitMessagesChanged();
+      }
+      throw new Error(formatErrorMessage(caught as Object));
+    }
+  }
+
+  /**
+   * Reads a turn item whose body the projection withheld. The reply is applied only
+   * to the still-open thread and only when it is not older than the row on screen;
+   * identical in-flight reads share one request.
+   */
+  async loadTurnItemDetail(
+    displayThreadId: string,
+    requestThreadId: string,
+    itemId: string,
+    revision: string,
+  ): Promise<ThreadTurnItemDetailOutcome> {
+    if (this.closed) {
+      return detailOutcome('unavailable');
+    }
+    const display: string = displayThreadId.trim();
+    const owner: string = requestThreadId.trim();
+    const item: string = itemId.trim();
+    if (display.length === 0 || owner.length === 0 || item.length === 0) {
+      return detailOutcome('stale');
+    }
+    if (this.activeThreadId !== display) {
+      return detailOutcome('unavailable');
+    }
+    const key: string = `${display}|${owner}|${item}|${revision}`;
+    const existing: Promise<ThreadTurnItemDetailOutcome> | undefined =
+      this.turnItemDetailRequests.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const request: Promise<ThreadTurnItemDetailOutcome> =
+      this.fetchTurnItemDetail(display, owner, item, revision);
+    this.turnItemDetailRequests.set(key, request);
+    try {
+      return await request;
+    } finally {
+      if (this.turnItemDetailRequests.get(key) === request) {
+        this.turnItemDetailRequests.delete(key);
+      }
+    }
+  }
+
+  private async fetchTurnItemDetail(
+    displayThreadId: string,
+    requestThreadId: string,
+    itemId: string,
+    revision: string,
+  ): Promise<ThreadTurnItemDetailOutcome> {
+    const payload: TurnItemDetailInput = {
+      threadId: requestThreadId,
+      itemId: itemId,
+      revision: revision,
+    };
+    let raw: object = EMPTY_PAYLOAD;
+    try {
+      raw = await this.requestWithTimeout(METHOD_GET_TURN_ITEM, payload);
+    } catch (caught) {
+      return detailErrorOutcome(formatErrorMessage(caught as Object));
+    }
+    if (this.closed || this.activeThreadId !== displayThreadId) {
+      return detailOutcome('unavailable');
+    }
+    const result: TurnItemDetailResult = raw as TurnItemDetailResult;
+    const fetched: RawTurnItem | null | undefined = result.item;
+    if (fetched === undefined || fetched === null) {
+      return detailOutcome('missing');
+    }
+    if (typeof fetched.threadId === 'string' && fetched.threadId.length > 0 &&
+      fetched.threadId !== requestThreadId) {
+      return detailOutcome('stale');
+    }
+    const current: ThreadMessage | undefined = this.messageMap.get(itemId);
+    if (current === undefined) {
+      return detailOutcome('stale');
+    }
+    if (isStaleTurnItemDetail(fetched, current)) {
+      return detailOutcome('stale');
+    }
+    const next: ThreadMessage | null = extractTurnItemAsMessage(
+      fetched,
+      '',
+      new Map<string, string>(),
+      this.runMap,
+    );
+    if (next === null) {
+      return detailOutcome('stale');
+    }
+    // A fetched body must not erase the row's run timing, label or better detail.
+    if (next.runId === undefined && current.runId !== undefined) {
+      next.runId = current.runId;
+    }
+    if (next.runStartedAt === undefined && current.runStartedAt !== undefined) {
+      next.runStartedAt = current.runStartedAt;
+    }
+    if (next.runCompletedAt === undefined && current.runCompletedAt !== undefined) {
+      next.runCompletedAt = current.runCompletedAt;
+    }
+    if (next.runStatus === undefined && current.runStatus !== undefined) {
+      next.runStatus = current.runStatus;
+    }
+    if (next.text.length === 0 && current.text.length > 0) {
+      next.text = current.text;
+    }
+    if ((next.detail === undefined || next.detail.length === 0) &&
+      current.detail !== undefined && current.detail.length > 0) {
+      next.detail = current.detail;
+    }
+    if (next.detail !== undefined && next.detail.length > 0) {
+      next.detailOmitted = false;
+      this.fetchedDetails.set(next.id, next.detail);
+    }
+    this.upsertMessage(next);
+    this.emitMessagesChanged();
+    return detailOutcome('applied');
+  }
+
+  private requestWithTimeout(tag: string, payload: object): Promise<object> {
+    return new Promise<object>((resolve, reject) => {
+      let settled: boolean = false;
+      const timerId: number = setTimeout(() => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        reject(new Error('Timed out loading output'));
+      }, TURN_ITEM_DETAIL_TIMEOUT_MS);
+      this.client.request(tag, payload).then((value: object) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timerId);
+        resolve(value);
+      }).catch((caught: Object) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timerId);
+        reject(caught);
+      });
+    });
+  }
+
+  /**
+   * Loads one page of older history and puts it in front of the rows on screen.
+   * The page carries turn items, so the older messages arrive as their own rows.
+   */
+  async loadOlderHistory(): Promise<void> {
+    const api: EnvironmentApi | undefined = this.api;
+    const threadId: string | null = this.activeThreadId;
+    const cursor: string | null = this.historyCursorValue;
+    if (api === undefined || threadId === null || cursor === null) {
+      return;
+    }
+    if (this.historyLoadingValue) {
+      return;
+    }
+    const generation: number = this.openGeneration;
+    this.historyLoadingValue = true;
+    this.emitMessagesChanged();
+    try {
+      const page: ThreadHistoryPage = await api.threadHistory(threadId, cursor);
+      if (this.closed || generation !== this.openGeneration || this.activeThreadId !== threadId) {
+        return;
+      }
+      let older: ThreadMessage[] = await this.olderMessagesFromHistory(threadId, page);
+      if (older.length === 0) {
+        // The page named no row; the transcript holds the same rows with their
+        // bodies, so it is the fallback that can fill them.
+        older = await this.olderMessagesFromTranscript(threadId);
+        if (this.closed || generation !== this.openGeneration || this.activeThreadId !== threadId) {
+          return;
+        }
+        // The transcript is the whole thread, so it names everything older no
+        // matter how many rows it could fill; the control has nothing left to load.
+        this.historyCursorValue = null;
+        this.hasMoreHistoryValue = false;
+      } else {
+        // Only move the cursor once the page was actually read; an empty page
+        // that still claims more history would otherwise skip the rows.
+        this.historyCursorValue = page.nextCursor;
+        this.hasMoreHistoryValue = page.hasMoreHistory;
+      }
+      if (older.length === 0) {
+        return;
+      }
+      const olderIds: string[] = [];
+      for (let i = 0; i < older.length; i++) {
+        const message: ThreadMessage = older[i];
+        // A page may repeat a row the feed already shows; the first copy wins.
+        if (this.messageMap.has(message.id)) {
+          continue;
+        }
+        this.messageMap.set(message.id, message);
+        olderIds.push(message.id);
+      }
+      if (olderIds.length === 0) {
+        return;
+      }
+      this.messageOrder = olderIds.concat(this.messageOrder);
+      this.emitMessagesChanged();
+    } catch (caught) {
+      this.emitError(`Failed to load older messages: ${formatErrorMessage(caught as Object)}`);
+    } finally {
+      this.historyLoadingValue = false;
+      this.emitMessagesChanged();
+    }
+  }
+
+  /**
+   * The history page names each older turn item but carries no body, so each one
+   * is read in full before it joins the feed. Rows that cannot be read are skipped;
+   * one missing body must not stop the rest of the page.
+   */
+  private async olderMessagesFromHistory(
+    threadId: string,
+    page: ThreadHistoryPage,
+  ): Promise<ThreadMessage[]> {
+    const items: ThreadHistoryItem[] = page.items;
+    const out: ThreadMessage[] = [];
+    // The page is capped by the server; still read in small batches so one slow
+    // body does not start dozens of requests at once.
+    for (let start = 0; start < items.length; start += HISTORY_HYDRATE_BATCH_SIZE) {
+      const end: number = Math.min(start + HISTORY_HYDRATE_BATCH_SIZE, items.length);
+      const reads: Array<Promise<ThreadMessage | null>> = [];
+      for (let i = start; i < end; i++) {
+        const itemId: string = items[i].id;
+        if (itemId.length === 0) {
+          continue;
+        }
+        reads.push(this.readHistoryMessage(threadId, itemId));
+      }
+      const loaded: Array<ThreadMessage | null> = await Promise.all(reads);
+      for (let i = 0; i < loaded.length; i++) {
+        const message: ThreadMessage | null = loaded[i];
+        if (message !== null) {
+          out.push(message);
+        }
+      }
+      if (this.closed || this.activeThreadId !== threadId) {
+        return out;
+      }
+    }
+    return out;
+  }
+
+  /** Reads one older turn item in full and turns it into a feed row. */
+  private async readHistoryMessage(threadId: string, itemId: string): Promise<ThreadMessage | null> {
+    const payload: TurnItemDetailInput = {
+      threadId: threadId,
+      itemId: itemId,
+      revision: 'history',
+    };
+    try {
+      const raw: object = await this.requestWithTimeout(METHOD_GET_TURN_ITEM, payload);
+      if (this.closed || this.activeThreadId !== threadId) {
+        return null;
+      }
+      const result: TurnItemDetailResult = raw as TurnItemDetailResult;
+      const item: RawTurnItem | null | undefined = result.item;
+      if (item === undefined || item === null) {
+        return null;
+      }
+      return extractTurnItemAsMessage(item, '', new Map<string, string>(), this.runMap);
+    } catch (_caught) {
+      return null;
+    }
+  }
+
+  /**
+   * Reads the whole transcript and returns the rows the feed does not show yet,
+   * oldest first. Used when a history page carries ids without bodies.
+   */
+  private async olderMessagesFromTranscript(threadId: string): Promise<ThreadMessage[]> {
+    const api: EnvironmentApi | undefined = this.api;
+    if (api === undefined) {
+      return [];
+    }
+    const raw: object = await api.threadTranscript(threadId);
+    if (this.closed || this.activeThreadId !== threadId) {
+      return [];
+    }
+    const transcript: RawThreadTranscript = raw as RawThreadTranscript;
+    const rows: RawProjectedTurnItem[] = Array.isArray(transcript.items) ? transcript.items : [];
+    const out: ThreadMessage[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const item: RawTurnItem | undefined = rows[i].item;
+      if (item === undefined) {
+        continue;
+      }
+      const message: ThreadMessage | null = extractTurnItemAsMessage(
+        item,
+        '',
+        new Map<string, string>(),
+        this.runMap,
+      );
+      if (message !== null && !this.messageMap.has(message.id)) {
+        out.push(message);
+      }
+    }
+    return out;
   }
 
   close(): void {
     this.closed = true;
-    this.openGeneration += 1;
     if (this.shellSubscription !== null) {
       this.shellSubscription.interrupt();
       this.shellSubscription = null;
     }
-    if (this.threadSubscription !== null) {
-      this.threadSubscription.interrupt();
-      this.threadSubscription = null;
-    }
-    this.activeThreadId = null;
-    this.activeRunId = null;
+    this.closeThread();
+    this.turnItemDetailRequests.clear();
     this.threadMap.clear();
+    this.archivedThreadMap.clear();
     this.shellLaunchThreadHints.clear();
     this.shellLaunchProjects.clear();
-    this.messageMap.clear();
-    this.messageOrder = [];
   }
 
   private captureLaunchDefaultsFromThread(raw: RawShellThread): void {
@@ -1766,8 +3873,17 @@ export class ThreadStore {
         staleIds.push(id);
       }
     });
+    const staleArchivedIds: string[] = [];
+    this.archivedThreadMap.forEach((_: ThreadSummary, id: string) => {
+      if (!nextListedIds.has(id)) {
+        staleArchivedIds.push(id);
+      }
+    });
     for (let i: number = 0; i < staleIds.length; i++) {
       this.threadMap.delete(staleIds[i]);
+    }
+    for (let i: number = 0; i < staleArchivedIds.length; i++) {
+      this.archivedThreadMap.delete(staleArchivedIds[i]);
     }
     for (let i: number = 0; i < list.length; i++) {
       const item: RawShellThread = list[i];
@@ -1776,7 +3892,13 @@ export class ThreadStore {
       }
       const summary: ThreadSummary | null = toThreadSummary(item, this.shellLaunchProjects);
       if (summary !== null) {
-        this.threadMap.set(summary.id, summary);
+        if (summary.archivedAt.length > 0) {
+          this.threadMap.delete(summary.id);
+          this.archivedThreadMap.set(summary.id, summary);
+        } else {
+          this.archivedThreadMap.delete(summary.id);
+          this.threadMap.set(summary.id, summary);
+        }
       }
     }
   }
@@ -1788,13 +3910,22 @@ export class ThreadStore {
     if (summary === null) {
       return false;
     }
-    const archiveLocation: boolean = location === 'archive';
-    if (archiveLocation || !isListedShellThread(rawThread)) {
+    if (!isListedShellThread(rawThread)) {
+      this.archivedThreadMap.delete(summary.id);
       return this.threadMap.delete(summary.id);
     }
+    const archived: boolean = location === 'archive' || summary.archivedAt.length > 0;
+    if (archived) {
+      // The archive keeps its own list; the active list must not show the row.
+      const removed: boolean = this.threadMap.delete(summary.id);
+      this.archivedThreadMap.set(summary.id, summary);
+      return removed;
+    }
+    this.archivedThreadMap.delete(summary.id);
     this.threadMap.set(summary.id, summary);
-    if (this.activeThreadId === summary.id) {
-      this.activeThreadStatusValue = summary.status;
+    if (this.activeThreadId === summary.id && this.activeRunId === null) {
+      // The live run owns the status while it works; the list row only fills the gaps.
+      this.activeThreadStatusValue = normalizeThreadDisplayStatus(summary.status);
     }
     return true;
   }
@@ -1845,9 +3976,10 @@ export class ThreadStore {
       if (typeof raw.sequence === 'number' && raw.sequence > this.shellSnapshotSequenceValue) {
         this.shellSnapshotSequenceValue = raw.sequence;
       }
-      const removed: boolean = this.threadMap.delete(raw.threadId);
+      const removedFromActive: boolean = this.threadMap.delete(raw.threadId);
+      const removedFromArchive: boolean = this.archivedThreadMap.delete(raw.threadId);
       this.shellLaunchThreadHints.delete(raw.threadId);
-      return removed;
+      return removedFromActive || removedFromArchive;
     }
     if (kind === 'project.removed' && typeof raw.projectId === 'string') {
       if (isStaleShellDelta(raw.sequence, this.shellSnapshotSequenceValue)) {
@@ -1872,7 +4004,8 @@ export class ThreadStore {
       }
       this.captureLaunchDefaultsFromProject(raw.project);
       this.rememberShellProjectHint(raw.project);
-      return this.refreshThreadsForProject(raw.project);
+      this.refreshThreadsForProject(raw.project);
+      return true;
     }
     return false;
   }
@@ -1890,6 +4023,7 @@ export class ThreadStore {
         return true;
       }
       this.applyThreadProjection(projection, raw);
+      this.threadSnapshotReceived = true;
       this.threadLoadingValue = false;
       return true;
     }
@@ -1916,7 +4050,8 @@ export class ThreadStore {
     const pendingOptimistic: ThreadMessage[] = [];
     for (let i: number = 0; i < this.messageOrder.length; i++) {
       const existing: ThreadMessage | undefined = this.messageMap.get(this.messageOrder[i]);
-      if (existing !== undefined && existing.pending) {
+      if (existing !== undefined && existing.role === 'user' &&
+        (existing.pending || this.optimisticUserIds.indexOf(existing.id) >= 0)) {
         pendingOptimistic.push(existing);
       }
     }
@@ -1935,16 +4070,85 @@ export class ThreadStore {
     }
 
     if (projection.thread !== undefined && typeof projection.thread.status === 'string') {
-      this.activeThreadStatusValue = projection.thread.status;
+      this.activeThreadStatusValue = normalizeThreadDisplayStatus(projection.thread.status);
     }
+    this.activeThreadWorktreePath = typeof projection.thread?.worktreePath === 'string'
+      ? projection.thread.worktreePath
+      : null;
+    this.activeThreadBranchValue = typeof projection.thread?.branch === 'string'
+      ? projection.thread.branch
+      : '';
     this.activeRunId = null;
+    this.activeTurnRunId = null;
+    this.runMap.clear();
+    this.queuedRunMap.clear();
+    this.activeThreadTurnCountValue = 0;
+    const runRecords: RawRunRecord[] = [];
     if (Array.isArray(projection.runs)) {
       for (let i: number = 0; i < projection.runs.length; i++) {
-        const run: RawRunRecord = projection.runs[i];
-        if (typeof run.status === 'string' && isThreadActiveStatus(run.status)) {
-          this.activeRunId = typeof run.id === 'string' ? run.id : null;
-          this.activeThreadStatusValue = run.status;
+        const record: RawRunRecord | null = toRunRecord(projection.runs[i]);
+        if (record === null) {
+          continue;
         }
+        const runId: string = typeof record.id === 'string' ? record.id : '';
+        if (runId.length === 0) {
+          continue;
+        }
+        this.runMap.set(runId, record);
+        runRecords.push(record);
+        this.activeThreadTurnCountValue = this.activeThreadTurnCountValue + 1;
+        // A queued run is not a work row; the queue bar shows it instead.
+        if (record.status === 'queued' || record.status === 'prepared') {
+          this.queuedRunMap.set(runId, record);
+        }
+      }
+    }
+    // A waiting run keeps the thread busy, while only an interruptible run owns the Stop.
+    const activityRun: RawRunRecord | null = latestRunWithStatus(runRecords, WORKING_RUN_STATUSES);
+    if (activityRun !== null && typeof activityRun.status === 'string') {
+      this.activeThreadStatusValue = activityRun.status;
+      this.activeTurnRunId = typeof activityRun.id === 'string' ? activityRun.id : null;
+    }
+    const stopTarget: RawRunRecord | null = pickStopTargetRun(runRecords);
+    if (stopTarget !== null && typeof stopTarget.id === 'string') {
+      this.activeRunId = stopTarget.id;
+    }
+    this.queuePausedValue = projection.queuePaused === true || this.hasHeldQueuedRun();
+    if (this.activeRunId === null) {
+      this.stopPendingValue = false;
+      this.stopPendingRunId = '';
+    }
+
+    this.runtimeRequestMap.clear();
+    this.planMap.clear();
+    this.requestItemMap.clear();
+    this.checkpointMap.clear();
+    const rawRequests: RawRuntimeRequest[] = Array.isArray(projection.runtimeRequests)
+      ? projection.runtimeRequests
+      : [];
+    for (let i: number = 0; i < rawRequests.length; i++) {
+      const request: RawRuntimeRequest = rawRequests[i];
+      const requestId: string = typeof request.id === 'string' ? request.id : '';
+      if (requestId.length > 0) {
+        this.runtimeRequestMap.set(requestId, request);
+      }
+    }
+    const rawPlans: RawPlanArtifact[] = Array.isArray(projection.plans) ? projection.plans : [];
+    for (let i: number = 0; i < rawPlans.length; i++) {
+      const plan: RawPlanArtifact = rawPlans[i];
+      const planId: string = typeof plan.id === 'string' ? plan.id : '';
+      if (planId.length > 0) {
+        this.planMap.set(planId, plan);
+      }
+    }
+    const rawCheckpoints: RawCheckpoint[] = Array.isArray(projection.checkpoints)
+      ? projection.checkpoints
+      : [];
+    for (let i: number = 0; i < rawCheckpoints.length; i++) {
+      const checkpoint: RawCheckpoint = rawCheckpoints[i];
+      const checkpointId: string = typeof checkpoint.id === 'string' ? checkpoint.id : '';
+      if (checkpointId.length > 0) {
+        this.checkpointMap.set(checkpointId, checkpoint);
       }
     }
 
@@ -1952,10 +4156,12 @@ export class ThreadStore {
     const rawMessages: RawConversationMessage[] = Array.isArray(projection.messages)
       ? projection.messages
       : [];
+    this.messageTextById.clear();
     for (let i: number = 0; i < rawMessages.length; i++) {
       const m: RawConversationMessage = rawMessages[i];
       if (typeof m.id === 'string' && typeof m.text === 'string') {
         messageTextById.set(m.id, m.text);
+        this.messageTextById.set(m.id, m.text);
       }
     }
 
@@ -1967,21 +4173,35 @@ export class ThreadStore {
       if (entry.item === undefined) {
         continue;
       }
-      const extracted: ThreadMessage | null = extractTurnItemAsMessage(entry.item, '', messageTextById);
+      this.captureRequestItem(entry.item);
+      const extracted: ThreadMessage | null = extractTurnItemAsMessage(
+        entry.item,
+        '',
+        messageTextById,
+        this.runMap,
+      );
       if (extracted !== null) {
         this.upsertMessage(extracted);
       }
     }
 
-    if (visibleItems.length === 0 && Array.isArray(projection.turnItems)) {
+    if (Array.isArray(projection.turnItems)) {
+      // The complete item list carries the request items even when the visible
+      // window trimmed them, so detail joins work for every pending request.
       for (let i: number = 0; i < projection.turnItems.length; i++) {
-        const extracted: ThreadMessage | null = extractTurnItemAsMessage(
-          projection.turnItems[i],
-          '',
-          messageTextById,
-        );
-        if (extracted !== null) {
-          this.upsertMessage(extracted);
+        this.captureRequestItem(projection.turnItems[i]);
+      }
+      if (visibleItems.length === 0) {
+        for (let i: number = 0; i < projection.turnItems.length; i++) {
+          const extracted: ThreadMessage | null = extractTurnItemAsMessage(
+            projection.turnItems[i],
+            '',
+            messageTextById,
+            this.runMap,
+          );
+          if (extracted !== null) {
+            this.upsertMessage(extracted);
+          }
         }
       }
     }
@@ -1996,14 +4216,22 @@ export class ThreadStore {
         const streaming: boolean = m.streaming === true;
         const pending: boolean = role === 'user' ? false : streaming;
         const messageCreatedAt: string = typeof m.createdAt === 'string' ? m.createdAt : '';
-        this.upsertMessage({
+        const message: ThreadMessage = {
           id: m.id,
           role: role,
           text: typeof m.text === 'string' ? m.text : '',
           createdAt: messageCreatedAt,
           updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : messageCreatedAt,
           pending: pending,
-        });
+        };
+        if (typeof m.runId === 'string' && m.runId.length > 0) {
+          message.runId = m.runId;
+        }
+        const attachments: ThreadAttachment[] = toThreadAttachments(m.attachments);
+        if (attachments.length > 0) {
+          message.attachments = attachments;
+        }
+        this.upsertMessage(message);
       }
     }
 
@@ -2013,6 +4241,14 @@ export class ThreadStore {
         this.upsertMessage(opt);
       }
     }
+    // A row the snapshot now carries needs no special protection any more.
+    const stillOptimistic: string[] = [];
+    for (let i: number = 0; i < this.optimisticUserIds.length; i++) {
+      if (!this.messageMap.has(this.optimisticUserIds[i])) {
+        stillOptimistic.push(this.optimisticUserIds[i]);
+      }
+    }
+    this.optimisticUserIds = stillOptimistic;
   }
 
   private applyThreadEvent(event: RawDomainEvent): boolean {
@@ -2037,35 +4273,96 @@ export class ThreadStore {
       const streaming: boolean = msg.streaming === true;
       const pending: boolean = role === 'user' ? false : streaming;
       const eventCreatedAt: string = typeof msg.createdAt === 'string' ? msg.createdAt : occurredAt;
-      this.upsertMessage({
+      const eventText: string = typeof msg.text === 'string' ? msg.text : '';
+      if (eventText.length > 0) {
+        this.messageTextById.set(msg.id, eventText);
+      }
+      const eventMessage: ThreadMessage = {
         id: msg.id,
         role: role,
-        text: typeof msg.text === 'string' ? msg.text : '',
+        text: eventText,
         createdAt: eventCreatedAt,
         updatedAt: typeof msg.updatedAt === 'string' ? msg.updatedAt : eventCreatedAt,
         pending: pending,
-      });
+      };
+      if (typeof msg.runId === 'string' && msg.runId.length > 0) {
+        eventMessage.runId = msg.runId;
+      }
+      const eventAttachments: ThreadAttachment[] = toThreadAttachments(msg.attachments);
+      if (eventAttachments.length > 0) {
+        eventMessage.attachments = eventAttachments;
+      } else {
+        const existing: ThreadMessage | undefined = this.messageMap.get(msg.id);
+        if (existing !== undefined && existing.attachments !== undefined) {
+          // A row that already showed its attachments keeps them on a text-only update.
+          eventMessage.attachments = existing.attachments;
+        }
+      }
+      if (eventMessage.runId === undefined) {
+        const existing: ThreadMessage | undefined = this.messageMap.get(msg.id);
+        if (existing !== undefined && existing.runId !== undefined) {
+          eventMessage.runId = existing.runId;
+        }
+      }
+      this.upsertMessage(eventMessage);
+      return true;
+    }
+    if (eventType === 'runtime-request.updated') {
+      const request: RawRuntimeRequest = event.payload as RawRuntimeRequest;
+      const requestId: string = typeof request.id === 'string' ? request.id : '';
+      if (requestId.length === 0) {
+        return false;
+      }
+      if (request.status === 'pending') {
+        this.runtimeRequestMap.set(requestId, request);
+      } else {
+        this.runtimeRequestMap.delete(requestId);
+      }
+      return true;
+    }
+    if (eventType === 'plan.updated') {
+      const plan: RawPlanArtifact = event.payload as RawPlanArtifact;
+      const planId: string = typeof plan.id === 'string' ? plan.id : '';
+      if (planId.length === 0) {
+        return false;
+      }
+      this.planMap.set(planId, plan);
       return true;
     }
     if (eventType === 'turn-item.updated') {
+      const updatedItem: RawTurnItem = event.payload as RawTurnItem;
       const emptyMap: Map<string, string> = new Map<string, string>();
+      const isRequestItem: boolean =
+        updatedItem.type === 'approval_request' || updatedItem.type === 'user_input_request';
+      this.captureRequestItem(updatedItem);
       const extracted: ThreadMessage | null = extractTurnItemAsMessage(
-        event.payload as RawTurnItem,
+        updatedItem,
         occurredAt,
         emptyMap,
+        this.runMap,
       );
       if (extracted === null) {
-        return false;
+        // Request rows have no feed body, but the card above the composer changed.
+        return isRequestItem;
       }
       const existing: ThreadMessage | undefined = this.messageMap.get(extracted.id);
       if (extracted.text.length === 0 && existing !== undefined && existing.text.length > 0) {
-        this.upsertMessage({
-          id: extracted.id,
-          role: extracted.role,
-          text: existing.text,
-          createdAt: extracted.createdAt.length > 0 ? extracted.createdAt : existing.createdAt,
-          pending: extracted.pending,
-        });
+        // A metadata-only update keeps the text the row already showed.
+        existing.updatedAt = extracted.updatedAt;
+        existing.pending = extracted.pending;
+        if (extracted.status !== undefined) {
+          existing.status = extracted.status;
+        }
+        if (extracted.detail !== undefined) {
+          existing.detail = extracted.detail;
+        }
+        if (extracted.runId !== undefined) {
+          existing.runId = extracted.runId;
+        }
+        if (extracted.attachments !== undefined) {
+          existing.attachments = extracted.attachments;
+        }
+        attachRunInfo(existing, this.runMap);
       } else {
         this.upsertMessage(extracted);
       }
@@ -2073,13 +4370,60 @@ export class ThreadStore {
     }
     if (eventType === 'run.created' || eventType === 'run.updated') {
       const run: RawRunRecord = event.payload as RawRunRecord;
+      const record: RawRunRecord | null = toRunRecord(run);
+      const runId: string = record !== null && typeof record.id === 'string' ? record.id : '';
+      if (record !== null && runId.length > 0) {
+        const isNew: boolean = !this.runMap.has(runId);
+        this.runMap.set(runId, record);
+        if (isNew) {
+          this.activeThreadTurnCountValue = this.activeThreadTurnCountValue + 1;
+        }
+        if (record.status === 'queued' || record.status === 'prepared') {
+          this.queuedRunMap.set(runId, record);
+        } else {
+          this.queuedRunMap.delete(runId);
+        }
+        this.queuePausedValue = this.hasHeldQueuedRun();
+        this.messageMap.forEach((message: ThreadMessage) => {
+          if (message.runId === runId) {
+            attachRunInfo(message, this.runMap);
+          }
+        });
+      }
       if (typeof run.status === 'string') {
-        if (isThreadActiveStatus(run.status)) {
-          this.activeRunId = typeof run.id === 'string' ? run.id : this.activeRunId;
+        if (!isWorkingRunStatus(run.status) && typeof run.id === 'string' &&
+          this.activeTurnRunId === run.id) {
+          // The working run settled; the turn is over until a new one starts.
+          this.activeTurnRunId = null;
+        }
+        if (isWorkingRunStatus(run.status)) {
+          // The thread is busy (a waiting run included), but only an interruptible run
+          // takes the Stop; a waiting run is answered, not stopped.
+          if (isInterruptibleRunStatus(run.status)) {
+            this.activeRunId = typeof run.id === 'string' ? run.id : this.activeRunId;
+          } else if (typeof run.id === 'string' && this.activeRunId === run.id) {
+            this.activeRunId = null;
+          }
           this.activeThreadStatusValue = run.status;
+          this.activeTurnRunId = typeof run.id === 'string' ? run.id : this.activeTurnRunId;
+          // A new run means the previous stop request is spent.
+          if (this.stopPendingRunId.length > 0 && run.id !== this.stopPendingRunId) {
+            this.stopPendingValue = false;
+            this.stopPendingRunId = '';
+          }
+        } else if (run.status === 'queued' || run.status === 'prepared') {
+          // A queued seat never takes the running run's Stop, and it never makes the
+          // thread look busy; Resume releases it instead.
+          this.activeThreadStatusValue = normalizeThreadDisplayStatus(this.activeThreadStatusValue);
         } else if (typeof run.id === 'string' && this.activeRunId === run.id) {
+          // The Stop target settled; the queue may start the next run.
           this.activeRunId = null;
-          this.activeThreadStatusValue = run.status;
+          this.activeThreadStatusValue = normalizeThreadDisplayStatus(run.status);
+          this.stopPendingValue = false;
+          this.stopPendingRunId = '';
+        } else if (this.activeRunId === null) {
+          this.stopPendingValue = false;
+          this.stopPendingRunId = '';
         }
         return true;
       }
@@ -2088,16 +4432,161 @@ export class ThreadStore {
     if (eventType === 'thread.deleted') {
       this.activeThreadStatusValue = 'deleted';
       this.activeRunId = null;
+      this.activeTurnRunId = null;
+      this.stopPendingValue = false;
+      this.stopPendingRunId = '';
       return true;
     }
     return false;
   }
 
+  /** True while a queued run waits for the user to release the queue. */
+  private hasHeldQueuedRun(): boolean {
+    let held: boolean = false;
+    this.queuedRunMap.forEach((run: RawRunRecord) => {
+      if (run.queueHeld === true) {
+        held = true;
+      }
+    });
+    return held;
+  }
+
+  /**
+   * Keeps the approval and question turn items the runtime requests point at.
+   * A request without its turn item still answers; it just carries no detail.
+   */
+  private captureRequestItem(item: RawTurnItem): void {
+    const type: string = typeof item.type === 'string' ? item.type : '';
+    if (type !== 'approval_request' && type !== 'user_input_request') {
+      return;
+    }
+    const requestId: string = typeof item.requestId === 'string' ? item.requestId : '';
+    if (requestId.length === 0) {
+      return;
+    }
+    const prompt: string = typeof item.prompt === 'string' ? item.prompt : '';
+    const requestKind: string = typeof item.requestKind === 'string' ? item.requestKind : '';
+    const inputCommand: string = stringifyWorkValue(item.input);
+    const captured: RawRequestTurnItem = {
+      type: type,
+      requestId: requestId,
+      nodeId: typeof item.nodeId === 'string' ? item.nodeId : '',
+      requestKind: requestKind,
+      prompt: prompt,
+      reason: typeof item.reason === 'string' ? item.reason : '',
+      title: typeof item.title === 'string' ? item.title : null,
+      appName: typeof item.appName === 'string' ? item.appName : '',
+      // A command approval names no separate command field; its prompt is the command.
+      command: inputCommand.length > 0 ? inputCommand : (requestKind === 'command' ? prompt : ''),
+      options: item.options,
+      questions: item.questions,
+      responseMode: typeof item.responseMode === 'string' ? item.responseMode : '',
+    };
+    this.requestItemMap.set(requestId, captured);
+  }
+
+  /** Joins a runtime request with the turn item that carries its detail. */
+  private toPendingRequestView(request: RawRuntimeRequest): PendingRuntimeRequestView | null {
+    const requestId: string = typeof request.id === 'string' ? request.id : '';
+    if (requestId.length === 0 || request.status !== 'pending') {
+      return null;
+    }
+    const kind: string = safeString(request.kind);
+    if (kind === 'auth_refresh' || kind === 'dynamic_tool_call') {
+      return null;
+    }
+    const capability: RawRuntimeRequestCapability | undefined = request.responseCapability;
+    const capabilityType: string = capability !== undefined ? safeString(capability.type) : '';
+    const item: RawRequestTurnItem | undefined = this.findRequestItem(request);
+    const isUserInput: boolean = kind === 'user_input';
+    const options: ApprovalOptionView[] = toApprovalOptionViews(item !== undefined ? item.options : undefined);
+    const questions: UserInputQuestionView[] = isUserInput
+      ? toUserInputQuestionViews(item !== undefined ? item.questions : undefined)
+      : [];
+    if (isUserInput && questions.length === 0) {
+      // A question without its item has nothing to show yet; the next event adds it.
+      return null;
+    }
+    const view: PendingRuntimeRequestView = {
+      requestId: requestId,
+      nodeId: safeString(request.nodeId),
+      kind: kind,
+      category: isUserInput ? 'user_input' : 'approval',
+      status: safeString(request.status),
+      createdAt: safeString(request.createdAt),
+      responseCapability: capabilityType,
+      supportsFeedback: capability !== undefined && capability.supportsFeedback === true,
+      dismissible: isUserInput && (capabilityType === 'message' ||
+        (item !== undefined && item.responseMode === 'message')),
+      title: '',
+      prompt: '',
+      command: '',
+      reason: '',
+      appName: '',
+      options: options,
+      questions: questions,
+    };
+    if (item !== undefined) {
+      const title: string = safeString(item.title);
+      view.title = title.length > 0 ? title : safeString(item.appName);
+      view.prompt = safeString(item.prompt);
+      view.command = safeString(item.command);
+      view.reason = safeString(item.reason);
+      view.appName = safeString(item.appName);
+    }
+    if (view.title.length === 0) {
+      view.title = kind;
+    }
+    if (options.length === 0 && view.category === 'approval') {
+      view.options = defaultApprovalOptions();
+    }
+    return view;
+  }
+
+  /** The turn item behind a request: same request id, else the same node. */
+  private findRequestItem(request: RawRuntimeRequest): RawRequestTurnItem | undefined {
+    const requestId: string = safeString(request.id);
+    const byRequest: RawRequestTurnItem | undefined = this.requestItemMap.get(requestId);
+    if (byRequest !== undefined) {
+      return byRequest;
+    }
+    const nodeId: string = safeString(request.nodeId);
+    if (nodeId.length === 0) {
+      return undefined;
+    }
+    let found: RawRequestTurnItem | undefined = undefined;
+    this.requestItemMap.forEach((item: RawRequestTurnItem) => {
+      if (found === undefined && item.nodeId === nodeId) {
+        found = item;
+      }
+    });
+    return found;
+  }
+
   private upsertMessage(message: ThreadMessage): void {
+    this.applyCachedDetail(message);
     const exists: boolean = this.messageMap.has(message.id);
     this.messageMap.set(message.id, message);
     if (!exists) {
       this.messageOrder.push(message.id);
+    }
+  }
+
+  /**
+   * A wire projection omits a long body again even after we read it once; restore
+   * the fetched text but keep `detailOmitted` so a newer revision can refresh it.
+   */
+  private applyCachedDetail(message: ThreadMessage): void {
+    if (message.detail !== undefined && message.detail.length > 0) {
+      return;
+    }
+    const itemType: string = message.itemType !== undefined ? message.itemType : '';
+    if (itemType !== 'command_execution' && itemType !== 'dynamic_tool') {
+      return;
+    }
+    const cached: string | undefined = this.fetchedDetails.get(message.id);
+    if (cached !== undefined && cached.length > 0) {
+      message.detail = cached;
     }
   }
 

@@ -1,9 +1,14 @@
+import { http } from '@kit.NetworkKit';
+import { util } from '@kit.ArkTS';
 import { T3HttpClient } from './HttpClient';
 import { buildQuery } from './UrlUtil';
 import { type PairedEnvironment } from '../auth/PairingAuth';
 
 const ORCHESTRATION_PROTOCOL_HEADER: string = 'x-t3-orchestration-protocol';
 const ORCHESTRATION_PROTOCOL_VERSION_TEXT: string = '2';
+const UPLOAD_CONNECT_TIMEOUT_MS: number = 15_000;
+const UPLOAD_READ_TIMEOUT_MS: number = 120_000;
+const UPLOAD_ERROR_BODY_PREVIEW: number = 300;
 
 export interface HttpEntry {
   cwd: string;
@@ -15,6 +20,8 @@ export interface FileEntry {
   relativePath: string;
   kind: string;
   size?: number;
+  /** contracts ProjectEntry.ignored: git-ignored, so the tree dims the row. */
+  ignored?: boolean;
 }
 
 export interface ReadFileResult {
@@ -49,6 +56,7 @@ interface RawShellHttpBody {
 interface RawProjectEntry {
   path?: string;
   kind?: string;
+  ignored?: boolean;
 }
 
 interface RawListEntriesResult {
@@ -102,11 +110,15 @@ function parseProjectEntry(raw: RawProjectEntry): FileEntry | null {
   if (relativePath.length === 0 || kind.length === 0) {
     return null;
   }
-  return {
+  const entry: FileEntry = {
     name: basenameFromPath(relativePath),
     relativePath: relativePath,
     kind: kind,
   };
+  if (raw.ignored === true) {
+    entry.ignored = true;
+  }
+  return entry;
 }
 
 export function parseListEntriesResult(raw: object, directoryPath: string): FileEntry[] {
@@ -270,6 +282,62 @@ export class EnvironmentApi {
     const url: string = endpointUrl(this.env.httpBaseUrl, '/api/voice/status');
     return await this.http.getJson(url, this.authGetHeaders());
   }
+
+  /**
+   * Uploads raw attachment bytes to the signed upload route (`POST /api/attachments/upload/:token`),
+   * matching `layerAttachmentUploadRoute` in `apps/server/src/http.ts`.
+   */
+  async uploadAttachmentBytes(relativeUrl: string, mimeType: string, bytes: ArrayBuffer): Promise<void> {
+    const trimmedPath: string = relativeUrl.trim();
+    if (trimmedPath.length === 0) {
+      throw new Error('Upload relativeUrl is empty');
+    }
+    if (bytes.byteLength <= 0) {
+      throw new Error('Attachment bytes must not be empty');
+    }
+    const normalizedPath: string = trimmedPath.startsWith('/') ? trimmedPath : `/${trimmedPath}`;
+    const url: string = endpointUrl(this.env.httpBaseUrl, normalizedPath);
+    const contentType: string = mimeType.trim().length > 0 ? mimeType.trim() : 'application/octet-stream';
+
+    const headers: Record<string, string> = {};
+    headers['authorization'] = `Bearer ${this.env.accessToken}`;
+    headers['content-type'] = contentType;
+
+    const request = http.createHttp();
+    const options: http.HttpRequestOptions = {
+      method: http.RequestMethod.POST,
+      header: headers,
+      extraData: bytes,
+      expectDataType: http.HttpDataType.STRING,
+      connectTimeout: UPLOAD_CONNECT_TIMEOUT_MS,
+      readTimeout: UPLOAD_READ_TIMEOUT_MS,
+      usingCache: false,
+    };
+    try {
+      const response: http.HttpResponse = await request.request(url, options);
+      const status: number = response.responseCode;
+      if (status < 200 || status >= 300) {
+        const detail: string = decodeUploadErrorPreview(response.result);
+        throw new Error(detail.length > 0 ? `HTTP ${status} POST ${url}: ${detail}` : `HTTP ${status} POST ${url}`);
+      }
+    } finally {
+      request.destroy();
+    }
+  }
+}
+
+function decodeUploadErrorPreview(result: string | Object | ArrayBuffer): string {
+  let text: string = '';
+  if (typeof result === 'string') {
+    text = result;
+  } else if (result instanceof ArrayBuffer) {
+    const decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+    text = decoder.decodeWithStream(new Uint8Array(result), { stream: false });
+  }
+  const trimmed: string = text.trim();
+  return trimmed.length > UPLOAD_ERROR_BODY_PREVIEW
+    ? `${trimmed.substring(0, UPLOAD_ERROR_BODY_PREVIEW)}…`
+    : trimmed;
 }
 
 export function parseShellProjects(raw: object): RawShellProject[] {

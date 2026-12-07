@@ -1,0 +1,1678 @@
+import { IosTheme } from './components/IosTheme';
+import { formatRelativeTimeLabel } from './components/ThreadListModel';
+import { MarkdownMessageContent } from './components/ThreadViewComponents';
+import { NativeIcon, NativeIcons } from './components/NativeIcons';
+import {
+  formatErrorMessage,
+  PullRequestActionPayload,
+  PullRequestActorView,
+  PullRequestCapabilitiesView,
+  PullRequestCheckView,
+  PullRequestCommentView,
+  PullRequestCommitView,
+  PullRequestDetailData,
+  PullRequestEntryView,
+  PullRequestLabelView,
+  PullRequestRefInput,
+  PullRequestReviewThreadView,
+  PullRequestThreadCommentView,
+  PullRequestReviewVerdict,
+  PullRequestsStore,
+  pullRequestLabelColor,
+} from '../state/PullRequestsStore';
+
+/** The three reads the change request screen offers, like the iOS overview sections. */
+type PullRequestSection = 'conversation' | 'checks' | 'commits';
+
+interface PullRequestActionOption {
+  action: string;
+  label: string;
+  /** Destructive actions ask before they run, and are drawn in the danger color. */
+  destructive: boolean;
+  /** Non-destructive actions that still ask first (revert, workflow approval). */
+  confirm: boolean;
+}
+
+/** Stands in for the detail while none has loaded; the screen only renders it in that case. */
+const EMPTY_DETAIL: PullRequestDetailData = {
+  provider: '',
+  projectId: '',
+  projectTitle: '',
+  workspaceRoot: '',
+  repository: '',
+  number: 0,
+  title: '',
+  body: '',
+  url: '',
+  author: null,
+  state: 'open',
+  isDraft: false,
+  mergeability: 'unknown',
+  baseComparison: 'unknown',
+  behindBy: 0,
+  additions: 0,
+  deletions: 0,
+  changedFiles: 0,
+  headBranch: '',
+  baseBranch: '',
+  headSha: '',
+  createdAt: '',
+  updatedAt: '',
+  mergedAt: '',
+  closedAt: '',
+  autoMergeEnabled: '',
+  autoMergeMethod: '',
+  workflowApprovalsRequired: 0,
+  visibility: '',
+  reviewers: [],
+  labels: [],
+  checks: [],
+  capabilities: {
+    diff: false,
+    comment: false,
+    actions: [],
+    mergeMethods: [],
+    updateMethods: [],
+    deleteBranch: false,
+    reviewVerdicts: [],
+    canReplyToThreads: false,
+    canResolveThreads: false,
+    canRequestReviewers: false,
+    canEditDescription: false,
+    canSetLabels: false,
+  },
+  viewerPermissions: {
+    actions: [],
+    comment: false,
+    resolve: false,
+    verdicts: [],
+    requestReviewers: false,
+    updateMethods: [],
+  },
+  mergeCapabilities: {
+    merge: false,
+    squash: false,
+    rebase: false,
+    fastForward: false,
+  },
+  comments: [],
+  commentCount: 0,
+  commentsTruncated: false,
+  reviewThreads: [],
+  commits: [],
+};
+
+/**
+ * The change request screen: the pull request itself, its conversation feed, its checks and
+ * its commits, plus the actions the host and the viewer both allow. Nothing here runs an
+ * action the server did not offer, so the screen never shows a control that cannot work.
+ */
+@Component
+export struct PullRequestDetailView {
+  /** The connected store; without it the screen stays on its empty state. */
+  store: PullRequestsStore | null = null;
+  /** The list row the screen was opened from. A plain member: the host recreates the screen. */
+  entry: PullRequestEntryView | null = null;
+
+  onBack: () => void = () => {};
+  onOpenInBrowser: (entry: PullRequestEntryView) => void = () => {};
+  /** Called after an action so the list behind the screen shows the new state. */
+  onChanged: () => void = () => {};
+  /** The host asks this first, so back closes an open sheet before the screen itself. */
+  registerBackHandler: (handler: (() => boolean) | null) => void =
+    (_handler: (() => boolean) | null): void => {};
+
+  @State detail: PullRequestDetailData | null = null;
+  @State loading: boolean = false;
+  @State errorMessage: string = '';
+  @State section: PullRequestSection = 'conversation';
+  @State commentDraft: string = '';
+  @State submitting: boolean = false;
+  @State runningAction: string = '';
+  @State actionError: string = '';
+  @State reviewSheetVisible: boolean = false;
+  @State reviewVerdict: PullRequestReviewVerdict = 'comment';
+  @State reviewBody: string = '';
+  @State reviewError: string = '';
+  @State mergeSheetVisible: boolean = false;
+  @State mergeMethod: string = '';
+
+  aboutToAppear(): void {
+    this.registerBackHandler((): boolean => this.handleInnerBack());
+    void this.loadDetail();
+  }
+
+  aboutToDisappear(): void {
+    this.registerBackHandler(null);
+  }
+
+  /** Back closes the review sheet, then the merge sheet; otherwise the screen is the last layer. */
+  private handleInnerBack(): boolean {
+    if (this.reviewSheetVisible) {
+      this.closeReviewSheet();
+      return true;
+    }
+    if (this.mergeSheetVisible) {
+      this.closeMergeSheet();
+      return true;
+    }
+    return false;
+  }
+
+  private detailValue(): PullRequestDetailData {
+    const detail: PullRequestDetailData | null = this.detail;
+    return detail !== null ? detail : EMPTY_DETAIL;
+  }
+
+  private refFor(entry: PullRequestEntryView): PullRequestRefInput {
+    return {
+      projectId: entry.projectId,
+      repository: entry.repository,
+      number: entry.number,
+      host: entry.host,
+    };
+  }
+
+  private async loadDetail(): Promise<void> {
+    const store: PullRequestsStore | null = this.store;
+    const entry: PullRequestEntryView | null = this.entry;
+    if (store === null || entry === null) {
+      return;
+    }
+    // A refresh keeps the current content on screen; only the first read shows the spinner.
+    this.loading = this.detail === null;
+    this.errorMessage = '';
+    try {
+      const detail: PullRequestDetailData = await store.loadDetail(this.refFor(entry));
+      this.detail = detail;
+      this.loading = false;
+    } catch (caught) {
+      this.loading = false;
+      this.errorMessage = formatErrorMessage(caught as Object);
+    }
+  }
+
+  private reload(): void {
+    void this.loadDetail();
+  }
+
+  private entryNumber(): number {
+    const detail: PullRequestDetailData | null = this.detail;
+    if (detail !== null) {
+      return detail.number;
+    }
+    const entry: PullRequestEntryView | null = this.entry;
+    return entry !== null ? entry.number : 0;
+  }
+
+  private repositoryLabel(): string {
+    const detail: PullRequestDetailData | null = this.detail;
+    if (detail !== null && detail.repository.length > 0) {
+      return detail.repository;
+    }
+    const entry: PullRequestEntryView | null = this.entry;
+    return entry !== null ? entry.repository : '';
+  }
+
+  private contains(list: string[], value: string): boolean {
+    return list.indexOf(value) >= 0;
+  }
+
+  private statusLabel(detail: PullRequestDetailData): string {
+    if (detail.isDraft && detail.state === 'open') {
+      return 'Draft';
+    }
+    if (detail.state === 'merged') {
+      return 'Merged';
+    }
+    if (detail.state === 'closed') {
+      return 'Closed';
+    }
+    return 'Open';
+  }
+
+  private statusColor(detail: PullRequestDetailData): string {
+    if (detail.isDraft && detail.state === 'open') {
+      return IosTheme.FOREGROUND_MUTED;
+    }
+    if (detail.state === 'merged') {
+      return IosTheme.INDIGO;
+    }
+    if (detail.state === 'closed') {
+      return IosTheme.DANGER_FG;
+    }
+    return IosTheme.EMERALD;
+  }
+
+  private mergeabilityLabel(detail: PullRequestDetailData): string {
+    if (detail.mergeability === 'conflicting') {
+      return 'Has conflicts';
+    }
+    if (detail.baseComparison === 'behind') {
+      if (detail.behindBy > 0) {
+        return `${detail.behindBy} behind ${detail.baseBranch}`;
+      }
+      return `behind ${detail.baseBranch}`;
+    }
+    if (detail.mergeability === 'mergeable') {
+      return 'No conflicts';
+    }
+    return '';
+  }
+
+  private checkColor(status: string): string {
+    if (status === 'success') {
+      return IosTheme.EMERALD;
+    }
+    if (status === 'failure') {
+      return IosTheme.DANGER_FG;
+    }
+    if (status === 'action-required' || status === 'pending') {
+      return IosTheme.WARNING_FG;
+    }
+    return IosTheme.FOREGROUND_TERTIARY;
+  }
+
+  private checkStatusLabel(status: string): string {
+    if (status === 'success') {
+      return 'Passed';
+    }
+    if (status === 'failure') {
+      return 'Failed';
+    }
+    if (status === 'action-required') {
+      return 'Action required';
+    }
+    if (status === 'pending') {
+      return 'Pending';
+    }
+    if (status === 'cancelled') {
+      return 'Cancelled';
+    }
+    if (status === 'skipped') {
+      return 'Skipped';
+    }
+    if (status === 'neutral') {
+      return 'Neutral';
+    }
+    return 'Reported';
+  }
+
+  private shortSha(oid: string): string {
+    return oid.length > 7 ? oid.substring(0, 7) : oid;
+  }
+
+  private labelBackground(color: string): string {
+    const hex: string = pullRequestLabelColor(color);
+    if (hex.length === 0) {
+      return IosTheme.SUBTLE_BG;
+    }
+    return `#20${hex.substring(1)}`;
+  }
+
+  private labelTextColor(color: string): string {
+    const hex: string = pullRequestLabelColor(color);
+    return hex.length > 0 ? hex : IosTheme.FOREGROUND_MUTED;
+  }
+
+  /** The host offers a merge method only when the repository allows that kind of merge. */
+  private allowedMergeMethods(detail: PullRequestDetailData): string[] {
+    const out: string[] = [];
+    const methods: string[] = detail.capabilities.mergeMethods;
+    for (let i: number = 0; i < methods.length; i++) {
+      const method: string = methods[i];
+      if (method === 'merge' && detail.mergeCapabilities.merge) {
+        out.push(method);
+      } else if (method === 'squash' && detail.mergeCapabilities.squash) {
+        out.push(method);
+      } else if (method === 'rebase' && detail.mergeCapabilities.rebase) {
+        out.push(method);
+      } else if (method === 'fast-forward' && detail.mergeCapabilities.fastForward) {
+        out.push(method);
+      }
+    }
+    return out;
+  }
+
+  private allowedUpdateMethods(detail: PullRequestDetailData): string[] {
+    const out: string[] = [];
+    const methods: string[] = detail.capabilities.updateMethods;
+    const permitted: string[] = detail.viewerPermissions.updateMethods;
+    for (let i: number = 0; i < methods.length; i++) {
+      if (this.contains(permitted, methods[i])) {
+        out.push(methods[i]);
+      }
+    }
+    return out;
+  }
+
+  /** The host offers an action only when both its capability and the viewer's permission list it. */
+  private offeredAction(detail: PullRequestDetailData, action: string): boolean {
+    return this.contains(detail.capabilities.actions, action) &&
+      this.contains(detail.viewerPermissions.actions, action);
+  }
+
+  /** Only actions the host offers and the viewer may run are ever listed. */
+  private availableActions(detail: PullRequestDetailData): PullRequestActionOption[] {
+    const out: PullRequestActionOption[] = [];
+    const capabilities: PullRequestCapabilitiesView = detail.capabilities;
+    const open: boolean = detail.state === 'open';
+    const draft: boolean = detail.isDraft && open;
+    if (open && !draft && detail.mergeability !== 'conflicting' &&
+      this.allowedMergeMethods(detail).length > 0 && this.offeredAction(detail, 'merge')) {
+      out.push({ action: 'merge', label: 'Merge', destructive: false, confirm: false });
+    }
+    if (draft && this.offeredAction(detail, 'ready')) {
+      out.push({ action: 'ready', label: 'Ready for review', destructive: false, confirm: false });
+    }
+    if (open && !draft && this.offeredAction(detail, 'draft')) {
+      out.push({ action: 'draft', label: 'Convert to draft', destructive: false, confirm: false });
+    }
+    if (open && this.offeredAction(detail, 'close')) {
+      out.push({ action: 'close', label: 'Close', destructive: true, confirm: true });
+    }
+    if (detail.state === 'closed' && this.offeredAction(detail, 'reopen')) {
+      out.push({ action: 'reopen', label: 'Reopen', destructive: false, confirm: false });
+    }
+    if (detail.state === 'merged' && this.offeredAction(detail, 'revert')) {
+      out.push({ action: 'revert', label: 'Create revert pull request', destructive: false, confirm: true });
+    }
+    if (open && this.allowedUpdateMethods(detail).length > 0 &&
+      this.offeredAction(detail, 'update-branch')) {
+      out.push({ action: 'update-branch', label: 'Update branch', destructive: false, confirm: false });
+    }
+    if (open && !draft && detail.autoMergeEnabled === 'false' &&
+      this.allowedMergeMethods(detail).length > 0 &&
+      this.offeredAction(detail, 'enable-auto-merge')) {
+      out.push({
+        action: 'enable-auto-merge',
+        label: 'Enable auto-merge',
+        destructive: false,
+        confirm: false,
+      });
+    }
+    if (detail.autoMergeEnabled === 'true' && this.offeredAction(detail, 'disable-auto-merge')) {
+      out.push({
+        action: 'disable-auto-merge',
+        label: 'Disable auto-merge',
+        destructive: false,
+        confirm: false,
+      });
+    }
+    if (detail.state !== 'open' && capabilities.deleteBranch &&
+      this.offeredAction(detail, 'delete-branch')) {
+      out.push({ action: 'delete-branch', label: 'Delete branch', destructive: true, confirm: true });
+    }
+    return out;
+  }
+
+  /** The verdicts the host accepts and the viewer may submit. */
+  private availableVerdicts(detail: PullRequestDetailData): PullRequestReviewVerdict[] {
+    const out: PullRequestReviewVerdict[] = [];
+    if (detail.state !== 'open') {
+      return out;
+    }
+    const capabilities: string[] = detail.capabilities.reviewVerdicts;
+    const permitted: string[] = detail.viewerPermissions.verdicts;
+    if (this.contains(capabilities, 'approve') && this.contains(permitted, 'approve')) {
+      out.push('approve');
+    }
+    if (this.contains(capabilities, 'comment') && this.contains(permitted, 'comment')) {
+      out.push('comment');
+    }
+    if (this.contains(capabilities, 'request-changes') &&
+      this.contains(permitted, 'request-changes')) {
+      out.push('request-changes');
+    }
+    return out;
+  }
+
+  private verdictLabel(verdict: PullRequestReviewVerdict): string {
+    if (verdict === 'approve') {
+      return 'Approve';
+    }
+    if (verdict === 'request-changes') {
+      return 'Request changes';
+    }
+    return 'Comment';
+  }
+
+  private mergeMethodLabel(method: string): string {
+    if (method === 'squash') {
+      return 'Squash and merge';
+    }
+    if (method === 'rebase') {
+      return 'Rebase and merge';
+    }
+    if (method === 'fast-forward') {
+      return 'Fast-forward merge';
+    }
+    return 'Create a merge commit';
+  }
+
+  private canComment(detail: PullRequestDetailData): boolean {
+    return detail.capabilities.comment && detail.viewerPermissions.comment;
+  }
+
+  private canSubmitReview(detail: PullRequestDetailData): boolean {
+    return this.availableVerdicts(detail).length > 0;
+  }
+
+  private hasActionBar(detail: PullRequestDetailData): boolean {
+    return this.canSubmitReview(detail) || this.availableActions(detail).length > 0;
+  }
+
+  private openInBrowser(): void {
+    const entry: PullRequestEntryView | null = this.entry;
+    if (entry === null) {
+      return;
+    }
+    this.onOpenInBrowser(entry);
+  }
+
+  private async sendComment(): Promise<void> {
+    const store: PullRequestsStore | null = this.store;
+    const entry: PullRequestEntryView | null = this.entry;
+    if (store === null || entry === null) {
+      return;
+    }
+    const body: string = this.commentDraft.trim();
+    if (body.length === 0) {
+      return;
+    }
+    this.submitting = true;
+    this.actionError = '';
+    try {
+      await store.postComment(this.refFor(entry), body);
+      this.commentDraft = '';
+      this.submitting = false;
+      await this.loadDetail();
+      this.onChanged();
+    } catch (caught) {
+      this.submitting = false;
+      this.actionError = formatErrorMessage(caught as Object);
+    }
+  }
+
+  private openReviewSheet(): void {
+    const detail: PullRequestDetailData | null = this.detail;
+    if (detail === null) {
+      return;
+    }
+    const verdicts: PullRequestReviewVerdict[] = this.availableVerdicts(detail);
+    if (verdicts.length === 0) {
+      return;
+    }
+    // A plain comment is the safe default; approving needs an explicit choice.
+    let verdict: PullRequestReviewVerdict = verdicts[0];
+    for (let i: number = 0; i < verdicts.length; i++) {
+      if (verdicts[i] === 'comment') {
+        verdict = 'comment';
+        break;
+      }
+    }
+    this.reviewVerdict = verdict;
+    this.reviewBody = '';
+    this.reviewError = '';
+    this.reviewSheetVisible = true;
+  }
+
+  private closeReviewSheet(): void {
+    this.reviewSheetVisible = false;
+    this.reviewError = '';
+  }
+
+  private async submitReview(): Promise<void> {
+    const store: PullRequestsStore | null = this.store;
+    const entry: PullRequestEntryView | null = this.entry;
+    const detail: PullRequestDetailData | null = this.detail;
+    if (store === null || entry === null || detail === null) {
+      return;
+    }
+    const verdict: PullRequestReviewVerdict = this.reviewVerdict;
+    this.submitting = true;
+    this.reviewError = '';
+    try {
+      await store.submitReview(this.refFor(entry), verdict, this.reviewBody, detail.headSha);
+      this.reviewBody = '';
+      this.submitting = false;
+      this.reviewSheetVisible = false;
+      await this.loadDetail();
+      this.onChanged();
+    } catch (caught) {
+      this.submitting = false;
+      this.reviewError = formatErrorMessage(caught as Object);
+    }
+  }
+
+  private confirmRequestChanges(): void {
+    this.getUIContext().showAlertDialog({
+      title: 'Request changes?',
+      message: 'The author is asked to update this pull request before it can be merged.',
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: 'Cancel',
+        fontColor: IosTheme.FOREGROUND_MUTED,
+        action: (): void => {},
+      },
+      secondaryButton: {
+        value: 'Request changes',
+        fontColor: IosTheme.DANGER_FG,
+        action: (): void => {
+          void this.submitReview();
+        },
+      },
+    });
+  }
+
+  private openMergeSheet(): void {
+    const detail: PullRequestDetailData | null = this.detail;
+    if (detail === null) {
+      return;
+    }
+    const methods: string[] = this.allowedMergeMethods(detail);
+    if (methods.length === 0) {
+      return;
+    }
+    this.mergeMethod = methods[0];
+    this.mergeSheetVisible = true;
+  }
+
+  private closeMergeSheet(): void {
+    this.mergeSheetVisible = false;
+  }
+
+  private startAction(option: PullRequestActionOption): void {
+    if (option.action === 'merge') {
+      this.openMergeSheet();
+      return;
+    }
+    if (option.confirm || option.destructive) {
+      this.confirmAction(option);
+      return;
+    }
+    void this.runAction(option);
+  }
+
+  private confirmAction(option: PullRequestActionOption): void {
+    const action: string = option.action;
+    const label: string = option.label;
+    let message: string = '';
+    if (action === 'close') {
+      message = 'This closes the pull request. It can be reopened later.';
+    } else if (action === 'revert') {
+      message = 'Open a new pull request that reverses these changes?';
+    } else if (action === 'approve-workflows') {
+      message = "Allow this pull request's workflows to run? Review the workflow changes first.";
+    } else {
+      message = 'This deletes the branch the pull request comes from.';
+    }
+    this.getUIContext().showAlertDialog({
+      title: `${label}?`,
+      message: message,
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: 'Cancel',
+        fontColor: IosTheme.FOREGROUND_MUTED,
+        action: (): void => {},
+      },
+      secondaryButton: {
+        value: label,
+        fontColor: option.destructive ? IosTheme.DANGER_FG : IosTheme.PRIMARY,
+        action: (): void => {
+          void this.runAction(option);
+        },
+      },
+    });
+  }
+
+  private async runAction(option: PullRequestActionOption): Promise<void> {
+    const store: PullRequestsStore | null = this.store;
+    const entry: PullRequestEntryView | null = this.entry;
+    const detail: PullRequestDetailData | null = this.detail;
+    if (store === null || entry === null || detail === null) {
+      return;
+    }
+    const action: string = option.action;
+    this.runningAction = action;
+    this.actionError = '';
+    try {
+      const payload: PullRequestActionPayload = {
+        action: action,
+        mergeMethod: '',
+        updateMethod: '',
+        expectedHeadSha: '',
+      };
+      if (action === 'update-branch') {
+        const methods: string[] = this.allowedUpdateMethods(detail);
+        if (methods.length > 0) {
+          payload.updateMethod = methods[0];
+        }
+      }
+      await store.runAction(this.refFor(entry), payload);
+      this.runningAction = '';
+      await this.loadDetail();
+      this.onChanged();
+    } catch (caught) {
+      this.runningAction = '';
+      this.actionError = formatErrorMessage(caught as Object);
+    }
+  }
+
+  private async runMerge(): Promise<void> {
+    const store: PullRequestsStore | null = this.store;
+    const entry: PullRequestEntryView | null = this.entry;
+    const detail: PullRequestDetailData | null = this.detail;
+    if (store === null || entry === null || detail === null) {
+      return;
+    }
+    const method: string = this.mergeMethod;
+    this.runningAction = 'merge';
+    this.actionError = '';
+    try {
+      const payload: PullRequestActionPayload = {
+        action: 'merge',
+        mergeMethod: method,
+        updateMethod: '',
+        expectedHeadSha: detail.headSha,
+      };
+      await store.runAction(this.refFor(entry), payload);
+      this.runningAction = '';
+      this.mergeSheetVisible = false;
+      await this.loadDetail();
+      this.onChanged();
+    } catch (caught) {
+      this.runningAction = '';
+      this.actionError = formatErrorMessage(caught as Object);
+    }
+  }
+
+  @Builder
+  private TopBar() {
+    Row({ space: 6 }) {
+      Row() {
+        NativeIcon({ name: NativeIcons.BACK, glyphSize: 18, color: IosTheme.FOREGROUND });
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(17)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.onBack();
+      });
+
+      Column({ space: 1 }) {
+        Text(`#${this.entryNumber()}`)
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(1);
+        Text(this.repositoryLabel())
+          .fontSize(11)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+
+      Text('Open in browser')
+        .fontSize(13)
+        .fontColor(IosTheme.PRIMARY)
+        .maxLines(1)
+        .onClick(() => {
+          this.openInBrowser();
+        });
+
+      Row() {
+        NativeIcon({ name: NativeIcons.REFRESH, glyphSize: 17, color: IosTheme.FOREGROUND });
+      }
+      .width(34)
+      .height(34)
+      .borderRadius(17)
+      .justifyContent(FlexAlign.Center)
+      .onClick(() => {
+        this.reload();
+      });
+    }
+    .width('100%')
+    .height(52)
+    .padding({ left: 6, right: 6 })
+    .alignItems(VerticalAlign.Center);
+  }
+
+  @Builder
+  private StatusBadge(detail: PullRequestDetailData) {
+    Row({ space: 5 }) {
+      Column()
+        .width(7)
+        .height(7)
+        .borderRadius(3.5)
+        .backgroundColor(this.statusColor(detail));
+      Text(this.statusLabel(detail))
+        .fontSize(11)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.statusColor(detail));
+    }
+    .height(22)
+    .padding({ left: 8, right: 9 })
+    .borderRadius(11)
+    .backgroundColor(IosTheme.ROW_HOVER_BG)
+    .alignItems(VerticalAlign.Center);
+  }
+
+  @Builder
+  private Avatar(actor: PullRequestActorView | null) {
+    Column() {
+      Text(actor !== null && actor.login.length > 0 ? actor.login.substring(0, 1).toUpperCase() : '?')
+        .fontSize(9)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .fontWeight(FontWeight.Bold);
+    }
+    .width(18)
+    .height(18)
+    .borderRadius(9)
+    .backgroundColor(IosTheme.SUBTLE_BG)
+    .justifyContent(FlexAlign.Center);
+  }
+
+  @Builder
+  private LabelChip(label: PullRequestLabelView) {
+    Row({ space: 4 }) {
+      Column()
+        .width(5)
+        .height(5)
+        .borderRadius(2.5)
+        .backgroundColor(this.labelTextColor(label.color));
+      Text(label.name)
+        .fontSize(11)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .maxLines(1);
+    }
+    .height(20)
+    .padding({ left: 6, right: 7 })
+    .borderRadius(6)
+    .backgroundColor(this.labelBackground(label.color))
+    .alignItems(VerticalAlign.Center);
+  }
+
+  @Builder
+  private DiffStats(detail: PullRequestDetailData) {
+    Row({ space: 6 }) {
+      if (detail.additions > 0) {
+        Text(`+${detail.additions}`)
+          .fontSize(11)
+          .fontColor(IosTheme.EMERALD)
+          .fontWeight(FontWeight.Medium);
+      }
+      if (detail.deletions > 0) {
+        Text(`−${detail.deletions}`)
+          .fontSize(11)
+          .fontColor(IosTheme.DANGER_FG)
+          .fontWeight(FontWeight.Medium);
+      }
+      Text(`${detail.changedFiles} files`)
+        .fontSize(11)
+        .fontColor(IosTheme.FOREGROUND_MUTED);
+    }
+    .alignItems(VerticalAlign.Center);
+  }
+
+  @Builder
+  private OverviewCard(detail: PullRequestDetailData) {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        this.StatusBadge(detail);
+        if (detail.visibility === 'private') {
+          Text('Private')
+            .fontSize(11)
+            .fontColor(IosTheme.FOREGROUND_MUTED);
+        }
+        Blank();
+        this.DiffStats(detail);
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+
+      Text(detail.title)
+        .fontSize(19)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(IosTheme.FOREGROUND)
+        .width('100%');
+
+      Row({ space: 6 }) {
+        this.Avatar(detail.author);
+        Text(detail.author !== null ? detail.author.login : 'Unknown author')
+          .fontSize(12)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(1);
+        Blank();
+        if (detail.updatedAt.length > 0) {
+          Text(`Updated ${formatRelativeTimeLabel(detail.updatedAt)}`)
+            .fontSize(11)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .maxLines(1);
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+
+      Row({ space: 6 }) {
+        Text(detail.headBranch)
+          .fontSize(11)
+          .fontFamily('monospace')
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(1);
+        Text('→')
+          .fontSize(11)
+          .fontColor(IosTheme.FOREGROUND_TERTIARY);
+        Text(detail.baseBranch)
+          .fontSize(11)
+          .fontFamily('monospace')
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(1);
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+
+      if (this.mergeabilityLabel(detail).length > 0) {
+        Text(this.mergeabilityLabel(detail))
+          .fontSize(11)
+          .fontColor(detail.mergeability === 'conflicting' ? IosTheme.DANGER_FG : IosTheme.WARNING_FG)
+          .width('100%');
+      }
+
+      if (detail.labels.length > 0) {
+        Row({ space: 6 }) {
+          ForEach(detail.labels, (label: PullRequestLabelView) => {
+            this.LabelChip(label);
+          }, (label: PullRequestLabelView) => label.name);
+        }
+        .width('100%');
+      }
+
+      if (detail.reviewers.length > 0) {
+        Row({ space: 6 }) {
+          Text('Reviewers')
+            .fontSize(11)
+            .fontColor(IosTheme.FOREGROUND_MUTED);
+          ForEach(detail.reviewers, (reviewer: PullRequestActorView) => {
+            Text(reviewer.login)
+              .fontSize(11)
+              .fontColor(IosTheme.FOREGROUND)
+              .maxLines(1);
+          }, (reviewer: PullRequestActorView) => reviewer.login);
+        }
+        .width('100%');
+      }
+    }
+    .width('100%')
+    .padding(14)
+    .borderRadius(12)
+    .backgroundColor(IosTheme.CARD_BG)
+    .border({ width: 1, color: IosTheme.BORDER })
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private SectionTab(label: string, key: PullRequestSection) {
+    Row() {
+      Text(label)
+        .fontSize(13)
+        .fontColor(this.section === key ? IosTheme.PRIMARY_FOREGROUND : IosTheme.FOREGROUND)
+        .fontWeight(this.section === key ? FontWeight.Medium : FontWeight.Normal)
+        .maxLines(1);
+    }
+    .height(28)
+    .padding({ left: 12, right: 12 })
+    .borderRadius(14)
+    .backgroundColor(this.section === key ? IosTheme.PRIMARY : IosTheme.CARD_BG)
+    .border({ width: this.section === key ? 0 : 1, color: IosTheme.BORDER })
+    .justifyContent(FlexAlign.Center)
+    .onClick(() => {
+      this.section = key;
+    });
+  }
+
+  @Builder
+  private SectionTabs() {
+    Row({ space: 6 }) {
+      this.SectionTab('Conversation', 'conversation');
+      this.SectionTab('Checks', 'checks');
+      this.SectionTab('Commits', 'commits');
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center);
+  }
+
+  @Builder
+  private CommentCard(comment: PullRequestCommentView) {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        this.Avatar(comment.author);
+        Text(comment.author !== null ? comment.author.login : 'Unknown')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(1);
+        if (comment.kind === 'review' && comment.reviewState.length > 0) {
+          Text(comment.reviewState)
+            .fontSize(10)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .maxLines(1);
+        }
+        Blank();
+        if (comment.createdAt.length > 0) {
+          Text(formatRelativeTimeLabel(comment.createdAt))
+            .fontSize(11)
+            .fontColor(IosTheme.FOREGROUND_TERTIARY)
+            .maxLines(1);
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+      if (comment.body.length > 0) {
+        MarkdownMessageContent({ text: comment.body });
+      }
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(10)
+    .backgroundColor(IosTheme.CARD_BG)
+    .border({ width: 1, color: IosTheme.BORDER })
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private ThreadCommentRow(comment: PullRequestThreadCommentView) {
+    Column({ space: 4 }) {
+      Row({ space: 6 }) {
+        Text(comment.author !== null ? comment.author.login : 'Unknown')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(1);
+        if (comment.createdAt.length > 0) {
+          Text(formatRelativeTimeLabel(comment.createdAt))
+            .fontSize(10)
+            .fontColor(IosTheme.FOREGROUND_TERTIARY)
+            .maxLines(1);
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+      if (comment.body.length > 0) {
+        Text(comment.body)
+          .fontSize(13)
+          .fontColor(IosTheme.FOREGROUND)
+          .width('100%');
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private ThreadCard(thread: PullRequestReviewThreadView) {
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        NativeIcon({ name: NativeIcons.FILES, glyphSize: 13, color: IosTheme.FOREGROUND_MUTED });
+        Text(thread.path.length > 0 ? thread.path : 'Overall')
+          .fontSize(11)
+          .fontFamily('monospace')
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        if (thread.line > 0) {
+          Text(`:${thread.line}`)
+            .fontSize(11)
+            .fontFamily('monospace')
+            .fontColor(IosTheme.FOREGROUND_TERTIARY);
+        }
+        Blank();
+        if (thread.isResolved) {
+          Text('Resolved')
+            .fontSize(10)
+            .fontColor(IosTheme.EMERALD);
+        } else if (thread.isOutdated) {
+          Text('Outdated')
+            .fontSize(10)
+            .fontColor(IosTheme.FOREGROUND_TERTIARY);
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+      ForEach(thread.comments, (comment: PullRequestThreadCommentView) => {
+        this.ThreadCommentRow(comment);
+      }, (comment: PullRequestThreadCommentView) => `${thread.id}:${comment.id}`);
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(10)
+    .backgroundColor(IosTheme.CARD_BG)
+    .border({ width: 1, color: IosTheme.BORDER })
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private CommentComposer() {
+    Column({ space: 8 }) {
+      TextInput({ placeholder: 'Leave a comment', text: this.commentDraft })
+        .height(76)
+        .fontSize(14)
+        .fontColor(IosTheme.FOREGROUND)
+        .placeholderColor(IosTheme.FOREGROUND_MUTED)
+        .backgroundColor(IosTheme.CARD_BG)
+        .borderRadius(10)
+        .border({ width: 1, color: IosTheme.BORDER })
+        .textAlign(TextAlign.Start)
+        .onChange((value: string) => {
+          this.commentDraft = value;
+        });
+      Row() {
+        Blank();
+        Button('Comment')
+          .height(32)
+          .fontSize(13)
+          .backgroundColor(IosTheme.PRIMARY)
+          .fontColor(IosTheme.PRIMARY_FOREGROUND)
+          .enabled(this.commentDraft.trim().length > 0 && !this.submitting)
+          .onClick(() => {
+            void this.sendComment();
+          });
+      }
+      .width('100%');
+    }
+    .width('100%');
+  }
+
+  @Builder
+  private Conversation(detail: PullRequestDetailData) {
+    Column({ space: 12 }) {
+      if (detail.body.trim().length > 0) {
+        Column({ space: 4 }) {
+          MarkdownMessageContent({ text: detail.body });
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(12)
+        .backgroundColor(IosTheme.CARD_BG)
+        .border({ width: 1, color: IosTheme.BORDER })
+        .alignItems(HorizontalAlign.Start);
+      } else {
+        Text('No description provided.')
+          .fontSize(13)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .width('100%');
+      }
+
+      if (detail.comments.length === 0 && detail.reviewThreads.length === 0) {
+        Text('No comments yet.')
+          .fontSize(13)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .width('100%');
+      }
+
+      ForEach(detail.comments, (comment: PullRequestCommentView) => {
+        this.CommentCard(comment);
+      }, (comment: PullRequestCommentView) => `comment:${comment.id}`);
+
+      ForEach(detail.reviewThreads, (thread: PullRequestReviewThreadView) => {
+        this.ThreadCard(thread);
+      }, (thread: PullRequestReviewThreadView) => `thread:${thread.id}`);
+
+      if (detail.commentsTruncated) {
+        Text('Some comments are not shown.')
+          .fontSize(11)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .width('100%');
+      }
+
+      if (this.canComment(detail)) {
+        this.CommentComposer();
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private CheckRow(check: PullRequestCheckView) {
+    Row({ space: 8 }) {
+      Column()
+        .width(8)
+        .height(8)
+        .borderRadius(4)
+        .backgroundColor(this.checkColor(check.status));
+      Column({ space: 2 }) {
+        Row({ space: 6 }) {
+          Text(check.name)
+            .fontSize(13)
+            .fontColor(IosTheme.FOREGROUND)
+            .maxLines(2);
+          if (check.required) {
+            Text('Required')
+              .fontSize(10)
+              .fontColor(IosTheme.WARNING_FG);
+          }
+        }
+        if (check.description.length > 0) {
+          Text(check.description)
+            .fontSize(11)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .maxLines(2);
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+      Text(this.checkStatusLabel(check.status))
+        .fontSize(11)
+        .fontColor(this.checkColor(check.status))
+        .maxLines(1);
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(10)
+    .backgroundColor(IosTheme.CARD_BG)
+    .border({ width: 1, color: IosTheme.BORDER })
+    .alignItems(VerticalAlign.Top);
+  }
+
+  @Builder
+  private Checks(detail: PullRequestDetailData) {
+    Column({ space: 8 }) {
+      if (this.canApproveWorkflows(detail)) {
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text('Approve workflows')
+              .fontSize(13)
+              .fontColor(IosTheme.FOREGROUND)
+              .maxLines(1);
+            Text(`${detail.workflowApprovalsRequired} waiting for approval`)
+              .fontSize(11)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .maxLines(1);
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start);
+          Text('Approve')
+            .fontSize(12)
+            .fontColor(IosTheme.PRIMARY)
+            .maxLines(1);
+        }
+        .width('100%')
+        .padding(12)
+        .borderRadius(10)
+        .backgroundColor(IosTheme.CARD_BG)
+        .border({ width: 1, color: IosTheme.BORDER })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          const option: PullRequestActionOption = {
+            action: 'approve-workflows',
+            label: 'Approve workflows',
+            destructive: false,
+            confirm: true,
+          };
+          this.confirmAction(option);
+        });
+      }
+      if (detail.checks.length === 0) {
+        Text('No checks reported.')
+          .fontSize(13)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .width('100%');
+      }
+      ForEach(detail.checks, (check: PullRequestCheckView) => {
+        this.CheckRow(check);
+      }, (check: PullRequestCheckView) => `${check.name}:${check.status}`);
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  /** Workflow approval shows inside the checks section, like the iOS checks disclosure. */
+  private canApproveWorkflows(detail: PullRequestDetailData): boolean {
+    return detail.state === 'open' &&
+      detail.workflowApprovalsRequired > 0 &&
+      this.contains(detail.capabilities.actions, 'approve-workflows') &&
+      this.contains(detail.viewerPermissions.actions, 'approve-workflows');
+  }
+
+  @Builder
+  private CommitRow(commit: PullRequestCommitView) {
+    Row({ space: 8 }) {
+      Text(this.shortSha(commit.oid))
+        .fontSize(11)
+        .fontFamily('monospace')
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .maxLines(1);
+      Column({ space: 2 }) {
+        Text(commit.messageHeadline)
+          .fontSize(13)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(2);
+        Row({ space: 6 }) {
+          if (commit.author.length > 0) {
+            Text(commit.author)
+              .fontSize(11)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .maxLines(1);
+          }
+          if (commit.committedDate.length > 0) {
+            Text(formatRelativeTimeLabel(commit.committedDate))
+              .fontSize(11)
+              .fontColor(IosTheme.FOREGROUND_TERTIARY)
+              .maxLines(1);
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(10)
+    .backgroundColor(IosTheme.CARD_BG)
+    .border({ width: 1, color: IosTheme.BORDER })
+    .alignItems(VerticalAlign.Top);
+  }
+
+  @Builder
+  private Commits(detail: PullRequestDetailData) {
+    Column({ space: 8 }) {
+      if (detail.commits.length === 0) {
+        Text('No commits reported.')
+          .fontSize(13)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .width('100%');
+      }
+      ForEach(detail.commits, (commit: PullRequestCommitView) => {
+        this.CommitRow(commit);
+      }, (commit: PullRequestCommitView) => commit.oid);
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private ActionBar(detail: PullRequestDetailData) {
+    Column({ space: 8 }) {
+      if (this.actionError.length > 0) {
+        Text(this.actionError)
+          .fontSize(11)
+          .fontColor(IosTheme.DANGER_FG)
+          .width('100%');
+      }
+      Row({ space: 8 }) {
+        if (this.canSubmitReview(detail)) {
+          Button('Submit review')
+            .height(34)
+            .fontSize(13)
+            .backgroundColor(IosTheme.PRIMARY)
+            .fontColor(IosTheme.PRIMARY_FOREGROUND)
+            .enabled(this.runningAction.length === 0)
+            .onClick(() => {
+              this.openReviewSheet();
+            });
+        }
+        Blank();
+      }
+      .width('100%');
+
+      if (this.availableActions(detail).length > 0) {
+        Scroll() {
+          Row({ space: 8 }) {
+            ForEach(this.availableActions(detail), (option: PullRequestActionOption) => {
+              Button(option.label)
+                .height(32)
+                .fontSize(13)
+                .backgroundColor(IosTheme.ROW_HOVER_BG)
+                .fontColor(option.destructive ? IosTheme.DANGER_FG : IosTheme.FOREGROUND)
+                .enabled(this.runningAction.length === 0)
+                .onClick(() => {
+                  this.startAction(option);
+                });
+            }, (option: PullRequestActionOption) => option.action);
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%')
+        .height(34);
+      }
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 8, bottom: 10 })
+    .backgroundColor(IosTheme.CARD_BG)
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private VerdictRow(verdict: PullRequestReviewVerdict) {
+    Row({ space: 8 }) {
+      Text(this.verdictLabel(verdict))
+        .fontSize(15)
+        .fontColor(IosTheme.FOREGROUND)
+        .layoutWeight(1)
+        .maxLines(1);
+      if (this.reviewVerdict === verdict) {
+        Text('✓')
+          .fontSize(15)
+          .fontColor(IosTheme.PRIMARY)
+          .fontWeight(FontWeight.Bold);
+      }
+    }
+    .width('100%')
+    .height(40)
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.reviewVerdict = verdict;
+    });
+  }
+
+  @Builder
+  private ReviewSheet(detail: PullRequestDetailData) {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#66000000')
+        .onClick(() => {
+          this.closeReviewSheet();
+        });
+      Column({ space: 0 }) {
+        Row({ space: 8 }) {
+          Text('Submit review')
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(IosTheme.FOREGROUND)
+            .layoutWeight(1);
+          Text('Close')
+            .fontSize(14)
+            .fontColor(IosTheme.PRIMARY)
+            .onClick(() => {
+              this.closeReviewSheet();
+            });
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 14, bottom: 10 })
+        .alignItems(VerticalAlign.Center);
+        Divider()
+          .strokeWidth(1)
+          .color(IosTheme.BORDER);
+        Scroll() {
+          Column({ space: 12 }) {
+            ForEach(this.availableVerdicts(detail), (verdict: PullRequestReviewVerdict) => {
+              this.VerdictRow(verdict);
+            }, (verdict: PullRequestReviewVerdict) => verdict);
+            TextInput({ placeholder: 'Add a summary (optional)', text: this.reviewBody })
+              .height(84)
+              .fontSize(14)
+              .fontColor(IosTheme.FOREGROUND)
+              .placeholderColor(IosTheme.FOREGROUND_MUTED)
+              .backgroundColor(IosTheme.CARD_BG)
+              .borderRadius(10)
+              .border({ width: 1, color: IosTheme.BORDER })
+              .textAlign(TextAlign.Start)
+              .onChange((value: string) => {
+                this.reviewBody = value;
+              });
+            if (this.reviewError.length > 0) {
+              Text(this.reviewError)
+                .fontSize(11)
+                .fontColor(IosTheme.DANGER_FG)
+                .width('100%');
+            }
+            Button('Submit review')
+              .height(36)
+              .fontSize(14)
+              .width('100%')
+              .backgroundColor(IosTheme.PRIMARY)
+              .fontColor(IosTheme.PRIMARY_FOREGROUND)
+              .enabled(!this.submitting)
+              .onClick(() => {
+                if (this.reviewVerdict === 'request-changes') {
+                  this.confirmRequestChanges();
+                  return;
+                }
+                void this.submitReview();
+              });
+          }
+          .width('100%')
+          .padding(16)
+          .alignItems(HorizontalAlign.Start);
+        }
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .width('100%');
+      }
+      .width('100%')
+      .height('65%')
+      .borderRadius({ topLeft: 16, topRight: 16 })
+      .backgroundColor(IosTheme.SCREEN_BG)
+      .clip(true);
+    }
+    .width('100%')
+    .height('100%');
+  }
+
+  @Builder
+  private MergeMethodRow(method: string) {
+    Row({ space: 8 }) {
+      Text(this.mergeMethodLabel(method))
+        .fontSize(15)
+        .fontColor(IosTheme.FOREGROUND)
+        .layoutWeight(1)
+        .maxLines(1);
+      if (this.mergeMethod === method) {
+        Text('✓')
+          .fontSize(15)
+          .fontColor(IosTheme.PRIMARY)
+          .fontWeight(FontWeight.Bold);
+      }
+    }
+    .width('100%')
+    .height(40)
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.mergeMethod = method;
+    });
+  }
+
+  @Builder
+  private MergeSheet(detail: PullRequestDetailData) {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#66000000')
+        .onClick(() => {
+          this.closeMergeSheet();
+        });
+      Column({ space: 0 }) {
+        Row({ space: 8 }) {
+          Text('Merge pull request')
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(IosTheme.FOREGROUND)
+            .layoutWeight(1);
+          Text('Close')
+            .fontSize(14)
+            .fontColor(IosTheme.PRIMARY)
+            .onClick(() => {
+              this.closeMergeSheet();
+            });
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 14, bottom: 10 })
+        .alignItems(VerticalAlign.Center);
+        Divider()
+          .strokeWidth(1)
+          .color(IosTheme.BORDER);
+        Column({ space: 0 }) {
+          ForEach(this.allowedMergeMethods(detail), (method: string) => {
+            this.MergeMethodRow(method);
+          }, (method: string) => method);
+          if (this.actionError.length > 0) {
+            Text(this.actionError)
+              .fontSize(11)
+              .fontColor(IosTheme.DANGER_FG)
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 8, bottom: 8 });
+          }
+          Button('Merge pull request')
+            .height(36)
+            .fontSize(14)
+            .width('100%')
+            .backgroundColor(IosTheme.PRIMARY)
+            .fontColor(IosTheme.PRIMARY_FOREGROUND)
+            .enabled(this.runningAction.length === 0)
+            .onClick(() => {
+              void this.runMerge();
+            });
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 16 })
+        .alignItems(HorizontalAlign.Start);
+      }
+      .width('100%')
+      .borderRadius({ topLeft: 16, topRight: 16 })
+      .backgroundColor(IosTheme.SCREEN_BG)
+      .clip(true);
+    }
+    .width('100%')
+    .height('100%');
+  }
+
+  @Builder
+  private LoadingState() {
+    Column({ space: 8 }) {
+      LoadingProgress()
+        .width(26)
+        .height(26)
+        .color(IosTheme.FOREGROUND_MUTED);
+      Text('Loading pull request')
+        .fontSize(14)
+        .fontColor(IosTheme.FOREGROUND_MUTED);
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .justifyContent(FlexAlign.Center);
+  }
+
+  @Builder
+  private UnavailableState() {
+    Column({ space: 8 }) {
+      Text('Pull request unavailable')
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(IosTheme.FOREGROUND);
+      Text('Reconnect to open this pull request.')
+        .fontSize(12)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .textAlign(TextAlign.Center);
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 24, right: 24 })
+    .justifyContent(FlexAlign.Center);
+  }
+
+  @Builder
+  private ErrorState() {
+    Column({ space: 8 }) {
+      Text("Couldn't load pull request")
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(IosTheme.DANGER_FG);
+      Text(this.errorMessage)
+        .fontSize(12)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .maxLines(3)
+        .textAlign(TextAlign.Center);
+      Button('Retry')
+        .height(32)
+        .fontSize(13)
+        .backgroundColor(IosTheme.ROW_HOVER_BG)
+        .fontColor(IosTheme.FOREGROUND)
+        .onClick(() => {
+          this.reload();
+        });
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: 24, right: 24 })
+    .justifyContent(FlexAlign.Center);
+  }
+
+  @Builder
+  private Content() {
+    Column() {
+      Scroll() {
+        Column({ space: 14 }) {
+          this.OverviewCard(this.detailValue());
+          this.SectionTabs();
+          if (this.section === 'conversation') {
+            this.Conversation(this.detailValue());
+          } else if (this.section === 'checks') {
+            this.Checks(this.detailValue());
+          } else {
+            this.Commits(this.detailValue());
+          }
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 24 })
+        .alignItems(HorizontalAlign.Start);
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .scrollBar(BarState.Off);
+
+      if (this.hasActionBar(this.detailValue())) {
+        Divider()
+          .strokeWidth(1)
+          .color(IosTheme.BORDER);
+        this.ActionBar(this.detailValue());
+      }
+    }
+    .width('100%')
+    .height('100%');
+  }
+
+  build() {
+    Stack() {
+      Column() {
+        this.TopBar();
+        Divider()
+          .strokeWidth(1)
+          .color(IosTheme.BORDER);
+        if (this.detail === null) {
+          if (this.store === null || this.entry === null) {
+            this.UnavailableState();
+          } else if (this.errorMessage.length > 0) {
+            this.ErrorState();
+          } else {
+            this.LoadingState();
+          }
+        } else {
+          this.Content();
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(IosTheme.SCREEN_BG);
+
+      if (this.reviewSheetVisible) {
+        this.ReviewSheet(this.detailValue());
+      } else if (this.mergeSheetVisible) {
+        this.MergeSheet(this.detailValue());
+      }
+    }
+    .width('100%')
+    .height('100%');
+  }
+}

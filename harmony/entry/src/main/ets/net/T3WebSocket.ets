@@ -21,6 +21,12 @@ import {
 
 const PING_INTERVAL_MS: number = 5000;
 const PING_TIMEOUT_MS: number = 15000;
+/** Mirrors the mobile client's `application-active-long` threshold. */
+const LONG_BACKGROUND_MS: number = 10_000;
+/** After a long suspension the socket gets one short answer window (official 1.5s). */
+const LONG_RESUME_PROBE_MS: number = 1500;
+/** A short app switch still probes: a pong should arrive well inside this window. */
+const QUICK_RESUME_PROBE_MS: number = 3000;
 const FRAME_PARTS_PARAM: string = 'frameParts';
 const ORCHESTRATION_PROTOCOL_PARAM: string = 'orchestrationProtocol';
 const CLIENT_CAPABILITIES_PARAM: string = 'clientCapabilities';
@@ -211,8 +217,10 @@ export class T3WebSocket {
   private lastFrameAtMs: number = 0;
   private pingTimer: number = -1;
   private watchdogTimer: number = -1;
+  private probeTimer: number = -1;
   private connectResolve: (() => void) | null = null;
   private connectReject: ((reason: Error) => void) | null = null;
+  private disposed: boolean = false;
   private lostNotified: boolean = false;
 
   constructor(options: T3WebSocketOptions) {
@@ -229,6 +237,8 @@ export class T3WebSocket {
   async connect(): Promise<void> {
     this.stopHeartbeat();
     this.closeSocket();
+    // A half-received frame from a previous connection must never prefix this one.
+    this.transport.resetPartBuffer();
     const env = this.options.env;
     const issued: WebSocketTicketResult = await this.options.auth.issueWebSocketTicket(env);
     let dpopProof: string | undefined = undefined;
@@ -250,6 +260,12 @@ export class T3WebSocket {
     clientMeta['clientDeviceModel'] = this.options.clientDeviceModel ?? 'HarmonyOS Device';
     clientMeta['clientAppVersion'] = this.options.clientAppVersion ?? '1.0.0';
     const url: string = buildRpcWebSocketUrl(wsBaseUrl, issued.ticket, clientMeta, dpopProof);
+    if (this.disposed) {
+      throw new Error('Connection cancelled');
+    }
+    const openTimeout: number = setTimeout(() => {
+      this.failConnect('WebSocket connection timed out');
+    }, PING_TIMEOUT_MS);
     return new Promise<void>((resolve, reject) => {
       this.connectResolve = resolve;
       this.connectReject = reject;
@@ -257,7 +273,7 @@ export class T3WebSocket {
       try {
         ws = webSocket.createWebSocket();
       } catch (caught) {
-        reject(new Error(`Failed to create WebSocket: ${caught}`));
+        this.failConnect(`Failed to create WebSocket: ${caught}`);
         return;
       }
       this.socket = ws;
@@ -327,12 +343,10 @@ export class T3WebSocket {
         this.notifyLost();
         const code: number =
           value !== undefined && value !== null && typeof value.code === 'number' ? value.code : 0;
-        if (code !== 1000) {
-          const reason: string = value !== undefined && value !== null && typeof value.reason === 'string'
-            ? value.reason
-            : `code=${code}`;
-          this.failConnect(`Connection closed: ${reason}`);
-        }
+        const reason: string = value !== undefined && value !== null && typeof value.reason === 'string'
+          ? value.reason
+          : `code=${code}`;
+        this.failConnect(`Connection closed: ${reason}`);
       });
 
       try {
@@ -352,17 +366,59 @@ export class T3WebSocket {
       } catch (caught) {
         this.failConnect(`Connect failed: ${caught}`);
       }
+    }).finally(() => {
+      clearTimeout(openTimeout);
     });
   }
 
-  /** Tears down the socket but keeps the client usable: `connect()` can re-issue a ticket. */
   close(): void {
+    this.disposed = true;
+    this.failConnect('Connection cancelled');
     this.stopHeartbeat();
     this.lostNotified = true;
     this.transport.notifyClosed();
     this.closeSocket();
     // A half-received frame from the old connection must not be prefixed to the next one.
     this.transport.resetPartBuffer();
+  }
+
+  /**
+   * Returning from the background never trusts a suspended socket: a long suspension
+   * gets the official 1.5s answer window, a short one a 3s pong probe. Frames that
+   * queued while the app was suspended drain first, so a live socket answers before
+   * the probe declares it lost; a dead one is replaced without waiting the 15s watchdog.
+   */
+  resumeFromBackground(backgroundedMs: number): void {
+    if (this.socket === null || this.connectResolve !== null || this.lostNotified) {
+      return;
+    }
+    const staleMs: number = Date.now() - this.lastFrameAtMs;
+    const longResume: boolean = backgroundedMs >= LONG_BACKGROUND_MS || staleMs > PING_TIMEOUT_MS;
+    this.armProbe(longResume ? LONG_RESUME_PROBE_MS : QUICK_RESUME_PROBE_MS);
+  }
+
+  private armProbe(timeoutMs: number): void {
+    this.clearProbe();
+    const probedAtMs: number = this.lastFrameAtMs;
+    this.transport.sendControl(encodeRpcPing());
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = -1;
+      if (this.socket === null || this.lostNotified) {
+        return;
+      }
+      if (this.lastFrameAtMs > probedAtMs) {
+        return;
+      }
+      this.notifyLost();
+      this.closeSocket();
+    }, timeoutMs);
+  }
+
+  private clearProbe(): void {
+    if (this.probeTimer >= 0) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = -1;
+    }
   }
 
   private failConnect(message: string): void {
@@ -411,6 +467,7 @@ export class T3WebSocket {
   }
 
   private stopHeartbeat(): void {
+    this.clearProbe();
     if (this.pingTimer >= 0) {
       clearInterval(this.pingTimer);
       this.pingTimer = -1;

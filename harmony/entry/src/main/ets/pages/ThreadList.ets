@@ -1,23 +1,59 @@
 import { ThreadSummary } from '../state/ThreadStore';
+import { UnsentTaskDraft } from '../state/UnsentDraftsStore';
 import { IosTheme } from './components/IosTheme';
+import { NativeIcon, NativeIcons } from './components/NativeIcons';
 import {
   ThreadListFilterBar,
   ThreadListRowCard,
   ThreadListSectionHeader,
   ThreadListShowMoreRow,
+  UnsentDraftRowCard,
 } from './components/ThreadListComponents';
 import {
   FilterOption,
   SETTLED_INITIAL_COUNT,
   SETTLED_PAGE_COUNT,
+  SnoozePresetOption,
   ThreadFilterOptionsResult,
   ThreadListBuildResult,
   ThreadListDataSource,
   ThreadListEntry,
   ThreadListSectionKind,
+  buildSnoozePresetOptions,
   buildThreadListEntries,
   collectFilterOptions,
 } from './components/ThreadListModel';
+
+const ARCHIVE_SWIPE_BG: string = '#52525B';
+
+@Component
+struct ThreadSwipeActionTile {
+  @Prop iconName: string = NativeIcons.DOT;
+  @Prop label: string = '';
+  @Prop bgColor: string = IosTheme.PRIMARY;
+  @Prop cellWidth: number = 64;
+
+  onTap: () => void = (): void => {};
+
+  build() {
+    Column({ space: 4 }) {
+      NativeIcon({ name: this.iconName, glyphSize: 16, color: IosTheme.PRIMARY_FOREGROUND });
+      Text(this.label)
+        .fontSize(11)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(IosTheme.PRIMARY_FOREGROUND)
+        .maxLines(1);
+    }
+    .width(this.cellWidth)
+    .height('100%')
+    .backgroundColor(this.bgColor)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .onClick(() => {
+      this.onTap();
+    });
+  }
+}
 
 @Component
 export struct ThreadList {
@@ -31,6 +67,12 @@ export struct ThreadList {
   @Prop creating: boolean = false;
   /** Wide two-pane layouts style rows as sidebar cards; single-column layouts as full-screen rows. */
   @Prop pane: string = 'screen';
+  /** Room the floating tab bar needs below the last row. Ignored in the sidebar pane. */
+  @Prop bottomInset: number = 88;
+  /** Environment host name fallback when thread.environmentLabel is empty. */
+  @Prop @Watch('onPropsChanged') fallbackHostLabel: string = '';
+  /** Local unsent new-task drafts rendered in the collapsible Unsent section. */
+  @Prop @Watch('onPropsChanged') unsentDrafts: UnsentTaskDraft[] = [];
 
   @State searchVisible: boolean = false;
   @State searchQuery: string = '';
@@ -38,6 +80,7 @@ export struct ThreadList {
   @State selectedProjectKey: string = '';
   @State settledLimit: number = SETTLED_INITIAL_COUNT;
 
+  @State unsentExpanded: boolean = true;
   @State workingExpanded: boolean = true;
   @State snoozedExpanded: boolean = false;
   @State settledExpanded: boolean = false;
@@ -45,13 +88,34 @@ export struct ThreadList {
   @State filterEnvironments: FilterOption[] = [];
   @State filterProjects: FilterOption[] = [];
   @State totalVisibleThreads: number = 0;
+  @State totalVisibleUnsent: number = 0;
+  @State totalNonArchivedThreads: number = 0;
+
+  @State actionSheetVisible: boolean = false;
+  @State actionSheetMode: string = '';
+  @State actionTargetThread: ThreadSummary | null = null;
+  @State renameInputText: string = '';
+  @State snoozePresets: SnoozePresetOption[] = [];
 
   private readonly dataSource: ThreadListDataSource = new ThreadListDataSource();
+  private readonly listScroller: ListScroller = new ListScroller();
 
   onSelectThread: (threadId: string) => void = (_threadId: string): void => {};
   onCreateThread: () => void = (): void => {};
-  onReconnect: () => void = (): void => {};
   onSwitchConnection: () => void = (): void => {};
+  onResumeUnsentDraft: (draft: UnsentTaskDraft) => void = (_draft: UnsentTaskDraft): void => {};
+  onDiscardUnsentDraft: (draftId: string) => void = (_draftId: string): void => {};
+  onPinThread: (threadId: string) => void = (_threadId: string): void => {};
+  onUnpinThread: (threadId: string) => void = (_threadId: string): void => {};
+  onSettleThread: (threadId: string) => void = (_threadId: string): void => {};
+  onUnsettleThread: (threadId: string) => void = (_threadId: string): void => {};
+  onSnoozeThread: (threadId: string, isoUntil: string) => void = (_threadId: string, _isoUntil: string): void => {};
+  onUnsnoozeThread: (threadId: string) => void = (_threadId: string): void => {};
+  onMarkUnread: (threadId: string) => void = (_threadId: string): void => {};
+  onRenameThread: (threadId: string, title: string) => void = (_threadId: string, _title: string): void => {};
+  onRegenerateTitle: (threadId: string) => void = (_threadId: string): void => {};
+  onArchiveThread: (threadId: string) => void = (_threadId: string): void => {};
+  onDeleteThread: (threadId: string) => void = (_threadId: string): void => {};
 
   aboutToAppear(): void {
     this.rebuildListData();
@@ -62,7 +126,11 @@ export struct ThreadList {
   }
 
   private rebuildListData(): void {
-    const options: ThreadFilterOptionsResult = collectFilterOptions(this.threads);
+    const options: ThreadFilterOptionsResult = collectFilterOptions(
+      this.threads,
+      Date.now(),
+      this.fallbackHostLabel,
+    );
     this.filterEnvironments = options.environments;
     this.filterProjects = options.projects;
 
@@ -77,13 +145,20 @@ export struct ThreadList {
       snoozedExpanded: this.snoozedExpanded,
       settledExpanded: this.settledExpanded,
       pane: this.pane === 'sidebar' ? 'sidebar' : 'screen',
+      fallbackHostLabel: this.fallbackHostLabel,
+      unsentDrafts: this.unsentDrafts,
+      unsentExpanded: this.unsentExpanded,
     });
     this.totalVisibleThreads = result.totalVisibleThreads;
+    this.totalVisibleUnsent = result.totalVisibleUnsent;
+    this.totalNonArchivedThreads = result.totalNonArchivedThreads;
     this.dataSource.replaceData(result.entries);
   }
 
   private toggleSection(sectionKind: ThreadListSectionKind): void {
-    if (sectionKind === 'working') {
+    if (sectionKind === 'unsent') {
+      this.unsentExpanded = !this.unsentExpanded;
+    } else if (sectionKind === 'working') {
       this.workingExpanded = !this.workingExpanded;
     } else if (sectionKind === 'snoozed') {
       this.snoozedExpanded = !this.snoozedExpanded;
@@ -101,87 +176,185 @@ export struct ThreadList {
     this.rebuildListData();
   }
 
-  @Builder
-  private SearchIcon(color: string) {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(13)
-        .height(13)
-        .borderRadius(6.5)
-        .border({ width: 1.6, color: color })
-        .offset({ x: -1.8, y: -1.8 });
-      Column()
-        .width(6)
-        .height(1.8)
-        .borderRadius(1)
-        .backgroundColor(color)
-        .rotate({ angle: 45 })
-        .offset({ x: 5, y: 5 });
-    }
-    .width(20)
-    .height(20);
+  private clearSearchQuery(): void {
+    this.searchQuery = '';
+    this.settledLimit = SETTLED_INITIAL_COUNT;
+    this.rebuildListData();
   }
 
-  @Builder
-  private PlusIcon(color: string) {
-    Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(14)
-        .height(1.8)
-        .borderRadius(1)
-        .backgroundColor(color);
-      Column()
-        .width(1.8)
-        .height(14)
-        .borderRadius(1)
-        .backgroundColor(color);
-    }
-    .width(18)
-    .height(18);
+  private canCreate(): boolean {
+    return !this.disconnected && !this.creating;
   }
 
-  build() {
-    Column() {
-      Row({ space: 10 }) {
-        // Without a weight the title column collapsed and the brand wrapped per glyph.
-        Row({ space: 6 }) {
-          Text('T3')
-            .fontSize(22)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(IosTheme.FOREGROUND);
-          Text('Code')
-            .fontSize(22)
-            .fontWeight(FontWeight.Normal)
-            .fontColor(IosTheme.FOREGROUND_MUTED);
-          Text('BETA')
-            .fontSize(10)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(IosTheme.FOREGROUND_MUTED)
-            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-            .borderRadius(6)
-            .backgroundColor(IosTheme.ROW_HOVER_BG)
-            .margin({ left: 2 });
-        }
-        .layoutWeight(1)
-        .alignItems(VerticalAlign.Center);
+  private hasActiveFilter(): boolean {
+    return (
+      this.searchQuery.trim().length > 0 ||
+      this.selectedEnvironmentKey.length > 0 ||
+      this.selectedProjectKey.length > 0
+    );
+  }
 
-        Row() {
-          this.SearchIcon(this.searchVisible ? IosTheme.PRIMARY : IosTheme.FOREGROUND);
-        }
-        .width(40)
-        .height(40)
-        .borderRadius(20)
-        .backgroundColor(this.searchVisible ? '#E0E6F7' : IosTheme.ROW_HOVER_BG)
-        .justifyContent(FlexAlign.Center)
-        .onClick(() => {
-          this.searchVisible = !this.searchVisible;
-          if (!this.searchVisible && this.searchQuery.length > 0) {
-            this.searchQuery = '';
+  private swipeActionWidth(): number {
+    return this.pane === 'sidebar' ? 56 : 64;
+  }
+
+  private openSnoozeSheet(thread: ThreadSummary): void {
+    this.actionTargetThread = thread;
+    this.snoozePresets = buildSnoozePresetOptions(Date.now());
+    this.actionSheetMode = 'snooze';
+    this.actionSheetVisible = true;
+  }
+
+  private openRenameSheet(thread: ThreadSummary): void {
+    this.actionTargetThread = thread;
+    this.renameInputText = thread.title;
+    this.actionSheetMode = 'rename';
+    this.actionSheetVisible = true;
+  }
+
+  private closeActionSheet(): void {
+    this.actionSheetVisible = false;
+    this.actionSheetMode = '';
+    this.actionTargetThread = null;
+  }
+
+  private commitRename(): void {
+    const target: ThreadSummary | null = this.actionTargetThread;
+    const trimmed: string = this.renameInputText.trim();
+    if (target === null || trimmed.length === 0) {
+      return;
+    }
+    const threadId: string = target.id;
+    this.closeActionSheet();
+    if (trimmed !== target.title.trim()) {
+      this.onRenameThread(threadId, trimmed);
+    }
+  }
+
+  private confirmDeleteThread(thread: ThreadSummary): void {
+    const threadId: string = thread.id;
+    const title: string = thread.title.trim().length > 0 ? thread.title : 'Untitled thread';
+    this.getUIContext().showAlertDialog({
+      title: 'Delete thread?',
+      message: `“${title}” will be permanently deleted, including its terminal history.`,
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: 'Cancel',
+        fontColor: IosTheme.FOREGROUND_MUTED,
+        action: (): void => {},
+      },
+      secondaryButton: {
+        value: 'Delete',
+        fontColor: IosTheme.DANGER_FG,
+        action: (): void => {
+          this.onDeleteThread(threadId);
+        },
+      },
+    });
+  }
+
+  /** The pane background; the sidebar column is the drawer tint. */
+  private paneBg(): string {
+    return this.pane === 'sidebar' ? IosTheme.DRAWER_BG : IosTheme.SCREEN_BG;
+  }
+
+  /** The iOS search field plus its circular close button, replacing the brand row. */
+  @Builder
+  private SearchBar() {
+    Row({ space: 10 }) {
+      Row({ space: 8 }) {
+        NativeIcon({ name: NativeIcons.SEARCH, glyphSize: 16, color: IosTheme.FOREGROUND_MUTED });
+        TextInput({ placeholder: 'Search threads', text: this.searchQuery })
+          .layoutWeight(1)
+          .fontSize(16)
+          .fontColor(IosTheme.FOREGROUND)
+          .placeholderColor(IosTheme.FOREGROUND_MUTED)
+          .backgroundColor(Color.Transparent)
+          .padding({ left: 0, right: 0, top: 4, bottom: 4 })
+          .onChange((value: string) => {
+            this.searchQuery = value;
             this.settledLimit = SETTLED_INITIAL_COUNT;
             this.rebuildListData();
-          }
-        });
+          });
+      }
+      .layoutWeight(1)
+      .height(44)
+      .padding({ left: 14, right: 10, bottom: 1 })
+      .borderRadius(22)
+      .backgroundColor(IosTheme.CARD_BG)
+      .border({ width: 1, color: IosTheme.BORDER })
+      .alignItems(VerticalAlign.Center);
 
+      Row() {
+        NativeIcon({ name: NativeIcons.CLOSE, glyphSize: 16, color: IosTheme.FOREGROUND });
+      }
+      .width(44)
+      .height(44)
+      .borderRadius(22)
+      .backgroundColor(IosTheme.CARD_BG)
+      .border({ width: 1, color: IosTheme.BORDER })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .accessibilityText('Close search')
+      .onClick(() => {
+        this.searchVisible = false;
+        this.clearSearchQuery();
+      });
+    }
+    .width('100%')
+    .padding({
+      left: IosTheme.LIST_HORIZONTAL_PADDING,
+      right: IosTheme.LIST_HORIZONTAL_PADDING,
+      top: 8,
+      bottom: 8,
+    })
+    .backgroundColor(this.paneBg());
+  }
+
+  /** Brand row: T3 Code BETA on the left, the round search button on the right. */
+  @Builder
+  private BrandHeader() {
+    Row({ space: 10 }) {
+      // Without a weight the title column collapsed and the brand wrapped per glyph.
+      Row({ space: 6 }) {
+        Text('T3')
+          .fontSize(22)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(IosTheme.FOREGROUND);
+        Text('Code')
+          .fontSize(22)
+          .fontWeight(FontWeight.Normal)
+          .fontColor(IosTheme.FOREGROUND_MUTED);
+        Text('BETA')
+          .fontSize(10)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .borderRadius(6)
+          .backgroundColor(IosTheme.ROW_HOVER_BG)
+          .margin({ left: 2 });
+      }
+      .layoutWeight(1)
+      .alignItems(VerticalAlign.Center);
+
+      Row() {
+        NativeIcon({ name: NativeIcons.SEARCH, glyphSize: 18, color: IosTheme.FOREGROUND });
+      }
+      .width(40)
+      .height(40)
+      .borderRadius(20)
+      .backgroundColor(IosTheme.CARD_BG)
+      .border({ width: 1, color: IosTheme.BORDER })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .accessibilityText('Search threads')
+      .onClick(() => {
+        this.searchVisible = true;
+      });
+
+      // The bottom bar owns compose on phones; the sidebar column keeps its own entry.
+      if (this.pane === 'sidebar') {
         Row() {
           if (this.creating) {
             LoadingProgress()
@@ -189,85 +362,376 @@ export struct ThreadList {
               .height(16)
               .color(IosTheme.PRIMARY);
           } else {
-            this.PlusIcon(this.disconnected ? IosTheme.FOREGROUND_TERTIARY : IosTheme.FOREGROUND);
+            NativeIcon({
+              name: NativeIcons.COMPOSE,
+              glyphSize: 17,
+              color: this.disconnected ? IosTheme.FOREGROUND_TERTIARY : IosTheme.FOREGROUND,
+            });
           }
         }
         .width(40)
         .height(40)
         .borderRadius(20)
-        .backgroundColor(IosTheme.ROW_HOVER_BG)
+        .backgroundColor(IosTheme.CARD_BG)
+        .border({ width: 1, color: IosTheme.BORDER })
         .justifyContent(FlexAlign.Center)
-        .enabled(!this.disconnected && !this.creating)
-        .opacity(this.disconnected || this.creating ? 0.45 : 1)
+        .alignItems(VerticalAlign.Center)
+        .enabled(this.canCreate())
+        .opacity(this.canCreate() ? 1 : 0.45)
+        .accessibilityText('New thread')
         .onClick(() => {
           this.onCreateThread();
         });
+      }
+    }
+    .width('100%')
+    .padding({
+      left: IosTheme.LIST_HORIZONTAL_PADDING,
+      right: IosTheme.LIST_HORIZONTAL_PADDING,
+      top: 10,
+      bottom: 6,
+    })
+    .backgroundColor(this.paneBg());
+  }
 
+  @Builder
+  private UnsentEndSwipeActions(entry: ThreadListEntry) {
+    Row() {
+      if (entry.draft !== null) {
+        ThreadSwipeActionTile({
+          iconName: NativeIcons.TRASH,
+          label: 'Discard',
+          bgColor: IosTheme.DANGER_FG,
+          cellWidth: this.swipeActionWidth(),
+          onTap: (): void => {
+            this.listScroller.closeAllSwipeActions();
+            if (entry.draft !== null) {
+              this.onDiscardUnsentDraft(entry.draft.id);
+            }
+          },
+        });
+      }
+    }
+    .height('100%');
+  }
+
+  @Builder
+  private ThreadStartSwipeActions(entry: ThreadListEntry) {
+    Row() {
+      if (entry.thread !== null && entry.metadata !== null) {
+        ThreadSwipeActionTile({
+          iconName: NativeIcons.PIN,
+          label: entry.metadata.isPinned ? 'Unpin' : 'Pin',
+          bgColor: IosTheme.AMBER,
+          cellWidth: this.swipeActionWidth(),
+          onTap: (): void => {
+            this.listScroller.closeAllSwipeActions();
+            if (entry.thread !== null && entry.metadata !== null) {
+              if (entry.metadata.isPinned) {
+                this.onUnpinThread(entry.thread.id);
+              } else {
+                this.onPinThread(entry.thread.id);
+              }
+            }
+          },
+        });
+        ThreadSwipeActionTile({
+          iconName: NativeIcons.BELL,
+          label: 'Unread',
+          bgColor: IosTheme.PRIMARY,
+          cellWidth: this.swipeActionWidth(),
+          onTap: (): void => {
+            this.listScroller.closeAllSwipeActions();
+            if (entry.thread !== null) {
+              this.onMarkUnread(entry.thread.id);
+            }
+          },
+        });
+      }
+    }
+    .height('100%');
+  }
+
+  @Builder
+  private ThreadEndSwipeActions(entry: ThreadListEntry) {
+    Row() {
+      if (entry.thread !== null && entry.metadata !== null) {
+        ThreadSwipeActionTile({
+          iconName: entry.metadata.isSettled ? NativeIcons.REFRESH : NativeIcons.STATUS_DONE,
+          label: entry.metadata.isSettled ? 'Unsettle' : 'Settle',
+          bgColor: IosTheme.EMERALD,
+          cellWidth: this.swipeActionWidth(),
+          onTap: (): void => {
+            this.listScroller.closeAllSwipeActions();
+            if (entry.thread !== null && entry.metadata !== null) {
+              if (entry.metadata.isSettled) {
+                this.onUnsettleThread(entry.thread.id);
+              } else {
+                this.onSettleThread(entry.thread.id);
+              }
+            }
+          },
+        });
+        ThreadSwipeActionTile({
+          iconName: NativeIcons.CLOCK,
+          label: entry.metadata.isSnoozed ? 'Wake' : 'Snooze',
+          bgColor: IosTheme.INDIGO,
+          cellWidth: this.swipeActionWidth(),
+          onTap: (): void => {
+            this.listScroller.closeAllSwipeActions();
+            if (entry.thread !== null && entry.metadata !== null) {
+              if (entry.metadata.isSnoozed) {
+                this.onUnsnoozeThread(entry.thread.id);
+              } else {
+                this.openSnoozeSheet(entry.thread);
+              }
+            }
+          },
+        });
+        ThreadSwipeActionTile({
+          iconName: NativeIcons.FOLDER,
+          label: 'Archive',
+          bgColor: ARCHIVE_SWIPE_BG,
+          cellWidth: this.swipeActionWidth(),
+          onTap: (): void => {
+            this.listScroller.closeAllSwipeActions();
+            if (entry.thread !== null) {
+              this.onArchiveThread(entry.thread.id);
+            }
+          },
+        });
+      }
+    }
+    .height('100%');
+  }
+
+  @Builder
+  private ActionSheetBuilder() {
+    Column({ space: 12 }) {
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Text(this.actionSheetMode === 'rename' ? 'Rename thread' : 'Snooze until')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(IosTheme.FOREGROUND);
+          if (this.actionTargetThread !== null) {
+            Text(this.actionTargetThread.title)
+              .fontSize(13)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start);
+
+        Row() {
+          NativeIcon({ name: NativeIcons.CLOSE, glyphSize: 16, color: IosTheme.FOREGROUND });
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(IosTheme.ROW_HOVER_BG)
+        .justifyContent(FlexAlign.Center)
+        .accessibilityText('Close')
+        .onClick(() => {
+          this.closeActionSheet();
+        });
       }
       .width('100%')
-      .padding({
-        left: IosTheme.LIST_HORIZONTAL_PADDING,
-        right: 16,
-        top: 10,
-        bottom: 6,
-      })
-      .backgroundColor(IosTheme.SCREEN_BG);
+      .alignItems(VerticalAlign.Center);
 
-      if (this.searchVisible) {
-        Row({ space: 10 }) {
-          Row({ space: 8 }) {
-            this.SearchIcon(IosTheme.FOREGROUND_TERTIARY);
-            TextInput({ placeholder: 'Search threads', text: this.searchQuery })
-              .layoutWeight(1)
-              .fontSize(14)
-              .fontColor(IosTheme.FOREGROUND)
-              .placeholderColor(IosTheme.FOREGROUND_MUTED)
-              .backgroundColor(Color.Transparent)
-              .padding({ left: 0, right: 0, top: 4, bottom: 4 })
-              .onChange((value: string) => {
-                this.searchQuery = value;
-                this.settledLimit = SETTLED_INITIAL_COUNT;
-                this.rebuildListData();
-              });
-            if (this.searchQuery.length > 0) {
-              Text('✕')
-                .fontSize(12)
-                .fontColor(IosTheme.FOREGROUND_TERTIARY)
-                .padding({ left: 4, right: 4 })
-                .onClick(() => {
-                  this.searchQuery = '';
-                  this.settledLimit = SETTLED_INITIAL_COUNT;
-                  this.rebuildListData();
-                });
-            }
-          }
-          .layoutWeight(1)
-          .height(36)
-          .padding({ left: 10, right: 8 })
-          .borderRadius(10)
-          .backgroundColor(IosTheme.ROW_HOVER_BG)
-          .alignItems(VerticalAlign.Center);
+      Divider()
+        .strokeWidth('1px')
+        .color(IosTheme.BORDER_SUBTLE);
 
-          Text('Cancel')
-            .fontSize(14)
-            .fontColor(IosTheme.PRIMARY)
-            .onClick(() => {
-              this.searchVisible = false;
-              if (this.searchQuery.length > 0) {
-                this.searchQuery = '';
-                this.settledLimit = SETTLED_INITIAL_COUNT;
-                this.rebuildListData();
+      if (this.actionSheetMode === 'snooze') {
+        Column({ space: 8 }) {
+          ForEach(
+            this.snoozePresets,
+            (preset: SnoozePresetOption) => {
+              Row({ space: 12 }) {
+                NativeIcon({ name: NativeIcons.CLOCK, glyphSize: 16, color: IosTheme.INDIGO });
+                Text(preset.label)
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(IosTheme.FOREGROUND)
+                  .layoutWeight(1);
+                Text(preset.whenLabel)
+                  .fontSize(13)
+                  .fontColor(IosTheme.FOREGROUND_MUTED);
               }
-            });
+              .width('100%')
+              .height(48)
+              .padding({ left: 14, right: 14 })
+              .borderRadius(12)
+              .backgroundColor(IosTheme.CARD_BG)
+              .border({ width: 1, color: IosTheme.BORDER })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                const target: ThreadSummary | null = this.actionTargetThread;
+                this.closeActionSheet();
+                if (target !== null) {
+                  this.onSnoozeThread(target.id, preset.snoozedUntil);
+                }
+              });
+            },
+            (preset: SnoozePresetOption): string => `${preset.id}:${preset.snoozedUntil}`,
+          );
         }
-        .width('100%')
-        .padding({
-          left: IosTheme.LIST_HORIZONTAL_PADDING,
-          right: IosTheme.LIST_HORIZONTAL_PADDING,
-          top: 2,
-          bottom: 8,
-        })
-        .backgroundColor(IosTheme.SCREEN_BG);
+        .width('100%');
+      } else if (this.actionSheetMode === 'rename') {
+        Column({ space: 14 }) {
+          TextInput({ placeholder: 'Thread title', text: this.renameInputText })
+            .width('100%')
+            .height(44)
+            .fontSize(16)
+            .fontColor(IosTheme.FOREGROUND)
+            .placeholderColor(IosTheme.FOREGROUND_MUTED)
+            .backgroundColor(IosTheme.CARD_BG)
+            .borderRadius(12)
+            .border({ width: 1, color: IosTheme.BORDER })
+            .padding({ left: 14, right: 14 })
+            .onChange((value: string) => {
+              this.renameInputText = value;
+            })
+            .onSubmit(() => {
+              this.commitRename();
+            });
+
+          Row({ space: 10 }) {
+            Button('Cancel')
+              .layoutWeight(1)
+              .height(42)
+              .fontSize(15)
+              .backgroundColor(IosTheme.ROW_HOVER_BG)
+              .fontColor(IosTheme.FOREGROUND)
+              .onClick(() => {
+                this.closeActionSheet();
+              });
+
+            Button('Save')
+              .layoutWeight(1)
+              .height(42)
+              .fontSize(15)
+              .backgroundColor(IosTheme.PRIMARY)
+              .fontColor(IosTheme.PRIMARY_FOREGROUND)
+              .enabled(this.renameInputText.trim().length > 0)
+              .opacity(this.renameInputText.trim().length > 0 ? 1 : 0.45)
+              .onClick(() => {
+                this.commitRename();
+              });
+          }
+          .width('100%');
+        }
+        .width('100%');
+      }
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 18, bottom: 24 })
+    .backgroundColor(IosTheme.SCREEN_BG);
+  }
+
+  @Builder
+  private LoadingState() {
+    Column({ space: 10 }) {
+      LoadingProgress()
+        .width(26)
+        .height(26)
+        .color(IosTheme.FOREGROUND_MUTED);
+      Text('Loading threads')
+        .fontSize(16)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(IosTheme.FOREGROUND);
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .justifyContent(FlexAlign.Center)
+    .padding(32);
+  }
+
+  @Builder
+  private LoadErrorState() {
+    Column({ space: 10 }) {
+      Text('Could not load threads')
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(IosTheme.DANGER_FG);
+      Text(this.errorMessage)
+        .fontSize(13)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .textAlign(TextAlign.Center)
+        .copyOption(CopyOptions.LocalDevice);
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .justifyContent(FlexAlign.Center)
+    .padding(32);
+  }
+
+  @Builder
+  private NoThreadsState() {
+    Column({ space: 10 }) {
+      Text('No threads yet')
+        .fontSize(17)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(IosTheme.FOREGROUND);
+      Text('Use the compose button to create a thread. Add projects on desktop first if none exist.')
+        .fontSize(13)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .textAlign(TextAlign.Center);
+      Button(this.creating ? 'Creating…' : 'New thread')
+        .height(36)
+        .fontSize(13)
+        .backgroundColor(IosTheme.PRIMARY)
+        .fontColor(IosTheme.PRIMARY_FOREGROUND)
+        .enabled(this.canCreate())
+        .onClick(() => {
+          this.onCreateThread();
+        });
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .justifyContent(FlexAlign.Center)
+    .padding(32);
+  }
+
+  @Builder
+  private NoMatchesState() {
+    Column({ space: 10 }) {
+      Text(this.searchQuery.trim().length > 0 ? 'No results' : 'No threads in this filter')
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(IosTheme.FOREGROUND);
+      Text(
+        this.searchQuery.trim().length > 0
+          ? `No threads matching "${this.searchQuery.trim()}"`
+          : 'Try switching environment/project or reset filters',
+      )
+        .fontSize(13)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .textAlign(TextAlign.Center);
+      Button('Reset filters')
+        .height(34)
+        .fontSize(13)
+        .backgroundColor(IosTheme.ROW_HOVER_BG)
+        .fontColor(IosTheme.FOREGROUND)
+        .onClick(() => {
+          this.resetSearchAndFilters();
+        });
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .justifyContent(FlexAlign.Center)
+    .padding(32);
+  }
+
+  build() {
+    Column() {
+      if (this.searchVisible) {
+        this.SearchBar();
+      } else {
+        this.BrandHeader();
       }
 
       ThreadListFilterBar({
@@ -294,26 +758,6 @@ export struct ThreadList {
         .strokeWidth('1px')
         .color(IosTheme.BORDER_SUBTLE);
 
-      if (this.disconnected) {
-        Row({ space: 8 }) {
-          Text('Connection lost. Thread list may be outdated.')
-            .fontSize(12)
-            .fontColor(IosTheme.WARNING_FG)
-            .layoutWeight(1);
-          Button('Reconnect')
-            .height(28)
-            .fontSize(12)
-            .backgroundColor(IosTheme.WARNING_FG)
-            .fontColor(IosTheme.PRIMARY_FOREGROUND)
-            .onClick(() => {
-              this.onReconnect();
-            });
-        }
-        .padding({ left: IosTheme.LIST_HORIZONTAL_PADDING, right: 16, top: 8, bottom: 8 })
-        .width('100%')
-        .backgroundColor(IosTheme.WARNING_BG);
-      }
-
       if (this.errorMessage.length > 0 && this.threads.length > 0) {
         Column({ space: 4 }) {
           Text(this.errorMessage)
@@ -327,97 +771,13 @@ export struct ThreadList {
         .backgroundColor(IosTheme.DANGER_BG);
       }
 
-      if (this.threads.length === 0) {
-        Column({ space: 10 }) {
-          if (!this.isSynchronized && this.threads.length === 0 && this.errorMessage.length === 0) {
-            LoadingProgress()
-              .width(26)
-              .height(26)
-              .color(IosTheme.FOREGROUND_MUTED);
-            Text('Loading threads')
-              .fontSize(16)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(IosTheme.FOREGROUND);
-            Text('Fetching thread and project snapshot from server')
-              .fontSize(13)
-              .fontColor(IosTheme.FOREGROUND_MUTED)
-              .textAlign(TextAlign.Center);
-          } else if (this.errorMessage.length > 0) {
-            Text('Could not load threads')
-              .fontSize(16)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(IosTheme.DANGER_FG);
-            Text(this.errorMessage)
-              .fontSize(13)
-              .fontColor(IosTheme.FOREGROUND_MUTED)
-              .textAlign(TextAlign.Center)
-              .copyOption(CopyOptions.LocalDevice);
-            Button('Retry')
-              .height(36)
-              .fontSize(13)
-              .backgroundColor(IosTheme.PRIMARY)
-              .fontColor(IosTheme.PRIMARY_FOREGROUND)
-              .onClick(() => {
-                this.onReconnect();
-              });
-          } else {
-            Text('No threads yet')
-              .fontSize(17)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(IosTheme.FOREGROUND);
-            Text('Tap "+" to create a thread. Add projects on desktop first if none exist.')
-              .fontSize(13)
-              .fontColor(IosTheme.FOREGROUND_MUTED)
-              .textAlign(TextAlign.Center);
-            Button(this.creating ? 'Creating…' : 'New thread')
-              .height(36)
-              .fontSize(13)
-              .backgroundColor(IosTheme.PRIMARY)
-              .fontColor(IosTheme.PRIMARY_FOREGROUND)
-              .enabled(!this.disconnected && !this.creating)
-              .onClick(() => {
-                this.onCreateThread();
-              });
-          }
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-        .padding(32);
-      } else if (this.totalVisibleThreads === 0) {
-        Column({ space: 10 }) {
-          Text(this.searchQuery.trim().length > 0 ? 'No results' : 'No threads in this filter')
-            .fontSize(16)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(IosTheme.FOREGROUND);
-          Text(
-            this.searchQuery.trim().length > 0
-              ? `No threads matching "${this.searchQuery.trim()}"`
-              : 'Try switching environment/project or reset filters',
-          )
-            .fontSize(13)
-            .fontColor(IosTheme.FOREGROUND_MUTED)
-            .textAlign(TextAlign.Center);
-          Button('Reset filters')
-            .height(34)
-            .fontSize(13)
-            .backgroundColor(IosTheme.ROW_HOVER_BG)
-            .fontColor(IosTheme.FOREGROUND)
-            .onClick(() => {
-              this.resetSearchAndFilters();
-            });
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-        .padding(32);
-      } else {
-        List({ space: 0 }) {
+      if (this.totalVisibleThreads > 0 || this.totalVisibleUnsent > 0) {
+        List({ space: 0, scroller: this.listScroller }) {
           LazyForEach(
             this.dataSource,
             (entry: ThreadListEntry) => {
-              ListItem() {
-                if (entry.kind === 'section') {
+              if (entry.kind === 'section') {
+                ListItem() {
                   ThreadListSectionHeader({
                     label: entry.sectionLabel,
                     expanded: entry.sectionExpanded,
@@ -427,7 +787,9 @@ export struct ThreadList {
                       this.toggleSection(entry.sectionKind);
                     },
                   });
-                } else if (entry.kind === 'show-more') {
+                };
+              } else if (entry.kind === 'show-more') {
+                ListItem() {
                   ThreadListShowMoreRow({
                     hiddenCount: entry.hiddenSettledCount,
                     pane: entry.pane,
@@ -439,10 +801,40 @@ export struct ThreadList {
                       this.onLoadMore();
                     },
                   });
-                } else {
+                };
+              } else if (entry.kind === 'unsent') {
+                ListItem() {
+                  UnsentDraftRowCard({
+                    draft: entry.draft,
+                    fallbackHostLabel: entry.draftHostLabel,
+                    pane: entry.pane,
+                    showTrailingDivider: entry.showTrailingDivider,
+                    onSelect: (): void => {
+                      if (entry.draft !== null) {
+                        this.onResumeUnsentDraft(entry.draft);
+                      }
+                    },
+                    onDiscard: (): void => {
+                      if (entry.draft !== null) {
+                        this.onDiscardUnsentDraft(entry.draft.id);
+                      }
+                    },
+                  });
+                }
+                .swipeAction({
+                  end: {
+                    builder: () => {
+                      this.UnsentEndSwipeActions(entry);
+                    },
+                  },
+                  edgeEffect: SwipeEdgeEffect.Spring,
+                });
+              } else {
+                ListItem() {
                   ThreadListRowCard({
                     thread: entry.thread,
                     metadata: entry.metadata,
+                    fallbackHostLabel: this.fallbackHostLabel,
                     variant: entry.variant,
                     pane: entry.pane,
                     selected: entry.selected,
@@ -452,9 +844,77 @@ export struct ThreadList {
                         this.onSelectThread(entry.thread.id);
                       }
                     },
+                    onPin: (): void => {
+                      if (entry.thread !== null) {
+                        this.onPinThread(entry.thread.id);
+                      }
+                    },
+                    onUnpin: (): void => {
+                      if (entry.thread !== null) {
+                        this.onUnpinThread(entry.thread.id);
+                      }
+                    },
+                    onSettle: (): void => {
+                      if (entry.thread !== null) {
+                        this.onSettleThread(entry.thread.id);
+                      }
+                    },
+                    onUnsettle: (): void => {
+                      if (entry.thread !== null) {
+                        this.onUnsettleThread(entry.thread.id);
+                      }
+                    },
+                    onOpenSnooze: (): void => {
+                      if (entry.thread !== null) {
+                        this.openSnoozeSheet(entry.thread);
+                      }
+                    },
+                    onUnsnooze: (): void => {
+                      if (entry.thread !== null) {
+                        this.onUnsnoozeThread(entry.thread.id);
+                      }
+                    },
+                    onMarkUnread: (): void => {
+                      if (entry.thread !== null) {
+                        this.onMarkUnread(entry.thread.id);
+                      }
+                    },
+                    onOpenRename: (): void => {
+                      if (entry.thread !== null) {
+                        this.openRenameSheet(entry.thread);
+                      }
+                    },
+                    onRegenerateTitle: (): void => {
+                      if (entry.thread !== null) {
+                        this.onRegenerateTitle(entry.thread.id);
+                      }
+                    },
+                    onArchive: (): void => {
+                      if (entry.thread !== null) {
+                        this.onArchiveThread(entry.thread.id);
+                      }
+                    },
+                    onRequestDelete: (): void => {
+                      if (entry.thread !== null) {
+                        this.confirmDeleteThread(entry.thread);
+                      }
+                    },
                   });
                 }
-              };
+                .swipeAction({
+                  start: {
+                    builder: () => {
+                      this.ThreadStartSwipeActions(entry);
+                    },
+                  },
+                  end: {
+                    builder: () => {
+                      this.ThreadEndSwipeActions(entry);
+                    },
+                  },
+                  edgeEffect: SwipeEdgeEffect.Spring,
+                });
+              }
             },
             (entry: ThreadListEntry): string => entry.renderKey,
           );
@@ -462,11 +922,30 @@ export struct ThreadList {
         .width('100%')
         .layoutWeight(1)
         .backgroundColor(this.pane === 'sidebar' ? IosTheme.DRAWER_BG : IosTheme.SCREEN_BG)
+        .contentEndOffset(this.pane === 'sidebar' ? 12 : this.bottomInset)
         .edgeEffect(EdgeEffect.Spring);
+      } else if (this.hasActiveFilter() && (this.totalNonArchivedThreads > 0 || this.unsentDrafts.length > 0)) {
+        this.NoMatchesState();
+      } else if (this.threads.length === 0 && !this.isSynchronized && this.errorMessage.length === 0) {
+        this.LoadingState();
+      } else if (this.threads.length === 0 && this.errorMessage.length > 0) {
+        this.LoadErrorState();
+      } else if (this.hasActiveFilter()) {
+        this.NoMatchesState();
+      } else {
+        this.NoThreadsState();
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.pane === 'sidebar' ? IosTheme.DRAWER_BG : IosTheme.SCREEN_BG);
+    .backgroundColor(this.pane === 'sidebar' ? IosTheme.DRAWER_BG : IosTheme.SCREEN_BG)
+    .bindSheet($$this.actionSheetVisible, this.ActionSheetBuilder(), {
+      height: SheetSize.MEDIUM,
+      showClose: false,
+      backgroundColor: IosTheme.SCREEN_BG,
+      onDisappear: (): void => {
+        this.closeActionSheet();
+      },
+    });
   }
 }

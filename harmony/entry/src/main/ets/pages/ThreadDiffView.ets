@@ -1,0 +1,750 @@
+import { formatErrorMessage } from '../model/ViewModels';
+import {
+  DiffStore,
+  ParsedDiffFile,
+  ParsedDiffLine,
+  parseTurnDiffSections,
+  parseUnifiedDiff,
+  ReviewDiffPreviewFile,
+  ReviewDiffPreviewSource,
+  ReviewDiffPreviewView,
+  TurnDiffRender,
+} from '../state/DiffStore';
+import { IosTheme } from './components/IosTheme';
+import { NativeIcon, NativeIcons } from './components/NativeIcons';
+
+/**
+ * Mirrors apps/mobile ReviewSheet: a light sheet whose header names the source,
+ * a three-way section switch, and a virtualized monospace patch.
+ */
+const HEADER_HEIGHT: number = 52;
+const FILE_ROW_HEIGHT: number = 30;
+const DIFF_ROW_HEIGHT: number = 20;
+const LINE_NUMBER_WIDTH: number = 34;
+
+const DIFF_ADD_BG: string = '#ECFDF5';
+const DIFF_ADD_FG: string = '#047857';
+const DIFF_DEL_BG: string = '#FEF2F2';
+const DIFF_DEL_FG: string = '#C10007';
+const DIFF_HUNK_BG: string = '#EFF6FF';
+const DIFF_HUNK_FG: string = '#1B4ED8';
+const SEGMENT_TRACK_BG: string = '#EFEFF1';
+
+/** Review sections the sheet can show; `thread` needs at least one completed turn. */
+export type ReviewMode = 'working-tree' | 'branch' | 'thread';
+
+interface DiffListRow {
+  /** Includes the reload revision so a refreshed patch never reuses a row identity. */
+  key: string;
+  kind: string;
+  badge: string;
+  title: string;
+  meta: string;
+  oldLine: string;
+  newLine: string;
+  filePath: string;
+}
+
+class DiffRowDataSource implements IDataSource {
+  private items: DiffListRow[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number {
+    return this.items.length;
+  }
+
+  getData(index: number): DiffListRow {
+    return this.items[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) {
+      this.listeners.push(listener);
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index: number = this.listeners.indexOf(listener);
+    if (index >= 0) {
+      this.listeners.splice(index, 1);
+    }
+  }
+
+  replaceData(next: DiffListRow[]): void {
+    this.items = next;
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataReloaded();
+    }
+  }
+}
+
+function normalizeMode(value: string): ReviewMode {
+  if (value === 'branch') {
+    return 'branch';
+  }
+  if (value === 'thread') {
+    return 'thread';
+  }
+  return 'working-tree';
+}
+
+function lineNumberText(value: number): string {
+  return value > 0 ? `${value}` : '';
+}
+
+function formatCount(value: number): string {
+  if (value >= 10000) {
+    return `${Math.round(value / 1000)}k`;
+  }
+  return `${value}`;
+}
+
+/** Files with a deferred patch still list their stats, so the summary is not empty. */
+function filesFromStats(source: ReviewDiffPreviewSource): ParsedDiffFile[] {
+  const files: ParsedDiffFile[] = [];
+  for (let i: number = 0; i < source.files.length; i++) {
+    const stat: ReviewDiffPreviewFile = source.files[i];
+    files.push({
+      path: stat.path,
+      oldPath: stat.previousPath.length > 0 ? stat.previousPath : stat.path,
+      changeType: stat.changeType,
+      additions: stat.additions,
+      deletions: stat.deletions,
+      lines: [],
+    });
+  }
+  return files;
+}
+
+function buildDiffRows(files: ParsedDiffFile[], filterPath: string, revision: number): DiffListRow[] {
+  const rows: DiffListRow[] = [];
+  for (let i: number = 0; i < files.length; i++) {
+    const file: ParsedDiffFile = files[i];
+    if (filterPath.length > 0 && file.path !== filterPath) {
+      continue;
+    }
+    const origin: string = file.sectionKey === undefined ? '' : file.sectionKey;
+    rows.push({
+      key: `${revision}|${origin}|${file.path}|file`,
+      kind: 'file',
+      badge: file.changeType,
+      title: file.path,
+      meta: `+${formatCount(file.additions)} -${formatCount(file.deletions)}`,
+      oldLine: '',
+      newLine: '',
+      filePath: file.path,
+    });
+    const lines: ParsedDiffLine[] = file.lines;
+    for (let j: number = 0; j < lines.length; j++) {
+      const line: ParsedDiffLine = lines[j];
+      rows.push({
+        key: `${revision}|${line.id}`,
+        kind: line.kind,
+        badge: '',
+        title: line.text,
+        meta: '',
+        oldLine: lineNumberText(line.oldLine),
+        newLine: lineNumberText(line.newLine),
+        filePath: file.path,
+      });
+    }
+  }
+  return rows;
+}
+
+/** Sticky-looking row background per unified-diff line kind. */
+function rowBackground(kind: string): string {
+  switch (kind) {
+    case 'add':
+      return DIFF_ADD_BG;
+    case 'del':
+      return DIFF_DEL_BG;
+    case 'hunk':
+      return DIFF_HUNK_BG;
+    case 'file':
+      return IosTheme.SUBTLE_BG;
+    default:
+      return IosTheme.CARD_BG;
+  }
+}
+
+function rowForeground(kind: string): string {
+  switch (kind) {
+    case 'add':
+      return DIFF_ADD_FG;
+    case 'del':
+      return DIFF_DEL_FG;
+    case 'hunk':
+      return DIFF_HUNK_FG;
+    case 'file':
+      return IosTheme.FOREGROUND;
+    default:
+      return IosTheme.FOREGROUND;
+  }
+}
+
+function rowMarker(kind: string): string {
+  switch (kind) {
+    case 'add':
+      return '+';
+    case 'del':
+      return '-';
+    case 'hunk':
+      return '';
+    default:
+      return '';
+  }
+}
+
+/**
+ * The thread's review sheet. The controller supplies the workspace `cwd`, the
+ * `threadId` for turn diffs, and a live `DiffStore`; `contextKey` forces a reload
+ * when the connection identity changes under an unchanged thread.
+ */
+@Component
+export struct ThreadDiffView {
+  @Prop @Watch('onContextChanged') cwd: string = '';
+  @Prop @Watch('onContextChanged') threadId: string = '';
+  @Prop @Watch('onContextChanged') contextKey: string = '';
+  @Prop @Watch('onContextChanged') branchName: string = '';
+  @Prop @Watch('onContextChanged') turnCount: number = 0;
+  @Prop initialMode: string = 'working-tree';
+
+  /** Not @Prop: a class instance passed at construction; the props drive reloads. */
+  diffStore: DiffStore | null = null;
+
+  onBack: () => void = (): void => {};
+  registerBackHandler: (handler: (() => boolean) | null) => void =
+    (_handler: (() => boolean) | null): void => {};
+
+  @State mode: ReviewMode = 'working-tree';
+  @State ignoreWhitespace: boolean = false;
+  @State headRef: string = '';
+  @State baseRef: string = '';
+  @State selectedFile: string = '';
+  @State loading: boolean = false;
+  @State errorText: string = '';
+  @State truncated: boolean = false;
+  @State incomplete: boolean = false;
+  @State fileCount: number = 0;
+  @State additions: number = 0;
+  @State deletions: number = 0;
+  @State rowCount: number = 0;
+
+  private readonly rowsDataSource: DiffRowDataSource = new DiffRowDataSource();
+  private parsedFiles: ParsedDiffFile[] = [];
+  private revision: number = 0;
+  private generation: number = 0;
+
+  aboutToAppear(): void {
+    this.registerBackHandler((): boolean => this.handleInnerBack());
+    this.mode = normalizeMode(this.initialMode);
+    if (this.mode === 'thread' && this.turnCount <= 0) {
+      this.mode = 'working-tree';
+    }
+    this.reload();
+  }
+
+  aboutToDisappear(): void {
+    this.registerBackHandler(null);
+    this.generation++;
+  }
+
+  private handleInnerBack(): boolean {
+    if (this.selectedFile.length > 0) {
+      this.applyFilter('');
+      return true;
+    }
+    return false;
+  }
+
+  onContextChanged(): void {
+    this.selectedFile = '';
+    this.headRef = '';
+    this.baseRef = '';
+    this.reload();
+  }
+
+  private canUseThreadMode(): boolean {
+    return this.turnCount > 0 && this.threadId.trim().length > 0;
+  }
+
+  private switchMode(next: ReviewMode): void {
+    if (next === this.mode) {
+      return;
+    }
+    if (next === 'thread' && !this.canUseThreadMode()) {
+      return;
+    }
+    this.mode = next;
+    this.selectedFile = '';
+    this.reload();
+  }
+
+  private toggleWhitespace(): void {
+    this.ignoreWhitespace = !this.ignoreWhitespace;
+    this.reload();
+  }
+
+  private async reload(): Promise<void> {
+    this.generation++;
+    const generation: number = this.generation;
+    const store: DiffStore | null = this.diffStore;
+    const normalizedCwd: string = this.cwd.trim();
+    const normalizedThreadId: string = this.threadId.trim();
+
+    if (store === null || normalizedCwd.length === 0) {
+      this.loading = false;
+      this.errorText = 'This thread does not have a workspace folder to review.';
+      this.applyParsedFiles([], false, '', '');
+      return;
+    }
+
+    this.loading = true;
+    this.errorText = '';
+    const mode: ReviewMode = this.mode;
+    try {
+      let files: ParsedDiffFile[] = [];
+      let truncated: boolean = false;
+      let incomplete: boolean = false;
+      let headRef: string = '';
+      let baseRef: string = '';
+
+      if (mode === 'thread') {
+        const diff = await store.getFullThreadDiff({
+          threadId: normalizedThreadId,
+          toTurnCount: this.turnCount,
+          ignoreWhitespace: this.ignoreWhitespace,
+        });
+        // The thread folder's patch plus every tracked repository the turn changed.
+        const render: TurnDiffRender = parseTurnDiffSections(diff);
+        files = render.files;
+        truncated = render.truncated;
+      } else {
+        const preview: ReviewDiffPreviewView = await store.getReviewDiffPreview(
+          normalizedCwd,
+          mode === 'branch' ? 'branch-range' : 'working-tree',
+          this.ignoreWhitespace,
+        );
+        const sources: ReviewDiffPreviewSource[] = preview.sources;
+        let combined: string = '';
+        for (let i: number = 0; i < sources.length; i++) {
+          const source: ReviewDiffPreviewSource = sources[i];
+          if (combined.length > 0 && source.diff.length > 0) {
+            combined += '\n';
+          }
+          combined += source.diff;
+          truncated = truncated || source.truncated;
+          if (headRef.length === 0) {
+            headRef = source.headRef;
+          }
+          if (baseRef.length === 0) {
+            baseRef = source.baseRef;
+          }
+        }
+        files = parseUnifiedDiff(combined);
+        if (files.length === 0 && sources.length > 0) {
+          files = filesFromStats(sources[0]);
+        }
+        incomplete = preview.incomplete;
+      }
+
+      if (generation !== this.generation) {
+        return;
+      }
+      this.applyParsedFiles(files, truncated, headRef, baseRef);
+      this.incomplete = incomplete;
+    } catch (caught) {
+      if (generation !== this.generation) {
+        return;
+      }
+      this.errorText = reviewErrorText(formatErrorMessage(caught as Object));
+      this.applyParsedFiles([], false, '', '');
+    } finally {
+      if (generation === this.generation) {
+        this.loading = false;
+      }
+    }
+  }
+
+  private applyParsedFiles(
+    files: ParsedDiffFile[],
+    truncated: boolean,
+    headRef: string,
+    baseRef: string,
+  ): void {
+    this.parsedFiles = files;
+    this.truncated = truncated;
+    this.headRef = headRef;
+    this.baseRef = baseRef;
+    let additions: number = 0;
+    let deletions: number = 0;
+    for (let i: number = 0; i < files.length; i++) {
+      additions += files[i].additions;
+      deletions += files[i].deletions;
+    }
+    this.fileCount = files.length;
+    this.additions = additions;
+    this.deletions = deletions;
+    this.rebuildRows();
+  }
+
+  private rebuildRows(): void {
+    this.revision++;
+    const rows: DiffListRow[] = buildDiffRows(this.parsedFiles, this.selectedFile, this.revision);
+    this.rowsDataSource.replaceData(rows);
+    this.rowCount = rows.length;
+  }
+
+  private applyFilter(path: string): void {
+    if (this.selectedFile === path) {
+      return;
+    }
+    this.selectedFile = path;
+    this.rebuildRows();
+  }
+
+  private subtitleText(): string {
+    if (this.mode === 'branch' && this.headRef.length > 0 && this.baseRef.length > 0) {
+      return `${this.headRef} → ${this.baseRef}`;
+    }
+    if (this.mode === 'branch' && this.branchName.length > 0) {
+      return this.branchName;
+    }
+    return this.cwd;
+  }
+
+  @Builder
+  private HeaderBar() {
+    Row({ space: 10 }) {
+      Row() {
+        NativeIcon({ name: NativeIcons.BACK, glyphSize: 16, color: IosTheme.FOREGROUND });
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .backgroundColor(IosTheme.ROW_HOVER_BG)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .accessibilityText('Back to chat')
+      .onClick((): void => {
+        if (!this.handleInnerBack()) {
+          this.onBack();
+        }
+      });
+
+      Column({ space: 1 }) {
+        Text('Review')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(1);
+        Text(this.subtitleText())
+          .fontSize(11)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%');
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+
+      Text('Whitespace')
+        .fontSize(11)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.ignoreWhitespace ? IosTheme.PRIMARY_FOREGROUND : IosTheme.FOREGROUND_MUTED)
+        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+        .borderRadius(11)
+        .backgroundColor(this.ignoreWhitespace ? IosTheme.PRIMARY : IosTheme.ROW_HOVER_BG)
+        .accessibilityText(this.ignoreWhitespace ? 'Ignore whitespace: on' : 'Ignore whitespace: off')
+        .onClick((): void => {
+          this.toggleWhitespace();
+        });
+
+      Row() {
+        NativeIcon({ name: NativeIcons.REFRESH, glyphSize: 16, color: IosTheme.FOREGROUND });
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .backgroundColor(IosTheme.ROW_HOVER_BG)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .accessibilityText('Refresh diff')
+      .onClick((): void => {
+        this.reload();
+      });
+    }
+    .width('100%')
+    .height(HEADER_HEIGHT)
+    .padding({ left: 12, right: 12 })
+    .backgroundColor(IosTheme.SCREEN_BG)
+    .alignItems(VerticalAlign.Center);
+  }
+
+  @Builder
+  private Segment(label: string, value: string, selected: boolean, enabled: boolean) {
+    Text(label)
+      .fontSize(12)
+      .fontWeight(selected ? FontWeight.Bold : FontWeight.Medium)
+      .fontColor(enabled
+        ? (selected ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
+        : IosTheme.FOREGROUND_TERTIARY)
+      .opacity(enabled ? 1 : 0.45)
+      .layoutWeight(1)
+      .height(28)
+      .textAlign(TextAlign.Center)
+      .borderRadius(7)
+      .backgroundColor(selected ? IosTheme.CARD_BG : Color.Transparent)
+      .maxLines(1)
+      .accessibilityText(label)
+      .onClick((): void => {
+        if (!enabled) {
+          return;
+        }
+        this.switchMode(normalizeMode(value));
+      });
+  }
+
+  @Builder
+  private SegmentBar() {
+    Row({ space: 2 }) {
+      this.Segment('Working Tree', 'working-tree', this.mode === 'working-tree', true);
+      this.Segment('Branch', 'branch', this.mode === 'branch', true);
+      this.Segment('Thread', 'thread', this.mode === 'thread', this.canUseThreadMode());
+    }
+    .width('100%')
+    .height(32)
+    .padding(2)
+    .borderRadius(9)
+    .backgroundColor(SEGMENT_TRACK_BG)
+    .margin({ left: 16, right: 16, bottom: 8 });
+  }
+
+  @Builder
+  private SummaryBar() {
+    Row({ space: 8 }) {
+      Text(`${this.fileCount} ${this.fileCount === 1 ? 'file' : 'files'}`)
+        .fontSize(11)
+        .fontColor(IosTheme.FOREGROUND_MUTED);
+      Text(`+${formatCount(this.additions)}`)
+        .fontSize(11)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(IosTheme.EMERALD);
+      Text(`-${formatCount(this.deletions)}`)
+        .fontSize(11)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(IosTheme.DANGER_FG);
+      Blank();
+      if (this.selectedFile.length > 0) {
+        Text('All files')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.PRIMARY)
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .borderRadius(9)
+          .backgroundColor(IosTheme.ROW_HOVER_BG)
+          .accessibilityText('Show all files')
+          .onClick((): void => {
+            this.applyFilter('');
+          });
+      }
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 2, bottom: 8 })
+    .alignItems(VerticalAlign.Center);
+  }
+
+  @Builder
+  private Notice(text: string, tone: string) {
+    Text(text)
+      .fontSize(11)
+      .fontColor(tone)
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 8, bottom: 8 });
+  }
+
+  @Builder
+  private StateBlock(title: string, detail: string, showRetry: boolean) {
+    Column({ space: 8 }) {
+      if (this.loading) {
+        LoadingProgress()
+          .width(24)
+          .height(24)
+          .color(IosTheme.FOREGROUND_MUTED);
+      }
+      Text(title)
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.errorText.length > 0 ? IosTheme.DANGER_FG : IosTheme.FOREGROUND)
+        .textAlign(TextAlign.Center);
+      if (detail.length > 0) {
+        Text(detail)
+          .fontSize(12)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .textAlign(TextAlign.Center)
+          .copyOption(CopyOptions.LocalDevice);
+      }
+      if (showRetry) {
+        Button('Retry')
+          .height(32)
+          .fontSize(12)
+          .backgroundColor(IosTheme.ROW_HOVER_BG)
+          .fontColor(IosTheme.FOREGROUND)
+          .onClick((): void => {
+            this.reload();
+          });
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .justifyContent(FlexAlign.Center)
+    .padding(24);
+  }
+
+  @Builder
+  private FileRow(row: DiffListRow) {
+    Row({ space: 6 }) {
+      Text(row.badge)
+        .fontSize(9)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(IosTheme.CARD_BG)
+        .width(16)
+        .height(16)
+        .textAlign(TextAlign.Center)
+        .borderRadius(4)
+        .backgroundColor(this.selectedFile === row.filePath ? IosTheme.PRIMARY : IosTheme.FOREGROUND_TERTIARY);
+      Text(row.title)
+        .fontSize(11)
+        .fontWeight(this.selectedFile === row.filePath ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(IosTheme.FOREGROUND)
+        .fontFamily('monospace')
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis });
+      Text(row.meta)
+        .fontSize(10)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .maxLines(1);
+    }
+    .width('100%')
+    .height(FILE_ROW_HEIGHT)
+    .padding({ left: 12, right: 12 })
+    .backgroundColor(rowBackground(row.kind))
+    .alignItems(VerticalAlign.Center)
+    .accessibilityText(row.title)
+    .onClick((): void => {
+      this.applyFilter(this.selectedFile === row.filePath ? '' : row.filePath);
+    });
+  }
+
+  @Builder
+  private CodeRow(row: DiffListRow) {
+    Row({ space: 0 }) {
+      Text(row.oldLine)
+        .width(LINE_NUMBER_WIDTH)
+        .fontSize(9)
+        .fontColor(IosTheme.FOREGROUND_TERTIARY)
+        .fontFamily('monospace')
+        .textAlign(TextAlign.End)
+        .padding({ right: 4 });
+      Text(row.newLine)
+        .width(LINE_NUMBER_WIDTH)
+        .fontSize(9)
+        .fontColor(IosTheme.FOREGROUND_TERTIARY)
+        .fontFamily('monospace')
+        .textAlign(TextAlign.End)
+        .padding({ right: 4 });
+      Text(rowMarker(row.kind))
+        .width(10)
+        .fontSize(9)
+        .fontColor(rowForeground(row.kind))
+        .fontFamily('monospace')
+        .textAlign(TextAlign.Center);
+      Text(row.title)
+        .layoutWeight(1)
+        .fontSize(10)
+        .fontColor(rowForeground(row.kind))
+        .fontFamily('monospace')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .padding({ right: 8 });
+    }
+    .width('100%')
+    .height(DIFF_ROW_HEIGHT)
+    .backgroundColor(rowBackground(row.kind))
+    .alignItems(VerticalAlign.Center);
+  }
+
+  @Builder
+  private DiffList() {
+    List({ space: 0 }) {
+      LazyForEach(
+        this.rowsDataSource,
+        (row: DiffListRow) => {
+          ListItem() {
+            if (row.kind === 'file') {
+              this.FileRow(row);
+            } else {
+              this.CodeRow(row);
+            }
+          };
+        },
+        (row: DiffListRow): string => row.key,
+      );
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .edgeEffect(EdgeEffect.Spring)
+    .cachedCount(12);
+  }
+
+  build() {
+    Column() {
+      this.HeaderBar();
+      this.SegmentBar();
+      Divider()
+        .strokeWidth('1px')
+        .color(IosTheme.BORDER_SUBTLE);
+
+      if (this.errorText.length > 0 && this.rowCount === 0) {
+        this.StateBlock('Review unavailable', this.errorText, true);
+      } else if (this.loading && this.rowCount === 0) {
+        this.StateBlock('Loading diff', '', false);
+      } else if (this.rowCount === 0) {
+        this.StateBlock(
+          'No changes',
+          this.mode === 'thread'
+            ? 'This thread has no recorded turn diff yet.'
+            : 'This diff is empty.',
+          false,
+        );
+      } else {
+        this.SummaryBar();
+        if (this.selectedFile.length > 0) {
+          this.Notice(this.selectedFile, IosTheme.FOREGROUND_MUTED);
+        }
+        if (this.truncated) {
+          this.Notice('This diff was truncated by the server.', IosTheme.WARNING_FG);
+        }
+        if (this.incomplete) {
+          this.Notice('Some repositories could not be listed.', IosTheme.FOREGROUND_MUTED);
+        }
+        if (this.errorText.length > 0) {
+          this.Notice(this.errorText, IosTheme.DANGER_FG);
+        }
+        this.DiffList();
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(IosTheme.SCREEN_BG);
+  }
+}
+
+function reviewErrorText(message: string): string {
+  if (message.indexOf('not a git repository') >= 0) {
+    return 'This folder is not a git repository, so there is nothing to review.';
+  }
+  return message;
+}
