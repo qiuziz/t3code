@@ -153,6 +153,8 @@ export class PairingAuth {
     if (credential.expiresAtMs <= Date.now()) {
       return null;
     }
+    // Re-save so a legacy single-credential preference migrates into the multi-env list.
+    await this.store.save(credential);
     const isDpopBound: boolean = credential.tokenType.toLowerCase() === 'dpop';
     let signer: DpopSigner | undefined = undefined;
     if (isDpopBound) {
@@ -207,4 +209,18 @@ export class PairingAuth {
     const raw: object = await this.http.postJson(url, headers, EMPTY_BODY);
     return decodeWebSocketTicketResult(raw);
   }
+
+  async listSavedCredentials(): Promise<StoredCredential[]> {
+    return await this.store.list();
+  }
+
+  /** Switch the active saved credential and rebuild a PairedEnvironment (same as resume). */
+  async resumeSaved(environmentId: string): Promise<PairedEnvironment | null> {
+    const selected: StoredCredential | null = await this.store.setActive(environmentId);
+    if (selected === null) {
+      return null;
+    }
+    return await this.resume();
+  }
+
 }

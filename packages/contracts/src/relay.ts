@@ -16,7 +16,7 @@ import {
 } from "./baseSchemas.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 
-export const RelayAgentAwarenessPlatform = Schema.Literals(["ios", "android"]);
+export const RelayAgentAwarenessPlatform = Schema.Literals(["ios", "android", "harmonyos"]);
 export type RelayAgentAwarenessPlatform = typeof RelayAgentAwarenessPlatform.Type;
 
 export const RelayAgentAwarenessPhase = Schema.Literals([
@@ -57,14 +57,25 @@ export const RelayDeviceRegistrationRequest = Schema.Struct({
   pushToStartToken: Schema.optional(TrimmedNonEmptyString),
   preferences: RelayAgentAwarenessPreferences,
 }).check(
-  Schema.makeFilter((device) =>
-    device.platform === "ios"
-      ? device.iosMajorVersion !== undefined
-      : device.androidApiLevel !== undefined &&
+  Schema.makeFilter((device) => {
+    if (device.platform === "ios") {
+      return device.iosMajorVersion !== undefined;
+    }
+    if (device.platform === "android") {
+      return (
+        device.androidApiLevel !== undefined &&
         device.iosMajorVersion === undefined &&
         device.apsEnvironment === undefined &&
-        device.pushToStartToken === undefined,
-  ),
+        device.pushToStartToken === undefined
+      );
+    }
+    // harmonyos: AGC Push token only; no APNs fields.
+    return (
+      device.iosMajorVersion === undefined &&
+      device.apsEnvironment === undefined &&
+      device.pushToStartToken === undefined
+    );
+  }),
 );
 export type RelayDeviceRegistrationRequest = typeof RelayDeviceRegistrationRequest.Type;
 

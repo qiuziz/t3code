@@ -4,6 +4,7 @@ import {
   applyApplicationColorMode,
   readStoredColorScheme,
 } from '../pages/components/AppearancePrefs';
+import { refreshPushRegistration } from '../push/PushRegistration';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 
@@ -56,6 +57,7 @@ export default class EntryAbility extends UIAbility {
     const scheme = readStoredColorScheme();
     applyAppearanceTokens(scheme);
     applyApplicationColorMode(scheme, this.context.getApplicationContext());
+    void refreshPushRegistration(this.context);
     AppStorage.setOrCreate(APP_FOREGROUND_KEY, true);
     routePairingWant(want);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
@@ -88,6 +90,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    void refreshPushRegistration(this.context);
     const backgroundedAtMs: number = AppStorage.get<number>(BACKGROUNDED_AT_KEY) ?? 0;
     if (backgroundedAtMs > 0) {
       AppStorage.setOrCreate(LAST_BACKGROUND_MS_KEY, Date.now() - backgroundedAtMs);

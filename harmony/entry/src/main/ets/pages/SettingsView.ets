@@ -61,7 +61,7 @@ import {
   SettingsData,
   parseSettingsValues,
 } from './SettingsData';
-import {
+import { SavedEnvironmentSummary,
   SettingsListRow,
   SettingsSectionView,
   SettingsRowValues,
@@ -148,6 +148,8 @@ export struct SettingsView {
   @Prop @Watch('onProjectsChanged') projects: ProjectSummary[] = [];
   /** Archived threads the workspace owner knows about; shown on the Archive row. */
   @Prop @Watch('onProjectsChanged') archivedCount: number = 0;
+  @Prop savedEnvironments: SavedEnvironmentSummary[] = [];
+  @Prop pushStatusLabel: string = '';
 
   @State page: string = 'list';
   @State searchVisible: boolean = false;
@@ -171,9 +173,14 @@ export struct SettingsView {
   @State followUpBehavior: string = 'queue';
   @State usesLargeControls: boolean = false;
   @State colorSchemePreference: IosColorScheme = 'system';
+  @State voiceQaFixture: boolean = false;
   @StorageLink('t3AppearanceDark') appearanceDark: boolean = false;
 
   onSwitchConnection: () => void = (): void => {};
+  onSelectSavedEnvironment: (environmentId: string) => void =
+    (_environmentId: string): void => {};
+  onRemoveSavedEnvironment: (environmentId: string) => void =
+    (_environmentId: string): void => {};
   /** Opens the archived-threads destination; a no-op until the owner wires it. */
   onOpenArchive: () => void = (): void => {};
   /** The owner mirrors follow-up behavior into the composer (queue vs steer). */
@@ -193,6 +200,7 @@ export struct SettingsView {
     this.followUpBehavior = readFollowUpBehavior();
     this.usesLargeControls = AppStorage.get<boolean>(LARGE_CONTROLS_KEY) === true;
     this.colorSchemePreference = readStoredColorScheme();
+    this.voiceQaFixture = AppStorage.get<boolean>('t3VoiceQaFixture') === true;
     this.registerBackHandler((): boolean => this.handleInnerBack());
     this.rebuildSections();
     this.reload();
@@ -524,6 +532,11 @@ export struct SettingsView {
       detailRow('Platform', this.serverPlatform),
       detailRow('Protocol', this.protocolVersion > 0 ? `v${this.protocolVersion}` : ''),
       detailRow('Environment ID', this.environmentId),
+      detailRow(
+        'Push',
+        this.pushStatusLabel.length > 0 ? this.pushStatusLabel : 'Not registered yet',
+        'AGC Push token on-device. Relay delivery for harmonyos still needs a Huawei Push sender.',
+      ),
     ];
   }
 
@@ -771,9 +784,77 @@ export struct SettingsView {
     Scroll() {
       Column({ space: 22 }) {
         this.StatusStrip();
-        this.DetailCard('Connection', this.environmentRows());
+
+        Column({ space: 8 }) {
+          Text('Saved on this device')
+            .fontSize(13)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .width('100%');
+          if (this.savedEnvironments.length === 0) {
+            Text('No environments paired yet. Add one to keep several hosts and switch between them.')
+              .fontSize(14)
+              .fontColor(IosTheme.FOREGROUND_TERTIARY)
+              .width('100%');
+          } else {
+            Column({ space: 0 }) {
+              ForEach(this.savedEnvironments, (env: SavedEnvironmentSummary) => {
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Text(env.label.length > 0 ? env.label : env.httpBaseUrl)
+                      .fontSize(16)
+                      .fontColor(IosTheme.FOREGROUND)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%');
+                    Text(env.httpBaseUrl)
+                      .fontSize(12)
+                      .fontColor(IosTheme.FOREGROUND_MUTED)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%');
+                  }
+                  .layoutWeight(1)
+                  .alignItems(HorizontalAlign.Start);
+
+                  if (env.environmentId === this.environmentId) {
+                    Text('Active')
+                      .fontSize(12)
+                      .fontColor(IosTheme.PRIMARY)
+                      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                      .backgroundColor(IosTheme.SUBTLE_BG)
+                      .borderRadius(8);
+                  } else {
+                    Text('Switch')
+                      .fontSize(12)
+                      .fontColor(IosTheme.PRIMARY_FOREGROUND)
+                      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                      .backgroundColor(IosTheme.PRIMARY)
+                      .borderRadius(8)
+                      .onClick(() => {
+                        this.onSelectSavedEnvironment(env.environmentId);
+                      });
+                  }
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .onClick(() => {
+                  if (env.environmentId !== this.environmentId) {
+                    this.onSelectSavedEnvironment(env.environmentId);
+                  }
+                });
+              }, (env: SavedEnvironmentSummary): string => env.environmentId);
+            }
+            .width('100%')
+            .backgroundColor(IosTheme.CARD_BG)
+            .borderRadius(14)
+            .clip(true);
+          }
+        }
+        .width('100%');
+
+        this.DetailCard('Active connection', this.environmentRows());
         Column({ space: 10 }) {
-          Button('Switch connection')
+          Button('Add environment')
             .width('100%')
             .height(44)
             .fontSize(16)
@@ -782,7 +863,7 @@ export struct SettingsView {
             .onClick(() => {
               this.onSwitchConnection();
             });
-          Text('This client pairs with one environment at a time. Switching opens the pairing screen.')
+          Text('Pair another host without removing the ones already saved. Switching reconnects to that environment.')
             .fontSize(12)
             .fontColor(IosTheme.FOREGROUND_TERTIARY)
             .width('100%');
@@ -1238,6 +1319,15 @@ export struct SettingsView {
     Scroll() {
       Column({ space: 22 }) {
         this.DetailCard('On-device dictation', this.voiceRows());
+        SettingsToggleRow({
+          title: 'QA speech fixture',
+          subtitle: 'Feed bundled Chinese PCM into Core Speech Kit (device QA only).',
+          checked: this.voiceQaFixture,
+          onChange: (next: boolean): void => {
+            this.voiceQaFixture = next;
+            AppStorage.setOrCreate('t3VoiceQaFixture', next);
+          },
+        });
         Text('Voice input starts from the composer’s microphone button. The microphone permission is requested the first time it is used.')
           .fontSize(12)
           .fontColor(IosTheme.FOREGROUND_TERTIARY)

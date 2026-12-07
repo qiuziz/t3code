@@ -68,7 +68,7 @@ const make = Effect.gen(function* () {
     // so skip the per-user activity query otherwise.
     const liveActivityAggregate =
       input.deliveryUser.liveActivitiesEnabled &&
-      targets.some((target) => target.platform !== "android" && target.activity_push_token)
+      targets.some((target) => target.platform === "ios" && target.activity_push_token)
         ? makeAggregateState({
             activeStates: yield* rows.listForUser({ userId: input.deliveryUser.userId }),
             terminalState: input.state && isTerminalPhase(input.state) ? input.state : null,
@@ -80,6 +80,10 @@ const make = Effect.gen(function* () {
       Effect.fnUntraced(function* (target) {
         if (target.platform === "android") {
           return yield* fcmDeliveries.enqueue({ target, state: input.state });
+        }
+        if (target.platform === "harmonyos") {
+          // Token is stored; Huawei Push send path is not wired in relay yet.
+          return;
         }
         return yield* apnsDeliveries.sendForTarget({
           target,
@@ -113,6 +117,9 @@ const make = Effect.gen(function* () {
       }
       if (target.platform === "android") {
         return yield* fcmDeliveries.enqueue({ target, state: null, replay: true });
+      }
+      if (target.platform === "harmonyos") {
+        return null;
       }
       const now = yield* DateTime.now;
       const aggregate = makeAggregateState({

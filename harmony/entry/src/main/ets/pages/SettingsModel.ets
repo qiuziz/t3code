@@ -1,3 +1,11 @@
+/** One paired environment kept on-device for the Environments list. */
+export interface SavedEnvironmentSummary {
+  environmentId: string;
+  httpBaseUrl: string;
+  label: string;
+  expiresAtMs: number;
+}
+
 /**
  * Row, section and search model for the native Settings screen.
  *

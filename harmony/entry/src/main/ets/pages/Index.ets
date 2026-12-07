@@ -70,6 +70,9 @@ import { TerminalCommandChoice, ThreadTerminalView } from './ThreadTerminalView'
 import { ArchivedThreadsView } from './ArchivedThreadsView';
 import { UsageView } from './UsageView';
 import { SettingsView } from './SettingsView';
+import { SavedEnvironmentSummary } from './SettingsModel';
+import { getCachedPushRegistrationSnapshot } from '../push/PushRegistration';
+import { StoredCredential } from '../auth/CredentialStore';
 import { PullRequestProjectOption, PullRequestsView } from './PullRequestsView';
 import { WorkspaceTabsBar } from './components/WorkspaceTabsBar';
 import { sweepStalePdfPreviewCacheOnce } from './components/PdfPreviewDownload';
@@ -322,6 +325,8 @@ struct Index {
   @State terminalPendingScriptCommand: string = '';
   @State terminalPendingScriptNonce: number = 0;
   @State archiveVisible: boolean = false;
+  @State savedEnvironments: SavedEnvironmentSummary[] = [];
+  @State pushStatusLabel: string = '';
   @StorageLink('t3AppearanceEpoch') appearanceEpoch: number = 0;
   @StorageLink('t3AppearanceDark') appearanceDark: boolean = false;
   @State workspacePage: string = '';
@@ -641,6 +646,7 @@ struct Index {
       this.restoreRecentThreads(resumed);
       this.serverUrl = resumed.httpBaseUrl;
       await this.connectWithEnvironment(resumed);
+      await this.refreshSavedEnvironments();
     } catch (caught) {
       this.phase = 'failed';
       this.errorMessage = formatErrorMessage(caught as Object);
@@ -689,10 +695,12 @@ struct Index {
         this.restoreRecentThreads(env);
         this.serverUrl = env.httpBaseUrl;
         await this.connectWithEnvironment(env);
+        await this.refreshSavedEnvironments();
         return;
       }
       if (this.activeEnv !== null) {
         await this.connectWithEnvironment(this.activeEnv);
+        await this.refreshSavedEnvironments();
         return;
       }
       this.phase = 'failed';
@@ -2085,6 +2093,62 @@ struct Index {
     return this.workspacePage.length > 0 || this.selectedThreadId.length === 0 || this.isWideLayout();
   }
 
+
+  private async refreshSavedEnvironments(): Promise<void> {
+    try {
+      const auth = this.ensureAuthServices();
+      const creds: StoredCredential[] = await auth.listSavedCredentials();
+      const rows: SavedEnvironmentSummary[] = [];
+      for (let i = 0; i < creds.length; i++) {
+        const c: StoredCredential = creds[i];
+        let host: string = c.httpBaseUrl;
+        try {
+          // strip scheme for compact label
+          host = c.httpBaseUrl.replace('https://', '').replace('http://', '');
+          while (host.endsWith('/')) {
+            host = host.substring(0, host.length - 1);
+          }
+        } catch (_e) {
+        }
+        rows.push({
+          environmentId: c.environmentId,
+          httpBaseUrl: c.httpBaseUrl,
+          label: (c.label !== undefined && c.label.length > 0) ? c.label : host,
+          expiresAtMs: c.expiresAtMs,
+        });
+      }
+      this.savedEnvironments = rows;
+    } catch (_caught) {
+      this.savedEnvironments = [];
+    }
+    const push = getCachedPushRegistrationSnapshot();
+    this.pushStatusLabel = push.message;
+  }
+
+  private async handleSelectSavedEnvironment(environmentId: string): Promise<void> {
+    if (this.activeEnv !== null && this.activeEnv.environmentId === environmentId) {
+      return;
+    }
+    try {
+      const auth = this.ensureAuthServices();
+      const env = await auth.resumeSaved(environmentId);
+      if (env === null) {
+        this.errorMessage = 'That saved environment is no longer available.';
+        return;
+      }
+      this.setActiveEnvironment(env);
+      this.restoreRecentThreads(env);
+      this.serverUrl = env.httpBaseUrl;
+      this.showConnectView = false;
+      await this.connectWithEnvironment(env);
+      await this.refreshSavedEnvironments();
+    } catch (caught) {
+      this.phase = 'failed';
+      this.errorMessage = formatErrorMessage(caught as Object);
+      this.statusMessage = 'Failed to switch environment';
+    }
+  }
+
   private handleSwitchConnection(): void {
     this.flushRecentThreads();
     this.teardownSession();
@@ -2233,8 +2297,13 @@ struct Index {
                   onUsesLargeControlsChange: (large: boolean): void => {
                     this.usesLargeControlsPref = large;
                   },
+                  savedEnvironments: this.savedEnvironments,
+                  pushStatusLabel: this.pushStatusLabel,
                   onSwitchConnection: (): void => {
                     this.handleSwitchConnection();
+                  },
+                  onSelectSavedEnvironment: (environmentId: string): void => {
+                    void this.handleSelectSavedEnvironment(environmentId);
                   },
                   registerBackHandler: (handler: (() => boolean) | null): void => {
                     this.settingsBackHandler = handler;
@@ -3080,6 +3149,9 @@ struct Index {
           canCompose: this.phase === 'connected' && !this.creatingThread,
           onSelect: (page: string): void => {
             this.workspacePage = page;
+            if (page === 'settings') {
+              void this.refreshSavedEnvironments();
+            }
           },
           onCompose: (): void => {
             void this.handleCreateThread();
