@@ -1159,6 +1159,67 @@ export struct MessageAttachmentImage {
   }
 }
 
+
+/** Mirrors packages/client-runtime resolveUserMessagePresentation for Agent/Automation pills. */
+interface UserMessagePresentation {
+  text: string;
+  /** '' | automation | agent | t3code */
+  attribution: string;
+  scheduledTaskId: string;
+}
+
+const LEGACY_AUTOMATION_PREFIX: RegExp = /^\[Triggered by schedule task: [^\r\n]+\]\r?\n\r?\n/;
+
+function resolveUserMessagePresentation(message: ThreadMessage | null): UserMessagePresentation {
+  const empty: UserMessagePresentation = { text: '', attribution: '', scheduledTaskId: '' };
+  if (message === null || message.role !== 'user') {
+    return empty;
+  }
+  const text: string = message.text;
+  const scheduled: string = message.scheduledTaskId !== undefined ? message.scheduledTaskId : '';
+  if (scheduled.length > 0) {
+    return { text: text, attribution: 'automation', scheduledTaskId: scheduled };
+  }
+  const legacyMatch: RegExpMatchArray | null = text.match(LEGACY_AUTOMATION_PREFIX);
+  const createdBy: string = message.createdBy !== undefined ? message.createdBy : '';
+  if (legacyMatch !== null && (createdBy === 'agent' || message.id.indexOf('scheduled-task-message:') === 0)) {
+    return {
+      text: text.substring(legacyMatch[0].length),
+      attribution: 'automation',
+      scheduledTaskId: '',
+    };
+  }
+  if (createdBy !== 'agent') {
+    return { text: text, attribution: '', scheduledTaskId: '' };
+  }
+  const source: string = message.creationSource !== undefined ? message.creationSource : '';
+  return {
+    text: text,
+    attribution: source === 'server' ? 't3code' : 'agent',
+    scheduledTaskId: '',
+  };
+}
+
+function attributionPillLabel(attribution: string): string {
+  if (attribution === 'automation') {
+    return 'Automation';
+  }
+  if (attribution === 't3code') {
+    return 'T3 Code';
+  }
+  return 'Agent';
+}
+
+function attributionSummary(text: string): string {
+  const trimmed: string = text.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const lineBreak: number = trimmed.indexOf('\n');
+  const first: string = lineBreak >= 0 ? trimmed.substring(0, lineBreak) : trimmed;
+  return first.length > 48 ? `${first.substring(0, 48)}…` : first;
+}
+
 @Component
 export struct UserMessageBubble {
   @Prop message: ThreadMessage | null = null;
@@ -1166,8 +1227,17 @@ export struct UserMessageBubble {
   resolveAttachmentUrl: AttachmentUrlResolver | null = null;
   /** Opens one attachment in the preview layer. */
   onOpenAttachment: ((attachment: ThreadAttachment) => void) | null = null;
+  @State private attributionExpanded: boolean = false;
+
+  private presentation(): UserMessagePresentation {
+    return resolveUserMessagePresentation(this.message);
+  }
 
   private messageText(): string {
+    const presented: UserMessagePresentation = this.presentation();
+    if (presented.attribution.length > 0) {
+      return presented.text;
+    }
     return this.message !== null ? this.message.text : '';
   }
 
@@ -1285,71 +1355,136 @@ export struct UserMessageBubble {
       Row() {
         Blank();
         Column({ space: 6 }) {
-          if (this.imageAttachments().length > 0) {
-            this.AttachmentImages();
-          }
-          if (this.fileAttachments().length > 0) {
-            Column({ space: 4 }) {
-              ForEach(this.fileAttachments(), (item: ThreadAttachment) => {
-                MessageAttachmentFileCard({
-                  attachment: item,
-                  onOpenAttachment: this.onOpenAttachment,
-                });
-              }, (item: ThreadAttachment, index: number): string => `${index}:${item.id}:${item.name}`);
+          if (this.presentation().attribution.length > 0) {
+            Column({ space: 0 }) {
+              Row({ space: 6 }) {
+                SymbolGlyph(this.presentation().attribution === 'automation'
+                  ? $r('sys.symbol.clock')
+                  : $r('sys.symbol.text_bubble_left_2'))
+                  .fontSize(14)
+                  .fontColor([IosTheme.AGENT_PILL_FG_MUTED]);
+                Text(attributionPillLabel(this.presentation().attribution))
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(IosTheme.AGENT_PILL_FG_MUTED)
+                  .maxLines(1);
+                Text(attributionSummary(this.messageText()))
+                  .fontSize(14)
+                  .fontColor(IosTheme.AGENT_PILL_FG)
+                  .layoutWeight(1)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                SymbolGlyph(this.attributionExpanded
+                  ? $r('sys.symbol.chevron_up')
+                  : $r('sys.symbol.chevron_down'))
+                  .fontSize(12)
+                  .fontColor([IosTheme.AGENT_PILL_FG_MUTED]);
+              }
+              .width('100%')
+              .constraintSize({ minHeight: 40 })
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .alignItems(VerticalAlign.Center)
+              .onClick((): void => {
+                this.attributionExpanded = !this.attributionExpanded;
+              });
+              if (this.attributionExpanded) {
+                Column({ space: 6 }) {
+                  if (this.imageAttachments().length > 0) {
+                    this.AttachmentImages();
+                  }
+                  if (this.fileAttachments().length > 0) {
+                    Column({ space: 4 }) {
+                      ForEach(this.fileAttachments(), (item: ThreadAttachment) => {
+                        MessageAttachmentFileCard({
+                          attachment: item,
+                          onOpenAttachment: this.onOpenAttachment,
+                        });
+                      }, (item: ThreadAttachment, index: number): string => `${index}:${item.id}:${item.name}`);
+                    }
+                    .width('100%');
+                  }
+                  if (this.messageText().length > 0) {
+                    Text(this.messageText())
+                      .fontSize(15)
+                      .fontColor(IosTheme.AGENT_PILL_FG)
+                      .width('100%');
+                  }
+                }
+                .padding({ left: 14, right: 14, bottom: 10 })
+                .width('100%');
+              }
             }
-            .width(ATTACHMENT_CARD_WIDTH)
-            .alignItems(HorizontalAlign.Start);
-          }
-          if (this.messageText().length > 0) {
-            Text(this.messageText())
-              .fontSize(15)
-              .lineHeight(22)
-              .fontColor(IosTheme.USER_BUBBLE_FG)
-              .copyOption(CopyOptions.LocalDevice);
+            .width('85%')
+            .borderRadius(20)
+            .backgroundColor(IosTheme.AGENT_PILL_BG)
+            .alignItems(HorizontalAlign.Start)
+            .accessibilityText(`${attributionPillLabel(this.presentation().attribution)} ${attributionSummary(this.messageText())}`);
+          } else {
+            if (this.imageAttachments().length > 0) {
+              this.AttachmentImages();
+            }
+            if (this.fileAttachments().length > 0) {
+              Column({ space: 4 }) {
+                ForEach(this.fileAttachments(), (item: ThreadAttachment) => {
+                  MessageAttachmentFileCard({
+                    attachment: item,
+                    onOpenAttachment: this.onOpenAttachment,
+                  });
+                }, (item: ThreadAttachment, index: number): string => `${index}:${item.id}:${item.name}`);
+              }
+              .width(ATTACHMENT_CARD_WIDTH);
+            }
+            if (this.messageText().length > 0) {
+              Text(this.messageText())
+                .fontSize(16)
+                .fontColor(IosTheme.USER_BUBBLE_FG)
+                .width('100%');
+            }
+            if (this.isPending()) {
+              Text('Sending…')
+                .fontSize(12)
+                .fontColor(IosTheme.FOREGROUND_MUTED);
+            }
           }
         }
-        .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-        .constraintSize({ maxWidth: '80%' })
-        .borderRadius(18)
-        .backgroundColor(IosTheme.USER_BUBBLE_BG)
+        .constraintSize({ maxWidth: '85%' })
+        .padding(this.presentation().attribution.length > 0
+          ? { left: 0, right: 0, top: 0, bottom: 0 }
+          : { left: 14, right: 14, top: 10, bottom: 10 })
+        .borderRadius(20)
+        .backgroundColor(this.presentation().attribution.length > 0
+          ? Color.Transparent
+          : IosTheme.USER_BUBBLE_BG)
         .alignItems(HorizontalAlign.Start);
       }
       .width('100%');
 
-      if (this.isPending() || this.timeLabel().length > 0) {
+      if (this.presentation().attribution.length === 0 || this.attributionExpanded) {
         Row({ space: 8 }) {
           Blank();
-          if (this.isPending()) {
-            Text('Sending…')
-              .fontSize(11)
-              .fontColor(IosTheme.FOREGROUND_MUTED);
-          }
           if (this.timeLabel().length > 0) {
             Text(this.timeLabel())
               .fontSize(11)
               .fontColor(IosTheme.FOREGROUND_MUTED);
-            Row() {
-              SymbolGlyph($r('sys.symbol.doc_filled_on_doc'))
-                .fontSize(14)
-                .fontColor([IosTheme.FOREGROUND_MUTED]);
-            }
-            .width(24)
-            .height(24)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-            .accessibilityText('Copy message')
-            .onClick(() => {
-              this.copyMessage().catch(() => {});
-            });
+          }
+          if (this.messageText().length > 0) {
+            Text('Copy')
+              .fontSize(11)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .onClick((): void => {
+                void this.copyMessage();
+              });
           }
         }
         .width('100%')
-        .padding({ right: 2 });
+        .padding({ right: 4 });
       }
     }
     .width('100%')
-    .padding({ top: 2, bottom: 4 });
+    .alignItems(HorizontalAlign.End)
+    .padding({ left: 12, right: 12, top: 4, bottom: 4 });
   }
+
 }
 
 @Component

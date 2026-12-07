@@ -1512,78 +1512,46 @@ export struct ThreadView {
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start);
 
-          if (this.supportsFiles) {
-            Row({ space: 8 }) {
-              if (this.canOpenTerminal) {
-                ThreadHeaderTerminalButton({
-                  canOpenTerminal: this.canOpenTerminal,
-                  canOperate: this.canOpenTerminal && this.canOperateThread && !this.disconnected,
-                  projectScripts: this.projectScripts,
-                  terminalSessions: this.terminalSessions,
-                  activeTerminalId: this.activeTerminalId,
-                  onOpenTerminal: (terminalId: string): void => {
-                    this.onOpenTerminalSession(terminalId);
-                  },
-                  onOpenNewTerminal: (): void => {
-                    this.onOpenNewTerminal();
-                  },
-                  onRunProjectScript: (script: ProjectScriptView): void => {
-                    this.onRunProjectScript(script);
-                  },
-                });
-              }
-              ThreadHeaderActions({
-                workspaceRoot: this.threadWorkspaceRoot,
-                connectionEpoch: this.connectionEpoch,
-                branchLabel: this.threadBranch,
-                canOpenFiles: this.supportsFiles,
-                filesVisible: this.filesVisible,
-                canOpenTerminal: false,
-                canOpenReview: this.canOpenReview,
-                threadId: this.threadId,
-                projectId: this.projectId,
-                headerStore: this.threadHeaderStore,
-                resolveHeaderStore: (): ThreadHeaderStore | null => this.resolveThreadHeaderStore(),
-                onOpenFiles: (): void => {
-                  this.onOpenFiles();
-                },
-                onOpenReview: (): void => {
-                  this.onOpenReview('working-tree');
-                },
-                onOpenPullRequest: (url: string): void => {
-                  this.onOpenPullRequest(url);
-                },
-              });
-            }
-          } else {
-            Row() {
-              this.ComposeIcon();
-            }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor(IosTheme.ROW_HOVER_BG)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-            .accessibilityText('New thread')
-            .onClick(() => {
-              this.onCreateThread();
+          // iOS ThreadHeader: terminal / git / Files capsule (not Compose+⋯).
+          Row({ space: 8 }) {
+            ThreadHeaderTerminalButton({
+              canOpenTerminal: this.canOpenTerminal,
+              canOperate: this.canOpenTerminal && this.canOperateThread && !this.disconnected,
+              projectScripts: this.projectScripts,
+              terminalSessions: this.terminalSessions,
+              activeTerminalId: this.activeTerminalId,
+              onOpenTerminal: (terminalId: string): void => {
+                this.onOpenTerminalSession(terminalId);
+              },
+              onOpenNewTerminal: (): void => {
+                this.onOpenNewTerminal();
+              },
+              onRunProjectScript: (script: ProjectScriptView): void => {
+                this.onRunProjectScript(script);
+              },
             });
-
-            Row() {
-              Text('···')
-                .fontSize(18)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(IosTheme.FOREGROUND);
-            }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor(IosTheme.ROW_HOVER_BG)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-            .accessibilityText('Thread options')
-            .bindMenu(this.buildMoreMenu());
+            ThreadHeaderActions({
+              workspaceRoot: this.threadWorkspaceRoot,
+              connectionEpoch: this.connectionEpoch,
+              branchLabel: this.threadBranch,
+              canOpenFiles: this.supportsFiles,
+              filesVisible: this.filesVisible,
+              canOpenTerminal: false,
+              canOpenReview: this.canOpenReview,
+              threadId: this.threadId,
+              projectId: this.projectId,
+              headerStore: this.threadHeaderStore,
+              resolveHeaderStore: (): ThreadHeaderStore | null => this.resolveThreadHeaderStore(),
+              onOpenFiles: (): void => {
+                this.onOpenFiles();
+              },
+              onOpenReview: (): void => {
+                this.onOpenReview('working-tree');
+              },
+              onOpenPullRequest: (url: string): void => {
+                this.onOpenPullRequest(url);
+              },
+            });
           }
         }
         .padding({ left: 12, right: 14, top: 6, bottom: 6 })

@@ -23,6 +23,10 @@ export class IosTheme {
 
   static readonly USER_BUBBLE_BG: string = '#EFEFF1';
   static readonly USER_BUBBLE_FG: string = '#27272A';
+  /** iOS pink/purple theme user-bubble for Agent/Automation pills. */
+  static readonly AGENT_PILL_BG: string = '#F7DEF2';
+  static readonly AGENT_PILL_FG: string = '#492C61';
+  static readonly AGENT_PILL_FG_MUTED: string = '#492C61C7';
 
   static readonly COMPOSER_PANEL_BG: string = '#E0FCFCFC';
   static readonly COMPOSER_SURFACE_BG: string = '#F0F4F4F5';

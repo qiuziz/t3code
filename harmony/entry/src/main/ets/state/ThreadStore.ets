@@ -155,6 +155,14 @@ export interface ThreadMessage {
   /** When the message last changed; absent on optimistic sends. */
   updatedAt?: string;
   pending: boolean;
+  /** Wire actor: user | agent. */
+  createdBy?: string;
+  /** Wire creation source: mobile | server | ... */
+  creationSource?: string;
+  /** Scheduled automation task id when the prompt was not typed by a human. */
+  scheduledTaskId?: string;
+  /** Agent sender thread id for nested/subagent attributions. */
+  senderThreadId?: string;
   /** Official turn-item type for a work row (`command_execution`, `dynamic_tool`, ...). */
   itemType?: string;
   /** The thread the turn item belongs to; inherited rows read from their source thread. */
@@ -630,6 +638,10 @@ interface RawConversationMessage {
   updatedAt?: string;
   runId?: string | null;
   attachments?: object[];
+  createdBy?: string;
+  creationSource?: string;
+  scheduledTaskId?: string;
+  senderThreadId?: string;
 }
 
 /** `packages/contracts` ChatAttachment, as the wire carries it. */
@@ -646,6 +658,10 @@ interface RawFailureInfo {
 }
 
 interface RawTurnItem {
+  createdBy?: string;
+  creationSource?: string;
+  scheduledTaskId?: string;
+  senderThreadId?: string;
   id?: string;
   threadId?: string;
   type?: string;
@@ -1017,6 +1033,32 @@ function compareIsoDesc(left: string, right: string): number {
   return right > left ? 1 : -1;
 }
 
+
+function readOptionalStringField(raw: Object, key: string): string {
+  const record: Record<string, Object> = raw as Record<string, Object>;
+  const value: Object | undefined = record[key];
+  return typeof value === 'string' ? value as string : '';
+}
+
+function applyMessageAttribution(target: ThreadMessage, raw: Object): void {
+  const createdBy: string = readOptionalStringField(raw, 'createdBy');
+  if (createdBy.length > 0) {
+    target.createdBy = createdBy;
+  }
+  const creationSource: string = readOptionalStringField(raw, 'creationSource');
+  if (creationSource.length > 0) {
+    target.creationSource = creationSource;
+  }
+  const scheduledTaskId: string = readOptionalStringField(raw, 'scheduledTaskId');
+  if (scheduledTaskId.length > 0) {
+    target.scheduledTaskId = scheduledTaskId;
+  }
+  const senderThreadId: string = readOptionalStringField(raw, 'senderThreadId');
+  if (senderThreadId.length > 0) {
+    target.senderThreadId = senderThreadId;
+  }
+}
+
 function normalizeMessageRole(raw: string | undefined): ThreadMessageRole {
   if (raw === 'user' || raw === 'assistant' || raw === 'system' || raw === 'reasoning') {
     return raw;
@@ -1361,6 +1403,7 @@ function extractTurnItemAsMessage(
     if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
       message.runId = rawItem.runId;
     }
+    applyMessageAttribution(message, rawItem);
     const attachments: ThreadAttachment[] = toThreadAttachments(rawItem.attachments);
     if (attachments.length > 0) {
       message.attachments = attachments;
@@ -4211,28 +4254,38 @@ export class ThreadStore {
       if (typeof m.id !== 'string' || m.id.length === 0) {
         continue;
       }
-      if (!this.messageMap.has(m.id)) {
-        const role: ThreadMessageRole = normalizeMessageRole(m.role);
-        const streaming: boolean = m.streaming === true;
-        const pending: boolean = role === 'user' ? false : streaming;
-        const messageCreatedAt: string = typeof m.createdAt === 'string' ? m.createdAt : '';
-        const message: ThreadMessage = {
-          id: m.id,
-          role: role,
-          text: typeof m.text === 'string' ? m.text : '',
-          createdAt: messageCreatedAt,
-          updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : messageCreatedAt,
-          pending: pending,
-        };
-        if (typeof m.runId === 'string' && m.runId.length > 0) {
-          message.runId = m.runId;
+      const existing: ThreadMessage | undefined = this.messageMap.get(m.id);
+      if (existing !== undefined) {
+        // Turn items land first without attribution; merge actor fields from the
+        // conversation message so Agent/Automation pills can render.
+        applyMessageAttribution(existing, m);
+        if ((existing.text.length === 0) && typeof m.text === 'string' && m.text.length > 0) {
+          existing.text = m.text;
         }
-        const attachments: ThreadAttachment[] = toThreadAttachments(m.attachments);
-        if (attachments.length > 0) {
-          message.attachments = attachments;
-        }
-        this.upsertMessage(message);
+        this.upsertMessage(existing);
+        continue;
       }
+      const role: ThreadMessageRole = normalizeMessageRole(m.role);
+      const streaming: boolean = m.streaming === true;
+      const pending: boolean = role === 'user' ? false : streaming;
+      const messageCreatedAt: string = typeof m.createdAt === 'string' ? m.createdAt : '';
+      const message: ThreadMessage = {
+        id: m.id,
+        role: role,
+        text: typeof m.text === 'string' ? m.text : '',
+        createdAt: messageCreatedAt,
+        updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : messageCreatedAt,
+        pending: pending,
+      };
+      if (typeof m.runId === 'string' && m.runId.length > 0) {
+        message.runId = m.runId;
+      }
+      applyMessageAttribution(message, m);
+      const attachments: ThreadAttachment[] = toThreadAttachments(m.attachments);
+      if (attachments.length > 0) {
+        message.attachments = attachments;
+      }
+      this.upsertMessage(message);
     }
 
     for (let i: number = 0; i < pendingOptimistic.length; i++) {
@@ -4288,6 +4341,7 @@ export class ThreadStore {
       if (typeof msg.runId === 'string' && msg.runId.length > 0) {
         eventMessage.runId = msg.runId;
       }
+      applyMessageAttribution(eventMessage, msg);
       const eventAttachments: ThreadAttachment[] = toThreadAttachments(msg.attachments);
       if (eventAttachments.length > 0) {
         eventMessage.attachments = eventAttachments;

@@ -378,25 +378,29 @@ export struct ThreadHeaderActions {
       .accessibilityText('Git controls')
       .bindMenu(this.GitMenu);
 
-      if (this.canOpenFiles) {
-        Row() {
-          NativeIcon({
-            name: NativeIcons.FOLDER,
-            glyphSize: 18,
-            color: this.filesVisible ? IosTheme.PRIMARY : IosTheme.FOREGROUND,
-          });
-        }
-        .width(40)
-        .height(40)
-        .borderRadius(20)
-        .backgroundColor(IosTheme.ROW_HOVER_BG)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .accessibilityText('Files')
-        .onClick((): void => {
-          this.onOpenFiles();
+      Row() {
+        NativeIcon({
+          name: NativeIcons.FOLDER,
+          glyphSize: 18,
+          color: !this.canOpenFiles
+            ? IosTheme.FOREGROUND_MUTED
+            : (this.filesVisible ? IosTheme.PRIMARY : IosTheme.FOREGROUND),
         });
       }
+      .width(40)
+      .height(40)
+      .borderRadius(20)
+      .backgroundColor(IosTheme.ROW_HOVER_BG)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .opacity(this.canOpenFiles ? 1 : 0.55)
+      .accessibilityText('Files')
+      .onClick((): void => {
+        if (!this.canOpenFiles) {
+          return;
+        }
+        this.onOpenFiles();
+      });
     }
     .bindSheet($$this.sheetVisible, this.GitSheetBuilder(), {
       height: SheetSize.LARGE,

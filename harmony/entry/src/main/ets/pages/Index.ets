@@ -1,3 +1,4 @@
+import { IosTheme } from './components/IosTheme';
 import { display, KeyboardAvoidMode } from '@kit.ArkUI';
 import { EnvironmentApi } from '../net/EnvironmentApi';
 import { randomUuidV4 } from '../net/Crypto';
@@ -270,6 +271,8 @@ struct Index {
   @State threads: ThreadSummary[] = [];
   @State archivedThreads: ThreadSummary[] = [];
   @State selectedThreadId: string = '';
+  /** Phone: half-width thread list overlay on the open thread (iOS drawer). */
+  @State sidebarDrawerOpen: boolean = false;
   @State selectedThreadTitle: string = 'Thread';
   @State selectedThreadProjectId: string = '';
   @State selectedThreadProjectTitle: string = '';
@@ -1136,6 +1139,7 @@ struct Index {
 
   private leaveThread(): void {
     this.threadSelectionGeneration += 1;
+    this.sidebarDrawerOpen = false;
     this.selectedThreadId = '';
     this.selectedThreadProjectId = '';
     this.selectedThreadProjectRoot = '';
@@ -1175,8 +1179,10 @@ struct Index {
 
   private async handleSelectThread(threadId: string): Promise<void> {
     if (threadId === this.selectedThreadId) {
+      this.sidebarDrawerOpen = false;
       return;
     }
+    this.sidebarDrawerOpen = false;
     this.threadSelectionGeneration += 1;
     const generation: number = this.threadSelectionGeneration;
     this.errorMessage = '';
@@ -2689,6 +2695,7 @@ struct Index {
           .height('100%')
         } else {
           GridCol({ span: 12 }) {
+            Stack({ alignContent: Alignment.Start }) {
             if (this.selectedThreadId.length > 0) {
               ThreadView({
                 environmentId: this.activeEnv?.environmentId ?? '',
@@ -2771,7 +2778,11 @@ struct Index {
                   this.threadViewBackHandler = handler;
                 },
                 onBack: (): void => {
-                  this.leaveThread();
+                  if (this.sidebarDrawerOpen) {
+                    this.leaveThread();
+                  } else {
+                    this.sidebarDrawerOpen = true;
+                  }
                 },
                 onPickMedia: (): Promise<void> => this.handlePickAttachments('thread', 'media'),
                 onPickFiles: (): Promise<void> => this.handlePickAttachments('thread', 'files'),
@@ -2952,6 +2963,93 @@ struct Index {
                 },
               });
             }
+
+            if (this.selectedThreadId.length > 0 && this.sidebarDrawerOpen) {
+              Column()
+                .width('100%')
+                .height('100%')
+                .backgroundColor('#52000000')
+                .onClick((): void => {
+                  this.sidebarDrawerOpen = false;
+                });
+              Column() {
+                ThreadList({
+                  hasMore: this.shellHasMore,
+                  pane: 'sidebar',
+                  bottomInset: 12,
+                  onLoadMore: (): void => {
+                    this.handleLoadMoreThreads();
+                  },
+                  threads: this.threads,
+                  selectedThreadId: this.selectedThreadId,
+                  isSynchronized: this.shellSynchronized,
+                  disconnected: this.phase !== 'connected',
+                  errorMessage: this.errorMessage,
+                  creating: this.creatingThread,
+                  fallbackHostLabel: this.environmentLabel(),
+                  unsentDrafts: this.unsentTaskDrafts,
+                  onSelectThread: (threadId: string): void => {
+                    void this.handleSelectThread(threadId);
+                  },
+                  onCreateThread: (): void => {
+                    this.sidebarDrawerOpen = false;
+                    this.handleCreateThread();
+                  },
+                  onSwitchConnection: (): void => {
+                    this.sidebarDrawerOpen = false;
+                    this.handleSwitchConnection();
+                  },
+                  onResumeUnsentDraft: (draft: UnsentTaskDraft): void => {
+                    this.sidebarDrawerOpen = false;
+                    void this.handleResumeUnsentDraft(draft);
+                  },
+                  onDiscardUnsentDraft: (draftId: string): void => {
+                    this.handleDiscardUnsentDraft(draftId);
+                  },
+                  onPinThread: (threadId: string): void => {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.pinThread(threadId));
+                  },
+                  onUnpinThread: (threadId: string): void => {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unpinThread(threadId));
+                  },
+                  onSettleThread: (threadId: string): void => {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.settleThread(threadId));
+                  },
+                  onUnsettleThread: (threadId: string): void => {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
+                  },
+                  onSnoozeThread: (threadId: string, isoUntil: string): void => {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(threadId, isoUntil));
+                  },
+                  onUnsnoozeThread: (threadId: string): void => {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
+                  },
+                  onMarkUnread: (threadId: string): void => {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.markThreadUnread(threadId));
+                  },
+                  onRenameThread: (threadId: string, title: string): void => {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.renameThread(threadId, title));
+                  },
+                  onRegenerateTitle: (threadId: string): void => {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.regenerateThreadTitle(threadId));
+                  },
+                  onArchiveThread: (threadId: string): void => {
+                    this.handleArchiveThreadAction(threadId);
+                  },
+                  onDeleteThread: (threadId: string): void => {
+                    this.handleDeleteThreadAction(threadId);
+                  },
+                });
+              }
+              .width('78%')
+              .height('100%')
+              .backgroundColor(IosTheme.DRAWER_BG)
+              .shadow({ radius: 18, color: '#33000000', offsetX: 2, offsetY: 0 })
+              .zIndex(20);
+            }
+            }
+            .width('100%')
+            .height('100%')
           }
           .height('100%')
         }

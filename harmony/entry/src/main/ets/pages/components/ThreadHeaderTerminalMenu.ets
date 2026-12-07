@@ -242,6 +242,19 @@ export struct ThreadHeaderTerminalButton {
           this.openActiveSession();
         });
       }
+    } else {
+      // Keep the iOS capsule slot even before a workspace root is ready.
+      Row() {
+        NativeIcon({ name: NativeIcons.TERMINAL, glyphSize: 18, color: IosTheme.FOREGROUND_MUTED });
+      }
+      .width(40)
+      .height(40)
+      .borderRadius(20)
+      .backgroundColor(IosTheme.ROW_HOVER_BG)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .opacity(0.55)
+      .accessibilityText('Terminal unavailable');
     }
   }
 }
