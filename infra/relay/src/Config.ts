@@ -60,6 +60,10 @@ export class RelayConfiguration extends Context.Service<
     readonly relayIssuer: string;
     readonly apns: ApnsCredentials | null;
     readonly fcmServiceAccount?: Redacted.Redacted<string>;
+    /** AGC Push Kit service-account JSON (local/env only; never log contents). */
+    readonly agcPushServiceAccount?: Redacted.Redacted<string>;
+    /** AGC project id for Push Kit v3 send URL. */
+    readonly agcPushProjectId?: string;
     readonly clerkSecretKey: Redacted.Redacted<string>;
     readonly clerkPublishableKey: string;
     readonly clerkJwtAudience: string;

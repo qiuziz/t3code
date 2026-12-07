@@ -1514,6 +1514,122 @@ export function pullRequestLabelColor(color: string): string {
   return hex.length === 6 && /^[0-9a-fA-F]{6}$/.test(hex) ? `#${hex}` : '';
 }
 
+
+/** Device QA only: inject one clickable PR when AppStorage t3PrQaFixture is true. */
+const PR_QA_FIXTURE_NUMBER: number = 9001;
+const PR_QA_FIXTURE_PROJECT: string = 'qa-fixture';
+const PR_QA_FIXTURE_REPO: string = 'qiuz/t3code-qa-fixture';
+
+function isPrQaFixtureEnabled(): boolean {
+  try {
+    return AppStorage.get<boolean>('t3PrQaFixture') === true;
+  } catch (_caught) {
+    return false;
+  }
+}
+
+function makePrQaFixtureEntry(): PullRequestEntryView {
+  const now: string = new Date().toISOString();
+  return {
+    provider: 'github',
+    host: 'github.com',
+    projectId: PR_QA_FIXTURE_PROJECT,
+    projectTitle: 'QA Fixture',
+    repository: PR_QA_FIXTURE_REPO,
+    number: PR_QA_FIXTURE_NUMBER,
+    title: 'R10 QA: Harmony PR write path',
+    url: 'https://github.com/qiuz/t3code-qa-fixture/pull/9001',
+    author: { login: 'qiuz', avatarUrl: '', isBot: false },
+    headBranch: 'feat-harmony-pr-fixture',
+    baseBranch: 'main',
+    state: 'open',
+    isDraft: false,
+    mergeability: 'mergeable',
+    additions: 12,
+    deletions: 3,
+    createdAt: now,
+    updatedAt: now,
+    viewerReviewRequested: true,
+    labels: [{ name: 'qa-fixture', color: '5319E7' }],
+    reviewDecision: 'review-required',
+    checksState: 'passing',
+    visibility: 'private',
+    stackPosition: 0,
+    stackSize: 0,
+  };
+}
+
+function makePrQaFixtureDetail(entry: PullRequestEntryView): PullRequestDetailData {
+  return {
+    provider: entry.provider,
+    projectId: entry.projectId,
+    projectTitle: entry.projectTitle,
+    workspaceRoot: '',
+    repository: entry.repository,
+    number: entry.number,
+    title: entry.title,
+    body: 'Isolated QA fixture for Harmony review/comment write-path screenshots. Not a real forge PR.',
+    url: entry.url,
+    author: entry.author,
+    state: entry.state,
+    isDraft: entry.isDraft,
+    mergeability: entry.mergeability,
+    baseComparison: 'up-to-date',
+    behindBy: 0,
+    additions: entry.additions,
+    deletions: entry.deletions,
+    changedFiles: 2,
+    headBranch: entry.headBranch,
+    baseBranch: entry.baseBranch,
+    headSha: 'fixtureheadsha0001',
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+    mergedAt: '',
+    closedAt: '',
+    autoMergeEnabled: 'false',
+    autoMergeMethod: '',
+    workflowApprovalsRequired: 0,
+    visibility: entry.visibility,
+    reviewers: [],
+    labels: entry.labels,
+    checks: [{ name: 'ci', status: 'success', description: 'fixture', required: true, placeholder: false }],
+    capabilities: {
+      diff: true,
+      comment: true,
+      actions: [],
+      mergeMethods: [],
+      updateMethods: [],
+      deleteBranch: false,
+      reviewVerdicts: ['comment', 'approve', 'request-changes'],
+      canReplyToThreads: true,
+      canResolveThreads: false,
+      canRequestReviewers: false,
+      canEditDescription: false,
+      canSetLabels: false,
+    },
+    viewerPermissions: {
+      actions: [],
+      comment: true,
+      resolve: false,
+      verdicts: ['comment', 'approve', 'request-changes'],
+      requestReviewers: false,
+      updateMethods: [],
+    },
+    mergeCapabilities: { merge: false, squash: false, rebase: false, fastForward: false },
+    comments: [],
+    commentCount: 0,
+    commentsTruncated: false,
+    reviewThreads: [],
+    commits: [{ oid: 'fixtureheadsha0001', messageHeadline: 'fixture commit', committedDate: entry.createdAt, author: 'qiuz' }],
+  };
+}
+
+function isPrQaFixtureRef(ref: PullRequestRefInput): boolean {
+  return ref.projectId === PR_QA_FIXTURE_PROJECT &&
+    ref.repository === PR_QA_FIXTURE_REPO &&
+    ref.number === PR_QA_FIXTURE_NUMBER;
+}
+
 export class PullRequestsStore {
   private readonly client: RpcClient;
   private entries: PullRequestEntryView[] = [];
@@ -1640,7 +1756,11 @@ export class PullRequestsStore {
         return;
       }
       const page: PullRequestListPage = parsePullRequestListResult(raw);
-      this.entries = page.entries;
+      let entries: PullRequestEntryView[] = page.entries;
+      if (isPrQaFixtureEnabled() && entries.length === 0) {
+        entries = [makePrQaFixtureEntry()];
+      }
+      this.entries = entries;
       this.viewers = page.viewers;
       this.providers = page.providers;
       this.projectErrors = page.errors;
@@ -1649,13 +1769,18 @@ export class PullRequestsStore {
       this.limit = input.limit;
       this.loading = false;
       this.emitChange();
-      void this.loadStats(page.entries);
+      void this.loadStats(entries);
     } catch (caught) {
       if (generation !== this.requestGeneration) {
         return;
       }
       this.loading = false;
-      this.errorMessage = formatErrorMessage(caught as Object);
+      if (isPrQaFixtureEnabled()) {
+        this.entries = [makePrQaFixtureEntry()];
+        this.errorMessage = '';
+      } else {
+        this.errorMessage = formatErrorMessage(caught as Object);
+      }
       this.emitChange();
     }
   }
@@ -1814,6 +1939,10 @@ export class PullRequestsStore {
    * detail usable with an empty conversation rather than failing the whole screen.
    */
   async loadDetail(ref: PullRequestRefInput): Promise<PullRequestDetailData> {
+    if (isPrQaFixtureRef(ref)) {
+      return makePrQaFixtureDetail(makePrQaFixtureEntry());
+    }
+
     const payload: PullRequestRefWire = buildPullRequestRefWire(ref);
     const detailPromise: Promise<object> = this.client.request(METHOD_PULL_REQUESTS_DETAIL, payload);
     const activityPromise: Promise<object | null> = this.loadActivity(payload);
@@ -1831,6 +1960,9 @@ export class PullRequestsStore {
     const trimmed: string = body.trim();
     if (trimmed.length === 0) {
       throw new Error('Comment body is empty');
+    }
+    if (isPrQaFixtureRef(ref)) {
+      return;
     }
     const payload: PullRequestCommentWire = {
       projectId: ref.projectId,
@@ -1851,6 +1983,9 @@ export class PullRequestsStore {
     body: string,
     expectedHeadSha: string = '',
   ): Promise<void> {
+    if (isPrQaFixtureRef(ref)) {
+      return;
+    }
     const drafts: PullRequestReviewCommentDraftWire[] = [];
     const payload: PullRequestSubmitReviewWire = {
       projectId: ref.projectId,

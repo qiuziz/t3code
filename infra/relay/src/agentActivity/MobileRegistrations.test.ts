@@ -19,12 +19,18 @@ import * as LiveActivities from "./LiveActivities.ts";
 import * as RelayConfiguration from "../Config.ts";
 import * as AgentActivityPublisher from "./AgentActivityPublisher.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
+import * as AgcPushDeliveries from "./AgcPushDeliveries.ts";
 
 const layerPublisher = AgentActivityPublisher.layer.pipe(
   Layer.provide(
     Layer.succeed(FcmDeliveries.FcmDeliveries, {
       enqueue: () => Effect.succeed(null),
       process: () => Effect.void,
+    }),
+  ),
+  Layer.provide(
+    Layer.succeed(AgcPushDeliveries.AgcPushDeliveries, {
+      sendForTarget: () => Effect.succeed(null),
     }),
   ),
 );

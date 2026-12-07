@@ -21,9 +21,13 @@ import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as LiveActivities from "./LiveActivities.ts";
 import * as ApnsDeliveries from "./ApnsDeliveries.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
+import * as AgcPushDeliveries from "./AgcPushDeliveries.ts";
+import type { AgcPushClientError } from "./AgcPushClient.ts";
 
 export type AgentActivityPublishError =
   | FcmDeliveries.FcmDeliveryError
+  | AgcPushDeliveries.AgcPushDeliveryError
+  | AgcPushClientError
   | AgentActivityRows.AgentActivityRowUpsertPersistenceError
   | AgentActivityRows.AgentActivityRowDeletePersistenceError
   | AgentActivityRows.AgentActivityRowListPersistenceError
@@ -57,6 +61,7 @@ const make = Effect.gen(function* () {
   const liveActivities = yield* LiveActivities.LiveActivities;
   const apnsDeliveries = yield* ApnsDeliveries.ApnsDeliveries;
   const fcmDeliveries = yield* FcmDeliveries.FcmDeliveries;
+  const agcPushDeliveries = yield* AgcPushDeliveries.AgcPushDeliveries;
 
   const publishForDeliveryUser = Effect.fnUntraced(function* (input: {
     readonly deliveryUser: EnvironmentLinks.AgentAwarenessDeliveryUserRecord;
@@ -82,8 +87,7 @@ const make = Effect.gen(function* () {
           return yield* fcmDeliveries.enqueue({ target, state: input.state });
         }
         if (target.platform === "harmonyos") {
-          // Token is stored; Huawei Push send path is not wired in relay yet.
-          return;
+          return yield* agcPushDeliveries.sendForTarget({ target, state: input.state });
         }
         return yield* apnsDeliveries.sendForTarget({
           target,
@@ -119,7 +123,11 @@ const make = Effect.gen(function* () {
         return yield* fcmDeliveries.enqueue({ target, state: null, replay: true });
       }
       if (target.platform === "harmonyos") {
-        return null;
+        return yield* agcPushDeliveries.sendForTarget({
+          target,
+          state: null,
+          replay: true,
+        });
       }
       const now = yield* DateTime.now;
       const aggregate = makeAggregateState({

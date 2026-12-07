@@ -19,6 +19,7 @@ import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as LiveActivities from "./LiveActivities.ts";
 import * as AgentActivityPublisher from "./AgentActivityPublisher.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
+import * as AgcPushDeliveries from "./AgcPushDeliveries.ts";
 import * as ApnsDeliveries from "./ApnsDeliveries.ts";
 
 const layerPublisher = AgentActivityPublisher.layer.pipe(
@@ -26,6 +27,11 @@ const layerPublisher = AgentActivityPublisher.layer.pipe(
     Layer.succeed(FcmDeliveries.FcmDeliveries, {
       enqueue: () => Effect.succeed(null),
       process: () => Effect.void,
+    }),
+  ),
+  Layer.provide(
+    Layer.succeed(AgcPushDeliveries.AgcPushDeliveries, {
+      sendForTarget: () => Effect.succeed(null),
     }),
   ),
 );
@@ -202,6 +208,9 @@ describe("AgentActivityPublisher", () => {
                   }),
                 process: () => Effect.void,
               }),
+              Layer.succeed(AgcPushDeliveries.AgcPushDeliveries, {
+                sendForTarget: () => Effect.succeed(null),
+              }),
             ),
           ),
         ),
@@ -268,6 +277,9 @@ describe("AgentActivityPublisher", () => {
               Layer.succeed(FcmDeliveries.FcmDeliveries, {
                 enqueue: () => Effect.succeed(null),
                 process: () => Effect.void,
+              }),
+              Layer.succeed(AgcPushDeliveries.AgcPushDeliveries, {
+                sendForTarget: () => Effect.succeed(null),
               }),
             ),
           ),

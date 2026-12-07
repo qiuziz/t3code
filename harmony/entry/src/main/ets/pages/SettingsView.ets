@@ -174,6 +174,7 @@ export struct SettingsView {
   @State usesLargeControls: boolean = false;
   @State colorSchemePreference: IosColorScheme = 'system';
   @State voiceQaFixture: boolean = false;
+  @State prQaFixture: boolean = false;
   @StorageLink('t3AppearanceDark') appearanceDark: boolean = false;
 
   onSwitchConnection: () => void = (): void => {};
@@ -201,6 +202,7 @@ export struct SettingsView {
     this.usesLargeControls = AppStorage.get<boolean>(LARGE_CONTROLS_KEY) === true;
     this.colorSchemePreference = readStoredColorScheme();
     this.voiceQaFixture = AppStorage.get<boolean>('t3VoiceQaFixture') === true;
+    this.prQaFixture = AppStorage.get<boolean>('t3PrQaFixture') === true;
     this.registerBackHandler((): boolean => this.handleInnerBack());
     this.rebuildSections();
     this.reload();
@@ -1326,6 +1328,15 @@ export struct SettingsView {
           onChange: (next: boolean): void => {
             this.voiceQaFixture = next;
             AppStorage.setOrCreate('t3VoiceQaFixture', next);
+          },
+        });
+        SettingsToggleRow({
+          title: 'QA PR fixture',
+          subtitle: 'Inject one open PR so review/comment can be exercised offline.',
+          checked: this.prQaFixture,
+          onChange: (next: boolean): void => {
+            this.prQaFixture = next;
+            AppStorage.setOrCreate('t3PrQaFixture', next);
           },
         });
         Text('Voice input starts from the composer’s microphone button. The microphone permission is requested the first time it is used.')

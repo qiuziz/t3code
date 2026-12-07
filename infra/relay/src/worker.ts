@@ -54,6 +54,9 @@ import * as WebCrypto from "./WebCrypto.ts";
 import * as FcmAssertionSigner from "./agentActivity/FcmAssertionSigner.ts";
 import * as FcmClient from "./agentActivity/FcmClient.ts";
 import * as FcmDeliveryQueueSender from "./agentActivity/FcmDeliveryQueueSender.ts";
+import * as AgcPushClient from "./agentActivity/AgcPushClient.ts";
+import * as AgcPushDeliveries from "./agentActivity/AgcPushDeliveries.ts";
+import * as AgcPushJwtSigner from "./agentActivity/AgcPushJwtSigner.ts";
 import * as FcmDeliveries from "./agentActivity/FcmDeliveries.ts";
 import * as FcmDeliveryQueueConsumer from "./agentActivity/FcmDeliveryQueueConsumer.ts";
 import * as RelayConfiguration from "./Config.ts";
@@ -161,6 +164,18 @@ export const layer = Api.make(
         (value) => Redacted.value(value).trim().length > 0,
       ),
     );
+    const agcPushServiceAccount = Option.getOrUndefined(
+      Option.filter(
+        yield* Config.option(Config.Redacted("AGC_PUSH_SERVICE_ACCOUNT")),
+        (value) => Redacted.value(value).trim().length > 0,
+      ),
+    );
+    const agcPushProjectId = Option.getOrUndefined(
+      Option.filter(
+        yield* Config.option(Config.String("AGC_PUSH_PROJECT_ID")),
+        (value) => value.trim().length > 0,
+      ),
+    );
     const apnsDeliveryJobSigningSecret = yield* randomApnsDeliveryJobSigningSecret;
     const apnsDeliveryQueueSender = yield* Cloudflare.Queues.WriteQueue(apnsDeliveryQueue);
     const fcmDeliveryQueueSender = yield* Cloudflare.Queues.WriteQueue(fcmDeliveryQueue);
@@ -241,6 +256,8 @@ export const layer = Api.make(
       return RelayConfiguration.RelayConfiguration.of({
         relayIssuer: relayPublicOrigin,
         ...(fcmServiceAccount ? { fcmServiceAccount } : {}),
+        ...(agcPushServiceAccount ? { agcPushServiceAccount } : {}),
+        ...(agcPushProjectId ? { agcPushProjectId } : {}),
         apns: apnsCredentials,
         apnsDeliveryJobSigningSecret: yield* apnsDeliveryJobSigningSecret,
         clerkSecretKey,
@@ -315,6 +332,18 @@ export const layer = Api.make(
       ),
       Layer.provideMerge(DpopProofs.layer),
       Layer.provideMerge(ApnsDeliveries.layer),
+      Layer.provideMerge(
+        AgcPushDeliveries.layer.pipe(
+          Layer.provideMerge(
+            AgcPushClient.layer.pipe(
+              Layer.provide(AgcPushJwtSigner.layer),
+              Layer.provide(
+                Layer.succeed(WebCrypto.WebCrypto, { subtle: globalThis.crypto.subtle }),
+              ),
+            ),
+          ),
+        ),
+      ),
       Layer.provideMerge(
         FcmDeliveries.layer.pipe(
           Layer.provide(
