@@ -1,6 +1,7 @@
 import { ThreadSummary } from '../../state/ThreadStore';
 import { UnsentTaskDraft } from '../../state/UnsentDraftsStore';
 import { IosTheme } from './IosTheme';
+import { ProviderIcon } from './ProviderIcon';
 import { NativeIcon, NativeIcons } from './NativeIcons';
 import {
   FilterOption,
@@ -377,19 +378,10 @@ export struct ThreadListRowCard {
     .alignItems(VerticalAlign.Center);
   }
 
-  /** Small circular participant/provider avatar, matching iOS trailing chips. */
+  /** Trailing provider glyph: iOS list uses ProviderIcon (size ~12–16), not initials-in-circle. */
   @Builder
   private ParticipantAvatar() {
-    Stack({ alignContent: Alignment.Center }) {
-      Text(this.providerBadgeText().length > 0 ? this.providerBadgeText().substring(0, 2) : this.avatarInitial())
-        .fontSize(9)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(resolveAvatarTextColor(this.providerLabel().length > 0 ? this.providerLabel() : this.avatarSeed()));
-    }
-    .width(18)
-    .height(18)
-    .borderRadius(9)
-    .backgroundColor(resolveAvatarBgColor(this.providerLabel().length > 0 ? this.providerLabel() : this.avatarSeed()));
+    ProviderIcon({ driver: this.providerLabel(), iconSize: 16 })
   }
 
   private showTrailingAvatar(): boolean {

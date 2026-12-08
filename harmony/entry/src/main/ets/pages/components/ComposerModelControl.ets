@@ -1,4 +1,5 @@
 import { IosTheme } from './IosTheme';
+import { ProviderIcon } from './ProviderIcon';
 
 /**
  * Model option & selection contracts aligned with packages/contracts/src/modelSelection.ts,
@@ -318,20 +319,8 @@ export struct ComposerModelControl {
 
   build() {
     Row({ space: 6 }) {
-      Row() {
-        Text(this.badgeText())
-          .fontSize(this.usesLargeControls ? 11 : 9)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(IosTheme.PRIMARY_FOREGROUND)
-          .maxLines(1);
-      }
-      .width(this.iconSize())
-      .height(this.iconSize())
-      .borderRadius(this.iconSize() / 2)
-      .backgroundColor(resolveProviderAccentColor(this.driverName()))
-      .justifyContent(FlexAlign.Center)
-      .alignItems(VerticalAlign.Center)
-      .accessibilityText(this.providerLabel().length > 0 ? this.providerLabel() : this.badgeText());
+      // iOS ComposerModelControl uses ProviderIcon (PNG/SVG), not a letter-in-circle badge.
+      ProviderIcon({ driver: this.driverName(), iconSize: this.iconSize() })
 
       // Expanded: provider name + model/traits (QA: never initials-only).
       // Compact (same row as Ask anything): iOS iconOnly — provider icon + chevron only, so

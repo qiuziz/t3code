@@ -11,6 +11,7 @@ import {
   resolveProviderAccentColor,
   resolveProviderBadgeText,
 } from './ComposerModelControl';
+import { ProviderIcon } from './ProviderIcon';
 
 export interface ProviderGroupItem {
   providerKey: string;
@@ -479,17 +480,8 @@ export struct ModelPickerSheet {
               (group: ProviderGroupItem) => {
                 Column({ space: 6 }) {
                   Row({ space: 8 }) {
-                    Row() {
-                      Text(resolveProviderBadgeText(group.providerDriver, group.providerLabel))
-                        .fontSize(10)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(IosTheme.PRIMARY_FOREGROUND);
-                    }
-                    .width(16)
-                    .height(16)
-                    .borderRadius(8)
-                    .backgroundColor(resolveProviderAccentColor(group.providerDriver))
-                    .justifyContent(FlexAlign.Center);
+                    // iOS ThreadSettingsSheet: ProviderIcon size 15 next to the provider name.
+                    ProviderIcon({ driver: group.providerDriver, iconSize: 15 })
 
                     Text(group.providerLabel)
                       .fontSize(13)
