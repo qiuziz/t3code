@@ -1,16 +1,13 @@
 /**
  * Thread list shelf expand/collapse prefs.
- * Mirrors apps/mobile use-thread-list-v2-shelf-preferences.ts (+ Unsent, which
- * Harmony surfaces as its own collapsible section).
+ * Mirrors apps/mobile use-thread-list-v2-shelf-preferences.ts (+ Unsent).
  *
- * Call installShelfPreferencePersistence(context) once early (EntryAbility)
- * before ThreadList mounts. Durable preferences.flush() survives force-stop;
- * PersistentStorage keeps @StorageLink reactive in-process.
+ * Cold-start: seed AppStorage from durable prefs (flushSync) BEFORE persistProp.
  */
 import { common } from '@kit.AbilityKit';
 import {
   bindUiPrefsContext,
-  durableReconcileBool,
+  durableSeedBoolBeforePersistProp,
   durableWriteBool,
 } from './UiDurablePrefs';
 
@@ -24,21 +21,17 @@ export function installShelfPreferencePersistence(context?: common.Context): voi
   if (context !== undefined) {
     bindUiPrefsContext(context);
   }
-  PersistentStorage.persistProp(SHELF_UNSENT_KEY, true);
-  PersistentStorage.persistProp(SHELF_WORKING_KEY, false);
-  PersistentStorage.persistProp(SHELF_SNOOZED_KEY, false);
-  PersistentStorage.persistProp(SHELF_SETTLED_KEY, false);
-  const unsent: boolean = durableReconcileBool(SHELF_UNSENT_KEY, true);
-  const working: boolean = durableReconcileBool(SHELF_WORKING_KEY, false);
-  const snoozed: boolean = durableReconcileBool(SHELF_SNOOZED_KEY, false);
-  const settled: boolean = durableReconcileBool(SHELF_SETTLED_KEY, false);
-  AppStorage.setOrCreate<boolean>(SHELF_UNSENT_KEY, unsent);
-  AppStorage.setOrCreate<boolean>(SHELF_WORKING_KEY, working);
-  AppStorage.setOrCreate<boolean>(SHELF_SNOOZED_KEY, snoozed);
-  AppStorage.setOrCreate<boolean>(SHELF_SETTLED_KEY, settled);
+  const unsent: boolean = durableSeedBoolBeforePersistProp(SHELF_UNSENT_KEY, true);
+  const working: boolean = durableSeedBoolBeforePersistProp(SHELF_WORKING_KEY, false);
+  const snoozed: boolean = durableSeedBoolBeforePersistProp(SHELF_SNOOZED_KEY, false);
+  const settled: boolean = durableSeedBoolBeforePersistProp(SHELF_SETTLED_KEY, false);
+  PersistentStorage.persistProp(SHELF_UNSENT_KEY, unsent);
+  PersistentStorage.persistProp(SHELF_WORKING_KEY, working);
+  PersistentStorage.persistProp(SHELF_SNOOZED_KEY, snoozed);
+  PersistentStorage.persistProp(SHELF_SETTLED_KEY, settled);
 }
 
-/** Explicit flush after a shelf toggle so force-stop keeps expand/collapse memory. */
+/** Explicit flushSync after a shelf toggle so force-stop keeps expand/collapse memory. */
 export function persistShelfExpanded(key: string, expanded: boolean): void {
   durableWriteBool(key, expanded);
 }

@@ -5,7 +5,7 @@ import { SettingsTheme } from './SettingsComponents';
 import { ComposerTokens } from './ComposerSurface';
 import {
   bindUiPrefsContext,
-  durableReconcileString,
+  durableSeedStringBeforePersistProp,
   durableWriteString,
 } from './UiDurablePrefs';
 
@@ -63,14 +63,11 @@ export function installAppearancePreferencePersistence(context?: common.Context)
   if (context !== undefined) {
     bindUiPrefsContext(context);
   }
-  // Legacy PersistentStorage first (may hydrate AppStorage from older builds).
-  PersistentStorage.persistProp(COLOR_SCHEME_KEY, 'system');
-  PersistentStorage.persistProp(THEME_ACCENT_KEY, 't3-code');
-  const scheme: string = durableReconcileString(COLOR_SCHEME_KEY, 'system');
-  const accent: string = durableReconcileString(THEME_ACCENT_KEY, 't3-code');
-  // Re-bind so StorageLink sees reconciled values.
-  AppStorage.setOrCreate<string>(COLOR_SCHEME_KEY, scheme);
-  AppStorage.setOrCreate<string>(THEME_ACCENT_KEY, accent);
+  // Seed AppStorage from durable prefs (flushSync source of truth) BEFORE persistProp.
+  const scheme: string = durableSeedStringBeforePersistProp(COLOR_SCHEME_KEY, 'system');
+  const accent: string = durableSeedStringBeforePersistProp(THEME_ACCENT_KEY, 't3-code');
+  PersistentStorage.persistProp(COLOR_SCHEME_KEY, scheme);
+  PersistentStorage.persistProp(THEME_ACCENT_KEY, accent);
 }
 
 export function readStoredColorScheme(): IosColorScheme {

@@ -78,6 +78,7 @@ function routeNotificationWant(want: Want): void {
   }
 }
 
+
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     // Durable prefs + PersistentStorage before any AppStorage read (cold-start safe).

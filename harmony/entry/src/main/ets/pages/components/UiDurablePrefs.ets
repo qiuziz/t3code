@@ -1,7 +1,7 @@
 /**
- * Durable on-device UI prefs with explicit flush.
+ * Durable on-device UI prefs with explicit flushSync.
  * PersistentStorage alone can lose writes across force-stop; preferences.flush()
- * matches CredentialStore / PushRegistration and survives cold start.
+ * is async and races kill — always use flushSync after putSync (API 14+).
  */
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
@@ -35,11 +35,28 @@ function resolveStore(): preferences.Preferences | null {
   }
 }
 
-function flushStore(store: preferences.Preferences): void {
+function flushStoreSync(store: preferences.Preferences): void {
   try {
-    store.flush();
+    store.flushSync();
   } catch (caught) {
-    hilog.warn(DOMAIN, TAG, 'flush failed %{public}s', JSON.stringify(caught));
+    // Fallback for older toolchains: best-effort async flush (still races force-stop).
+    try {
+      store.flush();
+    } catch (_caught2) {
+    }
+    hilog.warn(DOMAIN, TAG, 'flushSync failed %{public}s', JSON.stringify(caught));
+  }
+}
+
+export function durableHasKey(key: string): boolean {
+  const store: preferences.Preferences | null = resolveStore();
+  if (store === null) {
+    return false;
+  }
+  try {
+    return store.hasSync(key);
+  } catch (_caught) {
+    return false;
   }
 }
 
@@ -79,92 +96,70 @@ export function durableReadBool(key: string, fallback: boolean): boolean {
 }
 
 export function durableWriteString(key: string, value: string): void {
-  const store: preferences.Preferences | null = resolveStore();
   AppStorage.setOrCreate<string>(key, value);
+  const store: preferences.Preferences | null = resolveStore();
   if (store === null) {
+    hilog.warn(DOMAIN, TAG, 'writeString %{public}s skipped: no context', key);
     return;
   }
   try {
     store.putSync(key, value);
-    flushStore(store);
+    flushStoreSync(store);
+    hilog.info(DOMAIN, TAG, 'writeString %{public}s=%{public}s flushed', key, value);
   } catch (caught) {
     hilog.warn(DOMAIN, TAG, 'writeString %{public}s failed %{public}s', key, JSON.stringify(caught));
   }
 }
 
 export function durableWriteBool(key: string, value: boolean): void {
-  const store: preferences.Preferences | null = resolveStore();
   AppStorage.setOrCreate<boolean>(key, value);
+  const store: preferences.Preferences | null = resolveStore();
   if (store === null) {
+    hilog.warn(DOMAIN, TAG, 'writeBool %{public}s skipped: no context', key);
     return;
   }
   try {
-    // Store as 0/1 for stable cross-version reads.
     store.putSync(key, value ? 1 : 0);
-    flushStore(store);
+    flushStoreSync(store);
+    hilog.info(DOMAIN, TAG, 'writeBool %{public}s=%{public}d flushed', key, value ? 1 : 0);
   } catch (caught) {
     hilog.warn(DOMAIN, TAG, 'writeBool %{public}s failed %{public}s', key, JSON.stringify(caught));
   }
 }
 
-/** Seed AppStorage from durable store before PersistentStorage.persistProp. */
-export function durableSeedStringIntoAppStorage(key: string, fallback: string): string {
-  const fromDisk: string = durableReadString(key, fallback);
-  const existing: string | undefined = AppStorage.get<string>(key);
-  // Prefer already-present AppStorage (same process), else disk, else fallback.
-  const value: string = existing !== undefined && existing.length > 0 ? existing : fromDisk;
-  AppStorage.setOrCreate<string>(key, value);
-  return value;
-}
-
-export function durableSeedBoolIntoAppStorage(key: string, fallback: boolean): boolean {
-  const fromDisk: boolean = durableReadBool(key, fallback);
-  const existing: boolean | undefined = AppStorage.get<boolean>(key);
-  const value: boolean = existing !== undefined ? existing : fromDisk;
-  AppStorage.setOrCreate<boolean>(key, value);
-  return value;
-}
-
-export function durableHasKey(key: string): boolean {
-  const store: preferences.Preferences | null = resolveStore();
-  if (store === null) {
-    return false;
-  }
-  try {
-    return store.hasSync(key);
-  } catch (_caught) {
-    return false;
-  }
-}
-
 /**
- * Cold-start seed:
- * 1) PersistentStorage.persistProp already loaded legacy values into AppStorage
- * 2) If durable prefs has the key, it wins (explicit flush source of truth)
- * 3) Else migrate AppStorage → durable so the next force-stop keeps it
+ * Cold-start: seed AppStorage from durable prefs FIRST, then caller runs persistProp.
+ * If durable empty, hydrate legacy PersistentStorage into AppStorage and migrate.
  */
-export function durableReconcileString(key: string, fallback: string): string {
-  const legacy: string | undefined = AppStorage.get<string>(key);
-  const baseline: string = legacy !== undefined && legacy.length > 0 ? legacy : fallback;
+export function durableSeedStringBeforePersistProp(key: string, fallback: string): string {
   if (durableHasKey(key)) {
-    const fromDisk: string = durableReadString(key, baseline);
+    const fromDisk: string = durableReadString(key, fallback);
     AppStorage.setOrCreate<string>(key, fromDisk);
+    hilog.info(DOMAIN, TAG, 'seedString %{public}s from durable=%{public}s', key, fromDisk);
     return fromDisk;
   }
-  AppStorage.setOrCreate<string>(key, baseline);
-  durableWriteString(key, baseline);
-  return baseline;
+  // Legacy hydrate: persistProp loads old PS file into AppStorage when present.
+  PersistentStorage.persistProp(key, fallback);
+  const legacy: string | undefined = AppStorage.get<string>(key);
+  const value: string = legacy !== undefined && legacy.length > 0 ? legacy : fallback;
+  AppStorage.setOrCreate<string>(key, value);
+  durableWriteString(key, value);
+  hilog.info(DOMAIN, TAG, 'seedString %{public}s migrated legacy=%{public}s', key, value);
+  return value;
 }
 
-export function durableReconcileBool(key: string, fallback: boolean): boolean {
-  const legacy: boolean | undefined = AppStorage.get<boolean>(key);
-  const baseline: boolean = legacy !== undefined ? legacy : fallback;
+export function durableSeedBoolBeforePersistProp(key: string, fallback: boolean): boolean {
   if (durableHasKey(key)) {
-    const fromDisk: boolean = durableReadBool(key, baseline);
+    const fromDisk: boolean = durableReadBool(key, fallback);
     AppStorage.setOrCreate<boolean>(key, fromDisk);
+    hilog.info(DOMAIN, TAG, 'seedBool %{public}s from durable=%{public}d', key, fromDisk ? 1 : 0);
     return fromDisk;
   }
-  AppStorage.setOrCreate<boolean>(key, baseline);
-  durableWriteBool(key, baseline);
-  return baseline;
+  PersistentStorage.persistProp(key, fallback);
+  const legacy: boolean | undefined = AppStorage.get<boolean>(key);
+  const value: boolean = legacy !== undefined ? legacy : fallback;
+  AppStorage.setOrCreate<boolean>(key, value);
+  durableWriteBool(key, value);
+  hilog.info(DOMAIN, TAG, 'seedBool %{public}s migrated legacy=%{public}d', key, value ? 1 : 0);
+  return value;
 }
