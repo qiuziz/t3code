@@ -1,4 +1,5 @@
 import { ConnectionPhase } from '../model/ViewModels';
+import { IosTheme } from './components/IosTheme';
 
 @Component
 export struct Connect {
@@ -40,7 +41,7 @@ export struct Connect {
           Text('Server URL')
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
-            .fontColor('#374151')
+            .fontColor(IosTheme.FOREGROUND)
             .width('100%');
           TextInput({ placeholder: 'https://t3.qiuz.site', text: this.serverUrl })
             .width('100%')
@@ -79,8 +80,8 @@ export struct Connect {
           Button('Cancel')
             .width('100%')
             .type(ButtonType.Normal)
-            .backgroundColor('#F3F4F6')
-            .fontColor('#374151')
+            .backgroundColor(IosTheme.ROW_HOVER_BG)
+            .fontColor(IosTheme.FOREGROUND)
             .enabled(!this.isBusy())
             .onClick(() => {
               this.onCancel();
@@ -99,19 +100,19 @@ export struct Connect {
             Text('Connection error')
               .fontSize(12)
               .fontWeight(FontWeight.Bold)
-              .fontColor('#B91C1C')
+              .fontColor(IosTheme.DANGER_FG)
               .width('100%');
             Text(this.errorMessage)
               .fontSize(13)
-              .fontColor('#991B1B')
+              .fontColor(IosTheme.DANGER_FG)
               .copyOption(CopyOptions.LocalDevice)
               .width('100%');
           }
           .padding(12)
           .width('100%')
           .borderRadius(10)
-          .backgroundColor('#FEF2F2')
-          .border({ width: 1, color: '#FECACA' });
+          .backgroundColor(IosTheme.DANGER_BG)
+          .border({ width: 1, color: IosTheme.DANGER_FG });
         }
 
       }
@@ -119,7 +120,7 @@ export struct Connect {
       .width('100%')
       .constraintSize({ maxWidth: 480 })
       .borderRadius(this.wideLayout ? 16 : 0)
-      .backgroundColor(this.wideLayout ? '#FAFAFB' : Color.Transparent);
+      .backgroundColor(this.wideLayout ? IosTheme.SUBTLE_BG : Color.Transparent);
     }
     .width('100%')
     .alignItems(HorizontalAlign.Center);

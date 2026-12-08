@@ -2910,17 +2910,17 @@ struct Index {
                 Text('Select a thread')
                   .fontSize(18)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor('#374151');
+                  .fontColor(IosTheme.FOREGROUND);
                 Text('Pick one from the list, or compose a new task.')
                   .fontSize(14)
-                  .fontColor('#6B7280')
+                  .fontColor(IosTheme.FOREGROUND_MUTED)
                   .textAlign(TextAlign.Center)
                   .padding({ left: 24, right: 24 });
               }
               .width('100%')
               .height('100%')
               .justifyContent(FlexAlign.Center)
-              .backgroundColor('#F9FAFB')
+              .backgroundColor(IosTheme.SUBTLE_BG)
               .borderRadius(12);
             }
           }
@@ -3317,6 +3317,6 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#FFFFFF');
+    .backgroundColor(IosTheme.SCREEN_BG);
   }
 }

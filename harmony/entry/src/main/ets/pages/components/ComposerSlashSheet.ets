@@ -11,6 +11,21 @@ export interface ComposerSlashItem {
   description: string;
 }
 
+/** Commands first, then skills — keeps /cmd rows visible above long skill catalogs. */
+export function orderSlashItems(items: ComposerSlashItem[]): ComposerSlashItem[] {
+  const commands: ComposerSlashItem[] = [];
+  const skills: ComposerSlashItem[] = [];
+  for (let i: number = 0; i < items.length; i++) {
+    const item: ComposerSlashItem = items[i];
+    if (item.kind === 'command') {
+      commands.push(item);
+    } else {
+      skills.push(item);
+    }
+  }
+  return commands.concat(skills);
+}
+
 @Component
 export struct ComposerSlashSheet {
   @Prop items: ComposerSlashItem[] = [];
@@ -22,19 +37,88 @@ export struct ComposerSlashSheet {
   @State query: string = '';
 
   private filtered(): ComposerSlashItem[] {
-    const needle: string = this.query.trim().toLowerCase();
-    if (needle.length === 0) {
-      return this.items;
+    const ordered: ComposerSlashItem[] = orderSlashItems(this.items);
+    const raw: string = this.query.trim();
+    if (raw.length === 0) {
+      return ordered;
+    }
+    // Typing "/" (or "/xxx") scopes to command rows so QA can always find /cmd samples.
+    const commandsOnly: boolean = raw === '/' || raw.startsWith('/');
+    let needle: string = raw.toLowerCase();
+    while (needle.startsWith('/')) {
+      needle = needle.substring(1);
     }
     const out: ComposerSlashItem[] = [];
-    for (let i: number = 0; i < this.items.length; i++) {
-      const item: ComposerSlashItem = this.items[i];
+    for (let i: number = 0; i < ordered.length; i++) {
+      const item: ComposerSlashItem = ordered[i];
+      if (commandsOnly && item.kind !== 'command') {
+        continue;
+      }
+      if (raw === '/') {
+        out.push(item);
+        continue;
+      }
       const hay: string = `${item.label} ${item.name} ${item.description}`.toLowerCase();
-      if (hay.indexOf(needle) >= 0) {
+      if (needle.length === 0 || hay.indexOf(needle) >= 0) {
         out.push(item);
       }
     }
     return out;
+  }
+
+  private commandsIn(list: ComposerSlashItem[]): ComposerSlashItem[] {
+    const out: ComposerSlashItem[] = [];
+    for (let i: number = 0; i < list.length; i++) {
+      if (list[i].kind === 'command') {
+        out.push(list[i]);
+      }
+    }
+    return out;
+  }
+
+  private skillsIn(list: ComposerSlashItem[]): ComposerSlashItem[] {
+    const out: ComposerSlashItem[] = [];
+    for (let i: number = 0; i < list.length; i++) {
+      if (list[i].kind !== 'command') {
+        out.push(list[i]);
+      }
+    }
+    return out;
+  }
+
+  @Builder
+  SectionHeader(label: string) {
+    Text(label)
+      .fontSize(12)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(IosTheme.FOREGROUND_MUTED)
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 12, bottom: 4 });
+  }
+
+  @Builder
+  ItemRow(item: ComposerSlashItem) {
+    Column({ space: 2 }) {
+      Text(item.label)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(IosTheme.FOREGROUND)
+        .width('100%');
+      if (item.description.length > 0) {
+        Text(item.description)
+          .fontSize(12)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%');
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    .width('100%')
+    .onClick(() => {
+      this.onSelect(item);
+    });
   }
 
   build() {
@@ -57,7 +141,7 @@ export struct ComposerSlashSheet {
       .padding({ left: 16, right: 12, top: 14, bottom: 8 })
       .alignItems(VerticalAlign.Center);
 
-      TextInput({ placeholder: 'Filter skills & commands', text: this.query })
+      TextInput({ placeholder: 'Filter — type / for commands', text: this.query })
         .height(40)
         .margin({ left: 16, right: 16, bottom: 8 })
         .backgroundColor(IosTheme.CARD_BG)
@@ -75,7 +159,7 @@ export struct ComposerSlashSheet {
             .fontSize(14)
             .fontColor(IosTheme.FOREGROUND_MUTED)
             .textAlign(TextAlign.Center);
-          Text('Provider skills appear after the server catalog syncs.')
+          Text('Built-in /model /side /btw /clear always appear under Commands when the catalog is loaded. Type / in the filter to list only /cmd rows.')
             .fontSize(12)
             .fontColor(IosTheme.FOREGROUND_TERTIARY)
             .textAlign(TextAlign.Center);
@@ -86,31 +170,26 @@ export struct ComposerSlashSheet {
         .padding(24);
       } else {
         List({ space: 0 }) {
-          ForEach(this.filtered(), (item: ComposerSlashItem) => {
+          if (this.commandsIn(this.filtered()).length > 0) {
             ListItem() {
-              Column({ space: 2 }) {
-                Text(item.label)
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(IosTheme.FOREGROUND)
-                  .width('100%');
-                if (item.description.length > 0) {
-                  Text(item.description)
-                    .fontSize(12)
-                    .fontColor(IosTheme.FOREGROUND_MUTED)
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .width('100%');
-                }
-              }
-              .alignItems(HorizontalAlign.Start)
-              .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-              .width('100%')
-              .onClick(() => {
-                this.onSelect(item);
-              });
-            };
-          }, (item: ComposerSlashItem): string => item.id);
+              this.SectionHeader('Commands');
+            }
+            ForEach(this.commandsIn(this.filtered()), (item: ComposerSlashItem) => {
+              ListItem() {
+                this.ItemRow(item);
+              };
+            }, (item: ComposerSlashItem): string => item.id);
+          }
+          if (this.skillsIn(this.filtered()).length > 0) {
+            ListItem() {
+              this.SectionHeader('Skills');
+            }
+            ForEach(this.skillsIn(this.filtered()), (item: ComposerSlashItem) => {
+              ListItem() {
+                this.ItemRow(item);
+              };
+            }, (item: ComposerSlashItem): string => item.id);
+          }
         }
         .width('100%')
         .layoutWeight(1)

@@ -1938,89 +1938,127 @@ function trimmedText(value: string | undefined): string {
 
 /** Skills + slash commands for the composer Skills panel (iOS command menu parity). */
 function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuItem[] {
-  const out: ProviderSlashMenuItem[] = [];
+  const commandsOut: ProviderSlashMenuItem[] = [];
+  const skillsOut: ProviderSlashMenuItem[] = [];
   const providers: RawProviderEntry[] | undefined = config.providers;
-  if (!Array.isArray(providers)) {
-    return out;
-  }
   const seen: Record<string, boolean> = {};
-  for (let i: number = 0; i < providers.length; i++) {
-    const provider: RawProviderEntry = providers[i];
-    const instanceId: string = trimmedText(provider.instanceId);
-    if (instanceId.length === 0) {
-      continue;
-    }
-    if (provider.enabled !== true || provider.installed !== true) {
-      continue;
-    }
-    const skills: RawProviderSkillEntry[] | undefined = provider.skills;
-    if (Array.isArray(skills)) {
-      for (let s: number = 0; s < skills.length; s++) {
-        const skill: RawProviderSkillEntry = skills[s];
-        const name: string = trimmedText(skill.name);
-        if (name.length === 0) {
-          continue;
-        }
-        if (skill.enabled === false) {
-          continue;
-        }
-        if (skill.userInvocable === false) {
-          continue;
-        }
-        const key: string = `skill:${name.toLowerCase()}`;
-        if (seen[key] === true) {
-          continue;
-        }
-        seen[key] = true;
-        const display: string = trimmedText(skill.displayName);
-        const desc: string = trimmedText(skill.shortDescription);
-        const fallbackDesc: string = trimmedText(skill.description);
-        out.push({
-          id: `skill:${instanceId}:${name}`,
-          kind: 'skill',
-          name: name,
-          label: display.length > 0 ? display : `$${name}`,
-          description: desc.length > 0 ? desc : fallbackDesc,
-          providerInstanceId: instanceId,
-        });
+  if (Array.isArray(providers)) {
+    for (let i: number = 0; i < providers.length; i++) {
+      const provider: RawProviderEntry = providers[i];
+      const instanceId: string = trimmedText(provider.instanceId);
+      if (instanceId.length === 0) {
+        continue;
       }
-    }
-    const commands: RawProviderSlashCommandEntry[] | undefined = provider.slashCommands;
-    if (Array.isArray(commands)) {
-      for (let c: number = 0; c < commands.length; c++) {
-        const command: RawProviderSlashCommandEntry = commands[c];
-        const name: string = trimmedText(command.name);
-        if (name.length === 0) {
-          continue;
+      if (provider.enabled !== true || provider.installed !== true) {
+        continue;
+      }
+      const skills: RawProviderSkillEntry[] | undefined = provider.skills;
+      if (Array.isArray(skills)) {
+        for (let s: number = 0; s < skills.length; s++) {
+          const skill: RawProviderSkillEntry = skills[s];
+          const name: string = trimmedText(skill.name);
+          if (name.length === 0) {
+            continue;
+          }
+          if (skill.enabled === false) {
+            continue;
+          }
+          if (skill.userInvocable === false) {
+            continue;
+          }
+          const key: string = `skill:${name.toLowerCase()}`;
+          if (seen[key] === true) {
+            continue;
+          }
+          seen[key] = true;
+          const display: string = trimmedText(skill.displayName);
+          const desc: string = trimmedText(skill.shortDescription);
+          const fallbackDesc: string = trimmedText(skill.description);
+          skillsOut.push({
+            id: `skill:${instanceId}:${name}`,
+            kind: 'skill',
+            name: name,
+            label: display.length > 0 ? display : `$${name}`,
+            description: desc.length > 0 ? desc : fallbackDesc,
+            providerInstanceId: instanceId,
+          });
         }
-        const key: string = `cmd:${name.toLowerCase()}`;
-        if (seen[key] === true) {
-          continue;
+      }
+      const commands: RawProviderSlashCommandEntry[] | undefined = provider.slashCommands;
+      if (Array.isArray(commands)) {
+        for (let c: number = 0; c < commands.length; c++) {
+          const command: RawProviderSlashCommandEntry = commands[c];
+          const name: string = trimmedText(command.name);
+          if (name.length === 0) {
+            continue;
+          }
+          const key: string = `cmd:${name.toLowerCase()}`;
+          if (seen[key] === true) {
+            continue;
+          }
+          seen[key] = true;
+          commandsOut.push({
+            id: `cmd:${instanceId}:${name}`,
+            kind: 'command',
+            name: name,
+            label: `/${name}`,
+            description: trimmedText(command.description),
+            providerInstanceId: instanceId,
+          });
         }
-        seen[key] = true;
-        out.push({
-          id: `cmd:${instanceId}:${name}`,
-          kind: 'command',
-          name: name,
-          label: `/${name}`,
-          description: trimmedText(command.description),
-          providerInstanceId: instanceId,
-        });
       }
     }
   }
-  // Built-in T3 commands always offered (iOS parity for /model).
-  if (seen['cmd:model'] !== true) {
-    out.unshift({
+  // Built-in T3 slash commands (web/iOS ComposerCommandMenu parity). Always first.
+  const builtins: ProviderSlashMenuItem[] = [
+    {
       id: 'cmd:builtin:model',
       kind: 'command',
       name: 'model',
       label: '/model',
-      description: 'Switch model',
+      description: 'Switch response model for this thread',
       providerInstanceId: '',
-    });
+    },
+    {
+      id: 'cmd:builtin:side',
+      kind: 'command',
+      name: 'side',
+      label: '/side',
+      description: 'Ask a side question in a new side chat',
+      providerInstanceId: '',
+    },
+    {
+      id: 'cmd:builtin:btw',
+      kind: 'command',
+      name: 'btw',
+      label: '/btw',
+      description: 'Same as /side',
+      providerInstanceId: '',
+    },
+    {
+      id: 'cmd:builtin:clear',
+      kind: 'command',
+      name: 'clear',
+      label: '/clear',
+      description: 'Start a fresh session; earlier messages stay visible',
+      providerInstanceId: '',
+    },
+  ];
+  const commandRows: ProviderSlashMenuItem[] = [];
+  for (let b: number = 0; b < builtins.length; b++) {
+    const builtin: ProviderSlashMenuItem = builtins[b];
+    const key: string = `cmd:${builtin.name.toLowerCase()}`;
+    if (seen[key] === true) {
+      continue;
+    }
+    seen[key] = true;
+    commandRows.push(builtin);
   }
-  return out;
+  for (let c: number = 0; c < commandsOut.length; c++) {
+    commandRows.push(commandsOut[c]);
+  }
+  // Commands section first so /cmd is always above long $skill catalogs.
+  return commandRows.concat(skillsOut);
 }
 
 /** Mirrors the provider filter of apps/mobile/src/lib/modelOptions.ts buildModelOptions. */
