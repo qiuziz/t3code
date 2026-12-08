@@ -10,6 +10,7 @@ import {
 } from '../model/Contracts';
 import { randomUuidV4 } from '../net/Crypto';
 import { formatErrorMessage } from '../model/ViewModels';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const METHOD_SUBSCRIBE_SHELL: string = 'orchestration.subscribeShell';
 const METHOD_SUBSCRIBE_THREAD: string = 'orchestration.subscribeThread';
@@ -24,6 +25,8 @@ const METHOD_GET_CONFIG: string = 'server.getConfig';
 const METHOD_ENSURE_SCRATCH: string = 'projects.ensureScratch';
 // OrchestrationV2GetOlderSettledThreadsInput caps `limit` at 50.
 const OLDER_SETTLED_PAGE_SIZE: number = 50;
+const SHELL_LOG_DOMAIN: number = 0x3201;
+const SHELL_LOG_TAG: string = 'ThreadStoreShell';
 // Bodies of a history page are read in small batches, not all at once.
 const HISTORY_HYDRATE_BATCH_SIZE: number = 8;
 
@@ -329,6 +332,8 @@ interface ThreadCommandExtra {
   snoozedUntil?: string;
   title?: string;
   regenerateTitle?: boolean;
+  visitedAt?: string;
+  opened?: boolean;
 }
 
 /** A thread command and the optional fields its contract names. */
@@ -340,6 +345,8 @@ interface ThreadCommand {
   snoozedUntil?: string;
   title?: string;
   regenerateTitle?: boolean;
+  visitedAt?: string;
+  opened?: boolean;
 }
 
 interface ThreadForkSourcePoint {
@@ -548,6 +555,7 @@ interface GetOlderSettledThreadsPayload {
 interface RawOlderSettledPage {
   snapshotSequence?: number;
   threads?: RawShellThread[];
+  counts?: RawOlderSettledCount[];
 }
 
 interface LaunchThreadInitialMessage {
@@ -1061,6 +1069,12 @@ function applyThreadCommandExtra(command: ThreadCommand, extra: ThreadCommandExt
   }
   if (extra.regenerateTitle !== undefined) {
     command.regenerateTitle = extra.regenerateTitle;
+  }
+  if (extra.visitedAt !== undefined) {
+    command.visitedAt = extra.visitedAt;
+  }
+  if (extra.opened !== undefined) {
+    command.opened = extra.opened;
   }
 }
 
@@ -2422,10 +2436,29 @@ export class ThreadStore {
         }
         this.replaceShellThreadsFromSnapshot(snapshot.threads);
         this.applyOlderSettledCut(snapshot.olderSettled);
+        // Server sometimes returns a cut `before` with empty counts; recount fills Settled(N).
+        if (this.olderSettledCursor !== null && this.olderSettledRemaining === 0) {
+          await this.recountOlderSettledCounts();
+        }
+        this.shellSeedError = '';
+        hilog.info(
+          SHELL_LOG_DOMAIN,
+          SHELL_LOG_TAG,
+          'HTTP shell seed ok seq=%{public}d raw=%{public}d olderRemaining=%{public}d',
+          this.shellSnapshotSequenceValue,
+          this.debugRawThreadCount,
+          this.olderSettledRemaining,
+        );
       } catch (caught) {
         // Fall back to the socket snapshot, but keep the reason visible.
         const failed: Error = caught as Error;
         this.shellSeedError = typeof failed.message === 'string' ? failed.message : `${caught}`;
+        hilog.error(
+          SHELL_LOG_DOMAIN,
+          SHELL_LOG_TAG,
+          'HTTP shell seed failed: %{public}s',
+          this.shellSeedError,
+        );
       }
     }
     if (this.closed) {
@@ -2550,11 +2583,115 @@ export class ThreadStore {
     }
   }
 
-  /** Keeps the older-settled cut from the snapshot so paging starts where the trim stopped. */
+  /**
+   * Re-reads the trimmed HTTP shell when Settled(N) is still missing after sync.
+   * The device cannot hold the untrimmed WS snapshot; HTTP is the source of truth for the cut.
+   */
+  private async refreshOlderSettledFromHttpIfMissing(): Promise<void> {
+    if (this.closed || this.api === undefined) {
+      return;
+    }
+    if (this.olderSettledRemaining > 0 && this.olderSettledCursor !== null) {
+      return;
+    }
+    const api: EnvironmentApi = this.api;
+    try {
+      const rawSnapshot: object = await api.shellSnapshot();
+      if (this.closed) {
+        return;
+      }
+      const snapshot: RawShellSnapshot = rawSnapshot as RawShellSnapshot;
+      const projects: RawShellProject[] | undefined = snapshot.projects;
+      if (Array.isArray(projects)) {
+        for (let i: number = 0; i < projects.length; i++) {
+          this.rememberShellProjectHint(projects[i]);
+          this.captureLaunchDefaultsFromProject(projects[i]);
+        }
+      }
+      const seededCount: number = Array.isArray(snapshot.threads) ? snapshot.threads.length : 0;
+      if (seededCount > this.threadMap.size) {
+        this.replaceShellThreadsFromSnapshot(snapshot.threads);
+      }
+      if (snapshot.olderSettled !== undefined) {
+        this.applyOlderSettledCut(snapshot.olderSettled);
+      }
+      if (this.olderSettledCursor !== null && this.olderSettledRemaining === 0) {
+        await this.recountOlderSettledCounts();
+      }
+      const seq: number = readShellSnapshotSequence(snapshot);
+      if (seq > this.shellSnapshotSequenceValue) {
+        this.shellSnapshotSequenceValue = seq;
+      }
+      hilog.info(
+        SHELL_LOG_DOMAIN,
+        SHELL_LOG_TAG,
+        'HTTP refresh after sync raw=%{public}d held=%{public}d olderRemaining=%{public}d',
+        seededCount,
+        this.threadMap.size,
+        this.olderSettledRemaining,
+      );
+      this.emitThreadsChanged();
+    } catch (caught) {
+      hilog.warn(
+        SHELL_LOG_DOMAIN,
+        SHELL_LOG_TAG,
+        'HTTP refresh after sync failed: %{public}s',
+        formatErrorMessage(caught as Object),
+      );
+    }
+  }
+
+  /** Fills `counts` for the current cut via getOlderSettledThreads(limit:0). */
+  private async recountOlderSettledCounts(): Promise<void> {
+    const cursor: OlderSettledCursor | null = this.olderSettledCursor;
+    if (cursor === null || this.closed) {
+      return;
+    }
+    try {
+      const payload: GetOlderSettledThreadsPayload = {
+        before: cursor,
+        limit: 0,
+      };
+      const raw: object = await this.client.request(METHOD_GET_OLDER_SETTLED_THREADS, payload);
+      const page: RawOlderSettledPage = raw as RawOlderSettledPage;
+      const counts: RawOlderSettledCount[] | undefined = page.counts;
+      let total: number = 0;
+      if (Array.isArray(counts)) {
+        for (let i: number = 0; i < counts.length; i++) {
+          const count: number | undefined = counts[i].count;
+          if (typeof count === 'number' && count > 0) {
+            total += count;
+          }
+        }
+      }
+      this.olderSettledRemaining = total;
+      const pageCountsLen: number = Array.isArray(counts) ? counts.length : -1;
+      const pageThreadsLen: number = Array.isArray(page.threads) ? page.threads.length : -1;
+      hilog.info(
+        SHELL_LOG_DOMAIN,
+        SHELL_LOG_TAG,
+        'recount olderSettled remaining=%{public}d countsLen=%{public}d threadsLen=%{public}d',
+        total,
+        pageCountsLen,
+        pageThreadsLen,
+      );
+    } catch (caught) {
+      hilog.warn(
+        SHELL_LOG_DOMAIN,
+        SHELL_LOG_TAG,
+        'recount olderSettled failed: %{public}s',
+        formatErrorMessage(caught as Object),
+      );
+    }
+  }
+
+  /**
+   * Keeps the older-settled cut from the snapshot so paging starts where the trim stopped.
+   * A later frame that omits `olderSettled` must not wipe a cut the HTTP seed already set —
+   * resume/enrichment snapshots are metadata-only and often leave the field undefined.
+   */
   private applyOlderSettledCut(olderSettled: RawOlderSettled | undefined): void {
     if (olderSettled === undefined) {
-      this.olderSettledCursor = null;
-      this.olderSettledRemaining = 0;
       return;
     }
     let total: number = 0;
@@ -2568,12 +2705,26 @@ export class ThreadStore {
       }
     }
     this.olderSettledRemaining = total;
-    if (typeof olderSettled.before === 'string' && olderSettled.before.length > 0) {
-      const start: OlderSettledCursor = { settledAt: olderSettled.before };
+    // Wire `before` is an IsoDateTime string on OrchestrationV2OlderSettledThreads.
+    let before: string = '';
+    if (typeof olderSettled.before === 'string') {
+      before = olderSettled.before;
+    }
+    if (before.length > 0) {
+      const start: OlderSettledCursor = { settledAt: before };
       this.olderSettledCursor = start;
     } else {
       this.olderSettledCursor = null;
     }
+    const countsLen: number = Array.isArray(counts) ? counts.length : -1;
+    hilog.info(
+      SHELL_LOG_DOMAIN,
+      SHELL_LOG_TAG,
+      'olderSettled cut remaining=%{public}d beforeLen=%{public}d countsLen=%{public}d',
+      total,
+      before.length,
+      countsLen,
+    );
   }
 
   threads(): ThreadSummary[] {
@@ -2625,6 +2776,8 @@ export class ThreadStore {
     this.threadSnapshotReceived = false;
     this.threadLoadingValue = true;
     this.emitMessagesChanged();
+    // Opening clears Done/unread on the list (iOS thread.visit with opened:true).
+    void this.visitThread(threadId, true);
 
     const payload: SubscribeThreadPayload = {
       threadId: threadId,
@@ -3572,6 +3725,50 @@ export class ThreadStore {
     await this.dispatchThreadCommand('thread.mark-unread', threadId);
   }
 
+  /**
+   * Records that the user opened a thread. Clears Done/unread like iOS `thread.visit`:
+   * bump `lastVisitedAt` locally, then dispatch so the shell watermark follows.
+   */
+  async visitThread(threadId: string, opened: boolean): Promise<void> {
+    const trimmed: string = threadId.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    const visitedAt: string = new Date().toISOString();
+    this.applyLocalVisit(trimmed, visitedAt);
+    try {
+      const extra: ThreadCommandExtra = {
+        visitedAt: visitedAt,
+        opened: opened,
+      };
+      await this.dispatchThreadCommand('thread.visit', trimmed, extra);
+    } catch (caught) {
+      hilog.warn(
+        SHELL_LOG_DOMAIN,
+        SHELL_LOG_TAG,
+        'thread.visit failed: %{public}s',
+        formatErrorMessage(caught as Object),
+      );
+    }
+  }
+
+  /** Optimistic lastVisitedAt so the Done badge clears before the shell delta returns. */
+  private applyLocalVisit(threadId: string, visitedAt: string): void {
+    const active: ThreadSummary | undefined = this.threadMap.get(threadId);
+    if (active !== undefined) {
+      active.lastVisitedAt = visitedAt;
+      this.threadMap.set(threadId, active);
+      this.emitThreadsChanged();
+      return;
+    }
+    const archived: ThreadSummary | undefined = this.archivedThreadMap.get(threadId);
+    if (archived !== undefined) {
+      archived.lastVisitedAt = visitedAt;
+      this.archivedThreadMap.set(threadId, archived);
+      this.emitThreadsChanged();
+    }
+  }
+
   /** Renames a thread. */
   async renameThread(threadId: string, title: string): Promise<void> {
     const trimmed: string = title.trim();
@@ -4224,6 +4421,17 @@ export class ThreadStore {
     if (!Array.isArray(list)) {
       return;
     }
+    // An empty threads[] on a metadata/enrichment-shaped frame must not delete rows the HTTP
+    // seed already filled. Authoritative empty accounts are rare; prefer keeping what we have.
+    if (list.length === 0 && this.threadMap.size > 0) {
+      hilog.warn(
+        SHELL_LOG_DOMAIN,
+        SHELL_LOG_TAG,
+        'skip empty snapshot replace; keep %{public}d threads',
+        this.threadMap.size,
+      );
+      return;
+    }
     this.debugRawThreadCount = list.length;
     const nextListedIds: Set<string> = new Set<string>();
     for (let i: number = 0; i < list.length; i++) {
@@ -4306,6 +4514,16 @@ export class ThreadStore {
     const kind: string = typeof raw.kind === 'string' ? raw.kind : '';
     if (kind === 'synchronized') {
       this.shellSynchronizedValue = true;
+      hilog.info(
+        SHELL_LOG_DOMAIN,
+        SHELL_LOG_TAG,
+        'shell synchronized threads=%{public}d olderRemaining=%{public}d seedErrLen=%{public}d',
+        this.threadMap.size,
+        this.olderSettledRemaining,
+        this.shellSeedError.length,
+      );
+      // If the seed missed the cut (or a bad frame cleared it before this harden), re-pull HTTP.
+      void this.refreshOlderSettledFromHttpIfMissing();
       return true;
     }
     if (kind === 'snapshot' && raw.snapshot !== undefined) {
@@ -4321,13 +4539,37 @@ export class ThreadStore {
       // A metadata-only enrichment refresh carries `resolvedRepositoryIdentityRoots`,
       // empty threads and only the projects it re-resolved. Replacing the list with its
       // empty `threads` is what emptied the list right after the real snapshot arrived.
-      const enrichment: boolean = Array.isArray(raw.resolvedRepositoryIdentityRoots);
-      if (enrichment) {
+      // Resume can also emit threads:[] without the marker when identity roots are empty;
+      // treat that the same when we already hold rows from the HTTP seed.
+      const markedEnrichment: boolean = Array.isArray(raw.resolvedRepositoryIdentityRoots);
+      const threads: RawShellThread[] | undefined = snapshot.threads;
+      const emptyThreads: boolean = !Array.isArray(threads) || threads.length === 0;
+      const softEnrichment: boolean =
+        emptyThreads &&
+        snapshot.olderSettled === undefined &&
+        this.threadMap.size > 0;
+      if (markedEnrichment || softEnrichment) {
+        hilog.info(
+          SHELL_LOG_DOMAIN,
+          SHELL_LOG_TAG,
+          'skip enrichment snapshot marked=%{public}d soft=%{public}d held=%{public}d',
+          markedEnrichment ? 1 : 0,
+          softEnrichment ? 1 : 0,
+          this.threadMap.size,
+        );
         return false;
       }
       this.shellSnapshotSequenceValue = nextSequence;
       this.replaceShellThreadsFromSnapshot(snapshot.threads);
       this.applyOlderSettledCut(snapshot.olderSettled);
+      hilog.info(
+        SHELL_LOG_DOMAIN,
+        SHELL_LOG_TAG,
+        'authoritative snapshot seq=%{public}d raw=%{public}d olderRemaining=%{public}d',
+        nextSequence,
+        this.debugRawThreadCount,
+        this.olderSettledRemaining,
+      );
       return true;
     }
     if (kind === 'thread.updated' && raw.thread !== undefined) {
