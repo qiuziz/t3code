@@ -33,6 +33,19 @@ export function formatErrorMessage(caught: Object): string {
   if (caught instanceof Error) {
     return caught.message.length > 0 ? caught.message : `${caught}`;
   }
+  // ArkTS / kit BusinessError and plain thrown objects often fail `instanceof Error`.
+  try {
+    const record: Record<string, Object> = caught as Record<string, Object>;
+    const message: Object | undefined = record['message'];
+    if (typeof message === 'string' && message.length > 0) {
+      const code: Object | undefined = record['code'];
+      if (typeof code === 'number' || typeof code === 'string') {
+        return `${message} (code ${code})`;
+      }
+      return message;
+    }
+  } catch (_ignored) {
+  }
   return `${caught}`;
 }
 
