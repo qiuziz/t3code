@@ -535,13 +535,16 @@ struct Index {
 
   aboutToAppear(): void {
     // Idempotent with EntryAbility; keeps prefs wired if Index remounts alone.
-    installAppearancePreferencePersistence();
-    installShelfPreferencePersistence();
-    applyAppearanceTokens(readStoredColorScheme());
     try {
       const ability: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      installAppearancePreferencePersistence(ability);
+      installShelfPreferencePersistence(ability);
+      applyAppearanceTokens(readStoredColorScheme());
       applyApplicationColorMode(readStoredColorScheme(), ability.getApplicationContext());
     } catch (_caught) {
+      installAppearancePreferencePersistence();
+      installShelfPreferencePersistence();
+      applyAppearanceTokens(readStoredColorScheme());
     }
 
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);

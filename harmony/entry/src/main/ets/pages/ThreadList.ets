@@ -10,11 +10,13 @@ import {
   UnsentDraftRowCard,
 } from './components/ThreadListComponents';
 import {
+  persistShelfExpanded,
   SHELF_SETTLED_KEY,
   SHELF_SNOOZED_KEY,
   SHELF_UNSENT_KEY,
   SHELF_WORKING_KEY,
 } from './components/ShelfPrefs';
+
 import {
   FilterOption,
   SETTLED_INITIAL_COUNT,
@@ -169,12 +171,16 @@ export struct ThreadList {
   private toggleSection(sectionKind: ThreadListSectionKind): void {
     if (sectionKind === 'unsent') {
       this.unsentExpanded = !this.unsentExpanded;
+      persistShelfExpanded(SHELF_UNSENT_KEY, this.unsentExpanded);
     } else if (sectionKind === 'working') {
       this.workingExpanded = !this.workingExpanded;
+      persistShelfExpanded(SHELF_WORKING_KEY, this.workingExpanded);
     } else if (sectionKind === 'snoozed') {
       this.snoozedExpanded = !this.snoozedExpanded;
+      persistShelfExpanded(SHELF_SNOOZED_KEY, this.snoozedExpanded);
     } else if (sectionKind === 'settled') {
       this.settledExpanded = !this.settledExpanded;
+      persistShelfExpanded(SHELF_SETTLED_KEY, this.settledExpanded);
       // Expanding Settled with only trimmed rows must page them in (iOS olderSettledShelf).
       if (this.settledExpanded && this.hasMore) {
         this.onLoadMore();

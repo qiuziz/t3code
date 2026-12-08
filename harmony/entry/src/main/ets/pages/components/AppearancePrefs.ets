@@ -3,6 +3,11 @@ import { common } from '@kit.AbilityKit';
 import { IosTheme, IosColorScheme } from './IosTheme';
 import { SettingsTheme } from './SettingsComponents';
 import { ComposerTokens } from './ComposerSurface';
+import {
+  bindUiPrefsContext,
+  durableReconcileString,
+  durableWriteString,
+} from './UiDurablePrefs';
 
 export const COLOR_SCHEME_KEY: string = 't3ColorScheme';
 export const SYSTEM_DARK_KEY: string = 't3SystemDark';
@@ -51,11 +56,21 @@ export function themeAccentOption(id: ThemeAccentId): ThemeAccentOption {
 
 /**
  * Must run before the first readStoredColorScheme() so AppStorage survives process death.
- * Mirrors mobile preferences persistence for appearance.
+ * Loads durable preferences (flushed) into AppStorage, then wires PersistentStorage for
+ * in-process @StorageLink reactivity. Mirrors mobile preferences persistence.
  */
-export function installAppearancePreferencePersistence(): void {
+export function installAppearancePreferencePersistence(context?: common.Context): void {
+  if (context !== undefined) {
+    bindUiPrefsContext(context);
+  }
+  // Legacy PersistentStorage first (may hydrate AppStorage from older builds).
   PersistentStorage.persistProp(COLOR_SCHEME_KEY, 'system');
   PersistentStorage.persistProp(THEME_ACCENT_KEY, 't3-code');
+  const scheme: string = durableReconcileString(COLOR_SCHEME_KEY, 'system');
+  const accent: string = durableReconcileString(THEME_ACCENT_KEY, 't3-code');
+  // Re-bind so StorageLink sees reconciled values.
+  AppStorage.setOrCreate<string>(COLOR_SCHEME_KEY, scheme);
+  AppStorage.setOrCreate<string>(THEME_ACCENT_KEY, accent);
 }
 
 export function readStoredColorScheme(): IosColorScheme {
@@ -113,12 +128,12 @@ export function applyApplicationColorMode(
 }
 
 export function persistColorScheme(scheme: IosColorScheme): void {
-  AppStorage.setOrCreate<string>(COLOR_SCHEME_KEY, scheme);
+  durableWriteString(COLOR_SCHEME_KEY, scheme);
   applyAppearanceTokens(scheme);
 }
 
 export function persistThemeAccent(accentId: ThemeAccentId): void {
-  AppStorage.setOrCreate<string>(THEME_ACCENT_KEY, accentId);
+  durableWriteString(THEME_ACCENT_KEY, accentId);
   applyAppearanceTokens(readStoredColorScheme());
   bumpAppearanceEpoch();
 }

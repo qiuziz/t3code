@@ -80,9 +80,9 @@ function routeNotificationWant(want: Want): void {
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    // Persist keys before any AppStorage read so shelves / appearance survive relaunch.
-    installAppearancePreferencePersistence();
-    installShelfPreferencePersistence();
+    // Durable prefs + PersistentStorage before any AppStorage read (cold-start safe).
+    installAppearancePreferencePersistence(this.context);
+    installShelfPreferencePersistence(this.context);
     try {
       syncSystemDarkFromColorMode(this.context.config.colorMode);
     } catch (_caught) {
@@ -142,13 +142,19 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    // Main window is created, set main page for this ability
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageCreate');
-
+    const scheme = readStoredColorScheme();
+    applyAppearanceTokens(scheme);
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(DOMAIN, 'testTag', 'Failed to load the content. Cause: %{public}s', JSON.stringify(err));
         return;
+      }
+      try {
+        const win: window.Window = windowStage.getMainWindowSync();
+        const dark: boolean = AppStorage.get<boolean>('t3AppearanceDark') === true;
+        win.setWindowBackgroundColor(dark ? '#111111' : '#FFFFFF');
+      } catch (_caught) {
       }
       hilog.info(DOMAIN, 'testTag', 'Succeeded in loading the content.');
     });
