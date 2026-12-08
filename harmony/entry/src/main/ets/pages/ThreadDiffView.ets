@@ -318,6 +318,8 @@ export struct ThreadDiffView {
    * spell on `loading` therefore restarted the 20s clock every ~10s. Key it on this flag instead.
    */
   private spellUnresolved: boolean = false;
+  /** True once the current mode rendered diff rows; cleared when a user-started load begins. */
+  private hasRenderedContent: boolean = false;
   /** Last context signature applied — skips no-op @Watch storms from parent rebuilds. */
   private lastContextSignature: string = '';
 
@@ -355,10 +357,16 @@ export struct ThreadDiffView {
     }
     this.lastContextSignature = signature;
     this.selectedFile = '';
-    this.headRef = '';
-    this.baseRef = '';
+    // Device 02:37: Branch content rendered at +2s, then a socket drop/reconnect bumped
+    // contextKey; the context reload cleared the rows and showed Loading, which later timed out.
+    // A context refresh over already rendered content must not blank it: refresh in background.
+    const hadContent: boolean = this.hasRenderedContent && !this.loading && !this.loadTimedOut;
+    if (!hadContent) {
+      this.headRef = '';
+      this.baseRef = '';
+    }
     // Keep the visible Loading deadline — @Watch storms must not reset the 20s clock.
-    this.reload(false);
+    this.reload(false, hadContent);
   }
 
   private canUseThreadMode(): boolean {
@@ -432,7 +440,7 @@ export struct ThreadDiffView {
     }, DIFF_LOAD_WATCHDOG_MS);
   }
 
-  private async reload(resetDeadline: boolean = true): Promise<void> {
+  private async reload(resetDeadline: boolean = true, preserveContent: boolean = false): Promise<void> {
     this.generation++;
     const generation: number = this.generation;
     const store: DiffStore | null = this.diffStore;
@@ -450,9 +458,12 @@ export struct ThreadDiffView {
 
     // A context-driven reload (@Watch) while this spell is already Loading or Timed out must not
     // restart the visible 20s clock or flip Timed out back to Loading.
-    const keepSpell: boolean = !resetDeadline && (this.spellUnresolved || this.loading || this.loadTimedOut);
+    const keepContent: boolean = preserveContent && !resetDeadline && this.hasRenderedContent;
+    const keepSpell: boolean = keepContent ||
+      (!resetDeadline && (this.spellUnresolved || this.loading || this.loadTimedOut));
     if (!keepSpell) {
       this.spellUnresolved = true;
+      this.hasRenderedContent = false;
       // Drop stale Working Tree rows so Branch always shows Loading/Error StateBlock.
       this.applyParsedFiles([], false, '', '');
       this.incomplete = false;
@@ -538,14 +549,17 @@ export struct ThreadDiffView {
       this.loadTimedOut = false;
       this.errorText = '';
       this.spellUnresolved = false;
+      this.hasRenderedContent = files.length > 0;
       requestFailed = false;
     } catch (caught) {
       if (generation !== this.generation) {
         return;
       }
-      requestFailed = true;
-      this.errorText = reviewErrorText(formatErrorMessage(caught as Object));
-      this.applyParsedFiles([], false, '', '');
+      requestFailed = !keepContent;
+      if (!keepContent) {
+        this.errorText = reviewErrorText(formatErrorMessage(caught as Object));
+        this.applyParsedFiles([], false, '', '');
+      }
       // Keep the wall clock while this visible spell is unresolved (reconnect failures).
       if (!this.spellUnresolved) {
         this.clearLoadWatchdog();
