@@ -61,24 +61,23 @@ export async function ensureServiceInformationSlot(): Promise<void> {
 
 async function buildOpenAppWantAgent(threadId: string): Promise<WantAgent | null> {
   try {
-    const wantBase = {
-      deviceId: '',
-      bundleName: BUNDLE_NAME,
-      abilityName: ABILITY_NAME,
-      action: '',
-      entities: [] as string[],
-      uri: '',
-      parameters: threadId.length > 0
-        ? {
-          't3_from_notification': true,
-          't3_thread_id': threadId,
-        }
-        : {
-          't3_from_notification': true,
-        },
-    };
+    const parameters: Record<string, Object> = {};
+    parameters['t3_from_notification'] = true as Object;
+    if (threadId.length > 0) {
+      parameters['t3_thread_id'] = threadId as Object;
+    }
     const info: wantAgent.WantAgentInfo = {
-      wants: [wantBase],
+      wants: [
+        {
+          deviceId: '',
+          bundleName: BUNDLE_NAME,
+          abilityName: ABILITY_NAME,
+          action: '',
+          entities: [],
+          uri: '',
+          parameters: parameters,
+        },
+      ],
       actionType: wantAgent.OperationType.START_ABILITY,
       requestCode: Date.now() % 100000,
       actionFlags: [wantAgent.WantAgentFlags.CONSTANT_FLAG],
