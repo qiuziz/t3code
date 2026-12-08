@@ -694,9 +694,26 @@ function appendRunRows(
   }
   for (let i: number = 0; i < group.length; i++) {
     const message: ThreadMessage = group[i];
-    // Reasoning inside a mixed tool group stays expanded so "Thought" stays visible.
-    const rowExpanded: boolean =
-      isReasoningMessage(message) || containsValue(options.expandedRowIds, message.id);
+    // iOS ThreadReasoningGroup: reasoning keeps independent Thought chrome even
+    // inside a mixed tool run (not a generic work-row preview).
+    if (isReasoningMessage(message)) {
+      const thoughtPending: boolean = message.pending;
+      const thoughtLabel: string = thoughtPending ? 'Thinking' : 'Thought';
+      const thoughtDetail: string = message.text;
+      rows.push({
+        id: `thought:${message.id}`,
+        kind: 'thought-group',
+        message: message,
+        label: thoughtLabel,
+        detail: thoughtDetail,
+        expanded: true,
+        pending: thoughtPending,
+        runKey: segmentKey,
+        revision: `${thoughtLabel}|${thoughtDetail.length}|${thoughtPending ? '1' : '0'}`,
+      });
+      continue;
+    }
+    const rowExpanded: boolean = containsValue(options.expandedRowIds, message.id);
     const label: string = workRowLabel(message, rowExpanded);
     const detail: string = workRowDetail(message, rowExpanded, options);
     rows.push({
@@ -1875,12 +1892,16 @@ export struct ThreadThoughtGroup {
   build() {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
-        NativeIcon({ name: NativeIcons.WORK_THINKING, glyphSize: 14, color: IosTheme.FOREGROUND_MUTED });
+        SymbolGlyph($r('sys.symbol.lightbulb'))
+          .fontSize(14)
+          .fontColor([this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED])
+          .accessibilityLevel('no');
         Text(this.label)
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
-          .maxLines(1);
+          .maxLines(1)
+          .accessibilityText(this.label);
       }
       .width('100%')
       .height(30)
