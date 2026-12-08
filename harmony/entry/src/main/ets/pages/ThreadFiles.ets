@@ -1,8 +1,9 @@
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { formatErrorMessage } from '../model/ViewModels';
 import { type FileEntry, type ReadFileResult } from '../net/EnvironmentApi';
 import { RpcClient } from '../rpc/RpcClient';
-import { FilesStore, resolveAssetUrl, SEARCH_ENTRIES_LIMIT } from '../state/FilesStore';
+import { FilesConnectionRef, FilesStore, resolveAssetUrl, SEARCH_ENTRIES_LIMIT } from '../state/FilesStore';
 import { FileIcon } from './components/FileIcon';
 import { IosTheme } from './components/IosTheme';
 import { ThreadFileAudioPreview } from './components/ThreadFileAudioPreview';
@@ -11,6 +12,11 @@ import { ThreadFilePdfPreview } from './components/ThreadFilePdfPreview';
 import { MarkdownMessageContent } from './components/ThreadViewComponents';
 import { ThreadFileVideoPreview } from './components/ThreadFileVideoPreview';
 import { ThreadZipArchivePreview, isZipPreviewName } from './components/ThreadZipArchivePreview';
+const FILES_LOG_DOMAIN: number = 0x7A43;
+const FILES_LOG_TAG: string = 'T3Files';
+/** A root listing that has not answered by then is treated as failed (Retry offered). */
+const ROOT_LISTING_DEADLINE_MS: number = 10_000;
+
 
 /** Mirrors apps/mobile FilesBrowserHeader / FileTreeBrowser spacing. */
 const ROW_MIN_HEIGHT: number = 46;
@@ -720,6 +726,13 @@ export struct ThreadFiles {
   /** Not @Prop: a class instance passed at construction; contextKey drives reloads. */
   filesStore: FilesStore | null = null;
   /**
+   * Live view of the current connection's FilesStore / client. Preferred over the plain
+   * `filesStore` / `client` fields, which ArkUI only initialises at construction and which
+   * therefore keep pointing at a dead socket after a reconnect (hardcore 0.1.21: Files
+   * fell back to "Loading files" after a fast swipe / tapping a zip and never recovered).
+   */
+  filesConnectionRef: FilesConnectionRef | null = null;
+  /**
    * Optional connected RPC client. Only used for `projects.listIgnoredFiles`; without it
    * the tree still loads and simply never dims ignored entries.
    */
@@ -773,9 +786,12 @@ export struct ThreadFiles {
   private searchEntries: FileEntry[] = [];
   private searchTimer: number = -1;
   private generation: number = 0;
+  private lastWorkspaceIdentity: string = '';
+  private rootDeadlineTimer: number = -1;
 
   aboutToAppear(): void {
     this.registerBackHandler((): boolean => this.handleInnerBack());
+    this.lastWorkspaceIdentity = this.workspaceIdentity();
     this.resetAndLoad();
   }
 
@@ -783,6 +799,7 @@ export struct ThreadFiles {
     this.registerBackHandler(null);
     this.generation++;
     this.clearSearchTimer();
+    this.clearRootDeadline();
   }
 
   private handleInnerBack(): boolean {
@@ -804,8 +821,32 @@ export struct ThreadFiles {
     }
   }
 
+  /**
+   * contextKey = `<connectionEpoch>|thread|<threadId>|<root>`. A socket drop / reconnect
+   * bumps connectionEpoch only. Hardcore 0.1.21: every such bump ran resetAndLoad, which
+   * cleared the tree (and an open preview) into "Loading files"; the reload then went to the
+   * FilesStore captured at construction, i.e. the dead socket, and never settled.
+   * A reconnect now keeps the tree, expansion and preview, and refreshes in the background
+   * through the live store.
+   */
   onContextChanged(): void {
+    const identity: string = this.workspaceIdentity();
+    if (identity === this.lastWorkspaceIdentity) {
+      hilog.info(FILES_LOG_DOMAIN, FILES_LOG_TAG,
+        'context refresh, same workspace: keep rows=%{public}d preview=%{public}s',
+        this.rowCount, this.previewKind);
+      this.refreshKeepingContent();
+      return;
+    }
+    this.lastWorkspaceIdentity = identity;
     this.resetAndLoad();
+  }
+
+  /** Thread / draft identity carried by contextKey, without the leading connection epoch. */
+  private workspaceIdentity(): string {
+    const key: string = this.contextKey;
+    const sep: number = key.indexOf('|');
+    return sep >= 0 ? key.substring(sep + 1) : key;
   }
 
   private resetAndLoad(): void {
@@ -832,8 +873,18 @@ export struct ThreadFiles {
     this.loadIgnoredPaths();
   }
 
+  private liveFilesStore(): FilesStore | null {
+    const ref: FilesConnectionRef | null = this.filesConnectionRef;
+    return ref !== null ? ref.filesStore : this.filesStore;
+  }
+
+  private liveClient(): RpcClient | null {
+    const ref: FilesConnectionRef | null = this.filesConnectionRef;
+    return ref !== null ? ref.client : this.client;
+  }
+
   private hasContext(): boolean {
-    return this.filesStore !== null && this.cwd.trim().length > 0;
+    return this.liveFilesStore() !== null && this.cwd.trim().length > 0;
   }
 
   private isSearching(): boolean {
@@ -862,7 +913,7 @@ export struct ThreadFiles {
    * listing is a presentation nicety, and the tree must never wait on it.
    */
   private async loadIgnoredPaths(): Promise<void> {
-    const client: RpcClient | null = this.client;
+    const client: RpcClient | null = this.liveClient();
     if (client === null || !this.hasContext()) {
       return;
     }
@@ -892,36 +943,59 @@ export struct ThreadFiles {
     return out;
   }
 
-  private async loadRoot(): Promise<void> {
-    if (!this.hasContext()) {
-      this.rootPending = false;
-      this.rebuildRows();
-      return;
+  /**
+   * Loads the root listing. Rows already on screen are never cleared by a failed or
+   * unanswered reload: a failure only replaces the tree when there is nothing to show.
+   * `restart` bumps the generation so replies of earlier root loads are ignored.
+   */
+  private async loadRoot(restart: boolean = false): Promise<void> {
+    if (restart) {
+      this.generation++;
     }
-    const store: FilesStore | null = this.filesStore;
-    if (store === null) {
+    const store: FilesStore | null = this.liveFilesStore();
+    if (store === null || this.cwd.trim().length === 0) {
+      // Disconnected (teardown nulls the store) — keep whatever is on screen. With no rows,
+      // the deadline turns the spinner into an error with Retry instead of an endless
+      // "Loading files".
+      if (!this.entriesByDirectory.has(ROOT_DIRECTORY)) {
+        this.rootPending = true;
+        this.armRootDeadline(this.generation, 'no connection');
+      }
       return;
     }
     const generation: number = this.generation;
-    this.rootPending = true;
-    this.rootError = '';
+    const hadRows: boolean = this.entriesByDirectory.has(ROOT_DIRECTORY);
+    this.rootPending = !hadRows;
+    if (!hadRows) {
+      this.rootError = '';
+    }
+    this.armRootDeadline(generation, 'listing');
     try {
       const listing = await store.listEntries(this.cwd, ROOT_DIRECTORY);
       if (generation !== this.generation) {
         return;
       }
+      this.clearRootDeadline();
       this.entriesByDirectory.set(ROOT_DIRECTORY, filterDirectChildren(
         listing.entries,
         ROOT_DIRECTORY,
       ));
       this.rootTruncated = listing.truncated;
       this.errorsByDirectory.delete(ROOT_DIRECTORY);
+      this.rootError = '';
+      hilog.info(FILES_LOG_DOMAIN, FILES_LOG_TAG, 'root listing ok entries=%{public}d',
+        listing.entries.length);
     } catch (caught) {
       if (generation !== this.generation) {
         return;
       }
-      this.entriesByDirectory.delete(ROOT_DIRECTORY);
-      this.rootError = formatErrorMessage(caught as Object);
+      this.clearRootDeadline();
+      const message: string = formatErrorMessage(caught as Object);
+      hilog.info(FILES_LOG_DOMAIN, FILES_LOG_TAG, 'root listing failed keptRows=%{public}s',
+        `${hadRows}`);
+      if (!this.entriesByDirectory.has(ROOT_DIRECTORY)) {
+        this.rootError = message;
+      }
     } finally {
       if (generation === this.generation) {
         this.rootPending = false;
@@ -930,8 +1004,74 @@ export struct ThreadFiles {
     }
   }
 
+  /**
+   * Reconnect / context refresh for the same workspace: keep the tree, expanded folders,
+   * search and an open preview; reload listings in the background through the live store.
+   */
+  private refreshKeepingContent(): void {
+    this.generation++;
+    const expanded: string[] = this.expandedPaths.slice();
+    void this.loadRoot();
+    this.loadIgnoredPaths();
+    for (let i: number = 0; i < expanded.length; i++) {
+      if (this.entriesByDirectory.has(expanded[i])) {
+        void this.reloadDirectoryKeepingContent(expanded[i]);
+      } else {
+        void this.loadDirectory(expanded[i]);
+      }
+    }
+    if (this.isSearching()) {
+      void this.runSearch(this.searchQuery.trim());
+    }
+  }
+
+  /** Reloads one expanded directory without dropping its current children on failure. */
+  private async reloadDirectoryKeepingContent(directory: string): Promise<void> {
+    const store: FilesStore | null = this.liveFilesStore();
+    if (store === null || directory.length === 0 || this.cwd.trim().length === 0) {
+      return;
+    }
+    const generation: number = this.generation;
+    try {
+      const listing = await store.listEntries(this.cwd, directory);
+      if (generation !== this.generation) {
+        return;
+      }
+      this.entriesByDirectory.set(directory, filterDirectChildren(listing.entries, directory));
+      this.errorsByDirectory.delete(directory);
+      this.rebuildRows();
+    } catch (_caught) {
+      // Keep the previous children of this folder.
+    }
+  }
+
+  private armRootDeadline(generation: number, reason: string): void {
+    this.clearRootDeadline();
+    this.rootDeadlineTimer = setTimeout((): void => {
+      this.rootDeadlineTimer = -1;
+      if (generation !== this.generation) {
+        return;
+      }
+      if (this.entriesByDirectory.has(ROOT_DIRECTORY)) {
+        return;
+      }
+      hilog.info(FILES_LOG_DOMAIN, FILES_LOG_TAG, 'root listing deadline (%{public}s)', reason);
+      this.generation++;
+      this.rootPending = false;
+      this.rootError = 'The file list did not load. Check the connection and try again.';
+      this.rebuildRows();
+    }, ROOT_LISTING_DEADLINE_MS);
+  }
+
+  private clearRootDeadline(): void {
+    if (this.rootDeadlineTimer >= 0) {
+      clearTimeout(this.rootDeadlineTimer);
+      this.rootDeadlineTimer = -1;
+    }
+  }
+
   private async loadDirectory(directory: string): Promise<void> {
-    const store: FilesStore | null = this.filesStore;
+    const store: FilesStore | null = this.liveFilesStore();
     if (store === null || directory.length === 0 || this.loadingDirectories.has(directory)) {
       return;
     }
@@ -1066,7 +1206,7 @@ export struct ThreadFiles {
   }
 
   private async runSearch(query: string): Promise<void> {
-    const store: FilesStore | null = this.filesStore;
+    const store: FilesStore | null = this.liveFilesStore();
     if (store === null || query.length === 0) {
       this.searchPending = false;
       return;
@@ -1084,9 +1224,11 @@ export struct ThreadFiles {
       if (generation !== this.generation || query !== this.searchQuery.trim()) {
         return;
       }
-      this.searchEntries = [];
-      this.searchTruncated = false;
-      this.searchError = formatErrorMessage(caught as Object);
+      // A failed refresh (e.g. reconnect) keeps the matches already shown.
+      if (this.searchEntries.length === 0) {
+        this.searchTruncated = false;
+        this.searchError = formatErrorMessage(caught as Object);
+      }
     } finally {
       if (generation === this.generation && query === this.searchQuery.trim()) {
         this.searchPending = false;
@@ -1096,7 +1238,7 @@ export struct ThreadFiles {
   }
 
   private async openPreview(row: FilesRowView): Promise<void> {
-    const store: FilesStore | null = this.filesStore;
+    const store: FilesStore | null = this.liveFilesStore();
     if (store === null) {
       return;
     }
@@ -1145,7 +1287,7 @@ export struct ThreadFiles {
   }
 
   private async resolveZipUrl(path: string): Promise<string | null> {
-    const store: FilesStore | null = this.filesStore;
+    const store: FilesStore | null = this.liveFilesStore();
     if (store === null) {
       return null;
     }
@@ -1336,7 +1478,7 @@ export struct ThreadFiles {
   }
 
   private retryImagePreview(): void {
-    const store: FilesStore | null = this.filesStore;
+    const store: FilesStore | null = this.liveFilesStore();
     const path: string = this.previewPath;
     if (store === null || path.length === 0) {
       return;
@@ -1394,7 +1536,7 @@ export struct ThreadFiles {
   }
 
   private retryVideoPreview(): void {
-    const store: FilesStore | null = this.filesStore;
+    const store: FilesStore | null = this.liveFilesStore();
     const path: string = this.previewPath;
     if (store === null || path.length === 0) {
       return;
@@ -1452,7 +1594,7 @@ export struct ThreadFiles {
   }
 
   private retryAudioPreview(): void {
-    const store: FilesStore | null = this.filesStore;
+    const store: FilesStore | null = this.liveFilesStore();
     const path: string = this.previewPath;
     if (store === null || path.length === 0) {
       return;
@@ -1511,7 +1653,7 @@ export struct ThreadFiles {
   }
 
   private retryPdfPreview(): void {
-    const store: FilesStore | null = this.filesStore;
+    const store: FilesStore | null = this.liveFilesStore();
     const path: string = this.previewPath;
     if (store === null || path.length === 0) {
       return;
@@ -1565,7 +1707,7 @@ export struct ThreadFiles {
 
   /** Reads the file fresh so a truncated preview never truncates the copied text. */
   private async copyFileContents(path: string): Promise<void> {
-    const store: FilesStore | null = this.filesStore;
+    const store: FilesStore | null = this.liveFilesStore();
     if (store === null || path.length === 0) {
       return;
     }
@@ -1774,9 +1916,33 @@ export struct ThreadFiles {
 
   @Builder
   private ListBody() {
-    if (!this.hasContext()) {
+    if (!this.hasContext() && this.rowCount === 0 && this.rootError.length > 0) {
+      Column({ space: 10 }) {
+        Text('Files unavailable')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(IosTheme.DANGER_FG);
+        Text(this.rootError)
+          .fontSize(13)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .textAlign(TextAlign.Center)
+          .copyOption(CopyOptions.LocalDevice);
+        Button('Retry')
+          .height(34)
+          .fontSize(13)
+          .backgroundColor(IosTheme.ROW_HOVER_BG)
+          .fontColor(IosTheme.FOREGROUND)
+          .onClick(() => {
+            this.loadRoot(true);
+          });
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.Center)
+      .padding(24);
+    } else if (!this.hasContext() && this.rowCount === 0 && !this.rootPending) {
       this.EmptyState('Files unavailable', 'This thread does not have an active workspace path.');
-    } else if (this.rootPending && this.rowCount === 0) {
+    } else if ((this.rootPending || !this.hasContext()) && this.rowCount === 0) {
       Column({ space: 10 }) {
         LoadingProgress()
           .width(26)

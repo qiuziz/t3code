@@ -157,11 +157,12 @@ export class FilesStore {
   }
 
   async listEntries(cwd: string, directoryPath: string): Promise<DirListing> {
-    const payload: ListEntriesPayload = { cwd: cwd.trim() };
     const dir: string = directoryPath.trim();
-    if (dir.length > 0) {
-      payload.directoryPath = dir;
-    }
+    // Always send directoryPath, '' included. Without it the server answers
+    // projects.listEntries from the whole-workspace search index (fff), whose picker
+    // lock the watcher can hold for a long time; with '' it is a plain readdir of the
+    // root, which is what apps/mobile sends for the root (directoryPath: "").
+    const payload: ListEntriesPayload = { cwd: cwd.trim(), directoryPath: dir };
     const raw: object = await this.client.request(METHOD_LIST_ENTRIES, payload);
     return {
       directoryPath: dir,
@@ -254,4 +255,18 @@ export class FilesStore {
     }
     return relativeUrl;
   }
+}
+
+/**
+ * Stable indirection to the current connection's FilesStore / RPC client.
+ *
+ * Custom-component fields that are not @Prop are only initialised from the parent at
+ * construction, so a page kept mounted across a socket drop kept the FilesStore of the
+ * dead socket. Requests on that client are sent into a null socket and never settle
+ * (the transport silently drops the send). Index owns one ref and swaps its contents on
+ * connect / teardown; pages read through the ref at call time.
+ */
+export class FilesConnectionRef {
+  filesStore: FilesStore | null = null;
+  client: RpcClient | null = null;
 }

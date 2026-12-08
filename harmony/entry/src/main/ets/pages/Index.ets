@@ -43,7 +43,7 @@ import {
 import { RecentThreads, RecentThreadSnapshot, RECENT_THREADS_SCHEMA_VERSION } from '../state/RecentThreads';
 import { DiffStore } from '../state/DiffStore';
 import { ThreadHeaderStore } from '../state/ThreadHeaderStore';
-import { FilesStore, resolveAssetUrl } from '../state/FilesStore';
+import { FilesConnectionRef, FilesStore, resolveAssetUrl } from '../state/FilesStore';
 import { TerminalOutputStore } from '../state/TerminalOutputStore';
 import { PtyTerminalSessionInfo, PtyTerminalStore } from '../state/PtyTerminalStore';
 import { UnsentDraftsStore, UnsentTaskDraft } from '../state/UnsentDraftsStore';
@@ -428,6 +428,8 @@ struct Index {
   private diffStore: DiffStore | null = null;
   private threadHeaderStore: ThreadHeaderStore | null = null;
   private filesStore: FilesStore | null = null;
+  /** Stable ref handed to ThreadFiles; contents follow connect / teardown. */
+  private readonly filesConnectionRef: FilesConnectionRef = new FilesConnectionRef();
   private terminalOutputStore: TerminalOutputStore | null = null;
   private ptyTerminalStore: PtyTerminalStore | null = null;
   private unsentDraftsStore: UnsentDraftsStore | null = null;
@@ -997,6 +999,8 @@ struct Index {
       this.diffStore = new DiffStore(socket.client);
       this.threadHeaderStore = new ThreadHeaderStore(socket.client);
       this.filesStore = new FilesStore(socket.client);
+      this.filesConnectionRef.filesStore = this.filesStore;
+      this.filesConnectionRef.client = socket.client;
       this.terminalOutputStore = new TerminalOutputStore(socket.client);
       this.ptyTerminalStore = new PtyTerminalStore(socket.client);
       const ptyStore: PtyTerminalStore = this.ptyTerminalStore;
@@ -1230,6 +1234,8 @@ struct Index {
       this.threadHeaderStore = null;
     }
     this.filesStore = null;
+    this.filesConnectionRef.filesStore = null;
+    this.filesConnectionRef.client = null;
     if (this.ptyTerminalStore !== null) {
       if (this.ptyChangeHandler !== null) {
         this.ptyTerminalStore.removeChangeHandler(this.ptyChangeHandler);
@@ -2770,6 +2776,7 @@ struct Index {
               threadId: this.draftVisible ? '' : this.selectedThreadId,
               httpBaseUrl: this.activeEnv?.httpBaseUrl ?? this.serverUrl,
               filesStore: this.filesStore,
+              filesConnectionRef: this.filesConnectionRef,
               client: this.phase === 'connected' ? this.webSocket?.client ?? null : null,
               registerBackHandler: (handler: (() => boolean) | null): void => {
                 this.filesBackHandler = handler;
