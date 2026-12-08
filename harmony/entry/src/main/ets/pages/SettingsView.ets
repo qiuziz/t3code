@@ -532,6 +532,7 @@ export struct SettingsView {
       detailRow('Language', 'Chinese (zh-CN)', 'The on-device model supports Chinese only.'),
       detailRow('Recording limit', `${VOICE_RECORDING_LIMIT_SECONDS} seconds`),
       detailRow('Audio input', 'This device’s microphone'),
+      detailRow('Permission', 'Asked on first mic tap', 'Deny → enable later in system Settings → Apps → T3 Code → Microphone.'),
     ];
   }
 
@@ -1350,7 +1351,12 @@ export struct SettingsView {
             AppStorage.setOrCreate('t3PrQaFixture', next);
           },
         });
-        Text('Voice input starts from the composer’s microphone button. The microphone permission is requested the first time it is used.')
+        Text('Voice input starts from the composer’s microphone button. HarmonyOS asks for microphone access the first time you tap it. If you deny it, dictation stays unavailable until you enable Microphone for T3 Code in system Settings → Apps.')
+          .fontSize(12)
+          .fontColor(IosTheme.FOREGROUND_TERTIARY)
+          .width('100%')
+          .padding({ left: 4, right: 4 });
+        Text('Recognition uses Core Speech Kit on-device (zh-CN). Audio does not leave this device for dictation.')
           .fontSize(12)
           .fontColor(IosTheme.FOREGROUND_TERTIARY)
           .width('100%')

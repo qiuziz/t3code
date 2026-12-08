@@ -75,14 +75,30 @@ export function resolveCurrentModelOption(
 export function resolveDescriptorChoiceLabel(
   descriptor: ProviderOptionDescriptor,
   selection: ModelSelectionPayload | null,
+  reportedSelection: ModelSelectionPayload | null,
 ): string {
   const selections: ProviderOptionSelection[] =
     selection !== null && selection.options !== undefined ? selection.options : [];
   let selectedValue: string | boolean | undefined = descriptor.currentValue;
+  let foundExplicit: boolean = false;
   for (let i: number = 0; i < selections.length; i++) {
     if (selections[i].id === descriptor.id) {
       selectedValue = selections[i].value;
+      foundExplicit = true;
       break;
+    }
+  }
+  // iOS getReportedOptionValue: only when local selection omitted this id.
+  if (!foundExplicit && reportedSelection !== null && reportedSelection.options !== undefined) {
+    if (selection === null ||
+      (selection.instanceId === reportedSelection.instanceId &&
+        selection.model === reportedSelection.model)) {
+      for (let i: number = 0; i < reportedSelection.options.length; i++) {
+        if (reportedSelection.options[i].id === descriptor.id) {
+          selectedValue = reportedSelection.options[i].value;
+          break;
+        }
+      }
     }
   }
 
@@ -97,6 +113,9 @@ export function resolveDescriptorChoiceLabel(
         return choices[i].label;
       }
     }
+    if (selectedValue === 'default') {
+      return 'Default';
+    }
     return selectedValue;
   }
 
@@ -108,22 +127,139 @@ export function resolveDescriptorChoiceLabel(
   return choices.length > 0 ? choices[0].label : '';
 }
 
+function isReasoningDescriptor(desc: ProviderOptionDescriptor): boolean {
+  if (desc.role === 'reasoning') {
+    return true;
+  }
+  const id: string = desc.id;
+  return id === 'reasoningEffort' || id === 'effort' || id === 'reasoning' ||
+    id === 'variant' || id === 'reasoning_effort' || id === 'thinking_level' ||
+    id === 'thought_level' || id === 'thinking';
+}
+
+/**
+ * Aligns with packages/client-runtime buildTraitsTriggerDisplay:
+ * skip Off booleans, fold Fast/Ultrafast into the reasoning label, prefer reported
+ * selection values when the local selection omitted that option id.
+ */
 export function buildTraitSummary(
   option: ModelOptionItem | null,
   selection: ModelSelectionPayload | null,
+  reportedSelection: ModelSelectionPayload | null,
 ): string {
   if (option === null || option.optionDescriptors === undefined) {
     return '';
   }
   const parts: string[] = [];
+  let reasoningIndex: number = -1;
+  let speedLabel: string = '';
   for (let i: number = 0; i < option.optionDescriptors.length; i++) {
     const desc: ProviderOptionDescriptor = option.optionDescriptors[i];
-    const label: string = resolveDescriptorChoiceLabel(desc, selection);
-    if (label.length > 0) {
-      parts.push(label);
+    if (desc.id === 'fastMode' && desc.type === 'boolean') {
+      const on: boolean = resolveDescriptorBoolean(desc, selection, reportedSelection);
+      if (on) {
+        speedLabel = 'Fast';
+      }
+      continue;
+    }
+    if (desc.id === 'ultracode' && desc.type === 'boolean') {
+      const on: boolean = resolveDescriptorBoolean(desc, selection, reportedSelection);
+      if (on) {
+        parts.push(desc.label);
+      }
+      continue;
+    }
+    if (desc.id === 'serviceTier' && desc.type === 'select') {
+      const value: string = resolveDescriptorChoiceId(desc, selection, reportedSelection);
+      const label: string = resolveDescriptorChoiceLabel(desc, selection, reportedSelection);
+      if (value === 'default' || label === 'Fast' || label === 'Ultrafast') {
+        if (label === 'Fast' || label === 'Ultrafast') {
+          speedLabel = label;
+        }
+        continue;
+      }
+    }
+    if (desc.type === 'boolean') {
+      const on: boolean = resolveDescriptorBoolean(desc, selection, reportedSelection);
+      if (on) {
+        parts.push(`${desc.label} On`);
+      }
+      continue;
+    }
+    const label: string = resolveDescriptorChoiceLabel(desc, selection, reportedSelection);
+    if (label.length === 0) {
+      continue;
+    }
+    if (reasoningIndex < 0 && isReasoningDescriptor(desc)) {
+      reasoningIndex = parts.length;
+    }
+    parts.push(label);
+  }
+  if (parts.length === 0 && speedLabel.length > 0) {
+    return speedLabel;
+  }
+  if (speedLabel.length > 0) {
+    if (reasoningIndex >= 0) {
+      parts[reasoningIndex] = `${parts[reasoningIndex]} ${speedLabel}`;
+    } else {
+      parts.push(speedLabel);
     }
   }
   return parts.join(' · ');
+}
+
+function resolveDescriptorBoolean(
+  descriptor: ProviderOptionDescriptor,
+  selection: ModelSelectionPayload | null,
+  reportedSelection: ModelSelectionPayload | null,
+): boolean {
+  const selections: ProviderOptionSelection[] =
+    selection !== null && selection.options !== undefined ? selection.options : [];
+  for (let i: number = 0; i < selections.length; i++) {
+    if (selections[i].id === descriptor.id) {
+      return selections[i].value === true;
+    }
+  }
+  if (reportedSelection !== null && reportedSelection.options !== undefined) {
+    for (let i: number = 0; i < reportedSelection.options.length; i++) {
+      if (reportedSelection.options[i].id === descriptor.id) {
+        return reportedSelection.options[i].value === true;
+      }
+    }
+  }
+  return descriptor.currentValue === true;
+}
+
+function resolveDescriptorChoiceId(
+  descriptor: ProviderOptionDescriptor,
+  selection: ModelSelectionPayload | null,
+  reportedSelection: ModelSelectionPayload | null,
+): string {
+  const selections: ProviderOptionSelection[] =
+    selection !== null && selection.options !== undefined ? selection.options : [];
+  for (let i: number = 0; i < selections.length; i++) {
+    if (selections[i].id === descriptor.id) {
+      const raw: string | boolean = selections[i].value;
+      if (typeof raw === 'string') {
+        return raw;
+      }
+    }
+  }
+  if (reportedSelection !== null && reportedSelection.options !== undefined) {
+    for (let i: number = 0; i < reportedSelection.options.length; i++) {
+      const opt: ProviderOptionSelection = reportedSelection.options[i];
+      if (opt.id === descriptor.id) {
+        const raw: string | boolean = opt.value;
+        if (typeof raw === 'string') {
+          return raw;
+        }
+      }
+    }
+  }
+  if (typeof descriptor.currentValue === 'string') {
+    return descriptor.currentValue;
+  }
+  return '';
 }
 
 export function resolveProviderAccentColor(driver: string): string {
@@ -225,6 +361,8 @@ export function formatCompactTokenCount(tokens: number): string {
 export struct ComposerModelControl {
   @Prop modelOption: ModelOptionItem | null = null;
   @Prop selection: ModelSelectionPayload | null = null;
+  /** iOS reportedSelection — session-reported options fill gaps the picker left unset. */
+  @Prop reportedSelection: ModelSelectionPayload | null;
   @Prop disabled: boolean = false;
   @Prop usesLargeControls: boolean = false;
   @Prop compactMode: boolean = false;
@@ -264,7 +402,7 @@ export struct ComposerModelControl {
   }
 
   private summaryText(): string {
-    return buildTraitSummary(this.modelOption, this.selection);
+    return buildTraitSummary(this.modelOption, this.selection, this.reportedSelection);
   }
 
   private iconSize(): number {

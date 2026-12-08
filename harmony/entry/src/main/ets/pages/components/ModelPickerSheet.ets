@@ -381,7 +381,7 @@ export struct ModelPickerSheet {
   private buildDescriptorMenu(desc: ProviderOptionDescriptor): MenuElement[] {
     const items: MenuElement[] = [];
     const choices: ProviderOptionChoice[] = desc.options !== undefined ? desc.options : [];
-    const currentLabel: string = resolveDescriptorChoiceLabel(desc, this.effectiveSelection());
+    const currentLabel: string = resolveDescriptorChoiceLabel(desc, this.effectiveSelection(), null);
     for (let i: number = 0; i < choices.length; i++) {
       const choice: ProviderOptionChoice = choices[i];
       items.push({
@@ -682,7 +682,7 @@ export struct ModelPickerSheet {
                           .fontColor(IosTheme.FOREGROUND)
                           .layoutWeight(1);
 
-                        Text(resolveDescriptorChoiceLabel(desc, this.effectiveSelection()))
+                        Text(resolveDescriptorChoiceLabel(desc, this.effectiveSelection(), null))
                           .fontSize(14)
                           .fontColor(IosTheme.FOREGROUND_MUTED)
                           .maxLines(1);

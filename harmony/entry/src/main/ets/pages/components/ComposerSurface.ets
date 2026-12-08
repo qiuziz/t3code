@@ -8,7 +8,7 @@ import { IosTheme } from './IosTheme';
 export class ComposerTokens {
   static readonly COLLAPSED_CHROME: number = 60;
   static readonly BOTTOM_GUTTER: number = 6;
-  static readonly TRANSITION_DURATION_MS: number = 220;
+  static readonly TRANSITION_DURATION_MS: number = 260;
 
   static readonly RADIUS_REGULAR: number = 27;
   static readonly RADIUS_LARGE: number = 31;
