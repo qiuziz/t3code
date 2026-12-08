@@ -232,6 +232,7 @@ export struct ThreadDiffView {
   @State headRef: string = '';
   @State baseRef: string = '';
   @State selectedFile: string = '';
+  private readonly diffScroller: Scroller = new Scroller();
   @State loading: boolean = false;
   @State errorText: string = '';
   @State truncated: boolean = false;
@@ -412,6 +413,11 @@ export struct ThreadDiffView {
     }
     this.selectedFile = path;
     this.rebuildRows();
+    try {
+      this.diffScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: true });
+    } catch (_caught) {
+      // List may not be mounted yet.
+    }
   }
 
   private subtitleText(): string {
@@ -529,6 +535,39 @@ export struct ThreadDiffView {
     .borderRadius(9)
     .backgroundColor(segmentTrackBg())
     .margin({ left: 16, right: 16, bottom: 8 });
+  }
+
+  @Builder
+  private FileChipBar() {
+    if (this.fileCount <= 1) {
+      // Single-file diffs do not need a jump strip.
+    } else {
+      Scroll() {
+        Row({ space: 6 }) {
+          ForEach(this.parsedFiles, (file: ParsedDiffFile) => {
+            Text(file.path.indexOf('/') >= 0 ? file.path.substring(file.path.lastIndexOf('/') + 1) : file.path)
+              .fontSize(11)
+              .fontWeight(this.selectedFile === file.path ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(this.selectedFile === file.path ? IosTheme.PRIMARY_FOREGROUND : IosTheme.FOREGROUND)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(10)
+              .backgroundColor(this.selectedFile === file.path ? IosTheme.PRIMARY : IosTheme.ROW_HOVER_BG)
+              .maxLines(1)
+              .constraintSize({ maxWidth: 160 })
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .accessibilityText(`Jump to ${file.path}`)
+              .onClick((): void => {
+                this.applyFilter(this.selectedFile === file.path ? '' : file.path);
+              });
+          }, (file: ParsedDiffFile): string => `chip|${file.path}`);
+        }
+        .padding({ left: 16, right: 16 });
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .padding({ bottom: 6 });
+    }
   }
 
   @Builder
@@ -688,7 +727,7 @@ export struct ThreadDiffView {
 
   @Builder
   private DiffList() {
-    List({ space: 0 }) {
+    List({ space: 0, scroller: this.diffScroller }) {
       LazyForEach(
         this.rowsDataSource,
         (row: DiffListRow) => {
@@ -731,6 +770,7 @@ export struct ThreadDiffView {
         );
       } else {
         this.SummaryBar();
+        this.FileChipBar();
         if (this.selectedFile.length > 0) {
           this.Notice(this.selectedFile, IosTheme.FOREGROUND_MUTED);
         }

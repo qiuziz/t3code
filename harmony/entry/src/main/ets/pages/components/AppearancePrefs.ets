@@ -17,7 +17,7 @@ export const APPEARANCE_DARK_KEY: string = 't3AppearanceDark';
 export const THEME_ACCENT_KEY: string = 't3ThemeAccent';
 
 /** Accent palettes — incremental multi-theme until full uniwind theme packs land. */
-export type ThemeAccentId = 't3-code' | 'indigo' | 'emerald' | 'amber' | 'rose' | 'violet' | 'slate';
+export type ThemeAccentId = 't3-code' | 'indigo' | 'emerald' | 'amber' | 'rose' | 'violet' | 'slate' | 'cyan' | 'teal';
 
 export interface ThemeAccentOption {
   id: ThemeAccentId;
@@ -82,6 +82,20 @@ export const THEME_ACCENT_OPTIONS: ThemeAccentOption[] = [
     lightSubtleBg: '#F5F7FA', darkSubtleBg: '#111316',
     lightBorder: '#E2E8F0', darkBorder: '#1E232B',
     lightSky: '#475569', darkSky: '#CBD5E1',
+  },
+  {
+    id: 'cyan', label: 'Cyan',
+    lightPrimary: '#0E7490', darkPrimary: '#22D3EE',
+    lightSubtleBg: '#F0FBFD', darkSubtleBg: '#0E1618',
+    lightBorder: '#D0E8EE', darkBorder: '#1A272B',
+    lightSky: '#0891B2', darkSky: '#67E8F9',
+  },
+  {
+    id: 'teal', label: 'Teal',
+    lightPrimary: '#0F766E', darkPrimary: '#2DD4BF',
+    lightSubtleBg: '#F0FAF8', darkSubtleBg: '#0E1716',
+    lightBorder: '#D0E8E4', darkBorder: '#1A2724',
+    lightSky: '#0D9488', darkSky: '#5EEAD4',
   },
 ];
 

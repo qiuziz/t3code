@@ -332,6 +332,8 @@ struct Index {
   @State selectedThreadId: string = '';
   /** Phone: half-width thread list overlay on the open thread (iOS drawer). */
   @State sidebarDrawerOpen: boolean = false;
+  /** Tablet/fold dual-pane: collapse the always-visible sidebar to full-bleed thread. */
+  @State wideSidebarCollapsed: boolean = false;
   @State selectedThreadTitle: string = 'Thread';
   @State selectedThreadProjectId: string = '';
   @State selectedThreadProjectTitle: string = '';
@@ -528,7 +530,11 @@ struct Index {
       if (this.threadViewBackHandler?.() === true) {
         return true;
       }
-      this.leaveThread();
+      if (!this.isWideLayout() && this.sidebarDrawerOpen) {
+        this.closeSidebarDrawer();
+        return true;
+      }
+      this.handleThreadBackNavigation();
       return true;
     }
     return false;
@@ -1238,6 +1244,30 @@ struct Index {
       this.webSocket = null;
       socket.close();
     }
+  }
+
+  private openSidebarDrawer(): void {
+    if (this.isWideLayout() || this.selectedThreadId.length === 0) {
+      return;
+    }
+    this.getUIContext().animateTo({ duration: 260, curve: Curve.EaseInOut }, () => {
+      this.sidebarDrawerOpen = true;
+    });
+  }
+
+  private closeSidebarDrawer(): void {
+    this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseInOut }, () => {
+      this.sidebarDrawerOpen = false;
+    });
+  }
+
+  /** Phone back: peek the list drawer first (iOS collapsed split), second back leaves. */
+  private handleThreadBackNavigation(): void {
+    if (!this.isWideLayout() && this.selectedThreadId.length > 0 && !this.sidebarDrawerOpen) {
+      this.openSidebarDrawer();
+      return;
+    }
+    this.leaveThread();
   }
 
   private leaveThread(): void {
@@ -2811,7 +2841,26 @@ struct Index {
           }
           .height('100%')
         } else if (this.isWideLayout()) {
+          if (!this.wideSidebarCollapsed) {
           GridCol({ span: { xs: 12, sm: 12, md: 4, lg: 4 } }) {
+            Column() {
+            Row() {
+              Blank();
+              Text('Collapse')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(IosTheme.FOREGROUND_MUTED)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(10)
+                .backgroundColor(IosTheme.ROW_HOVER_BG)
+                .accessibilityText('Collapse sidebar')
+                .onClick((): void => {
+                  this.wideSidebarCollapsed = true;
+                });
+            }
+            .width('100%')
+            .padding({ left: 8, right: 8, top: 4, bottom: 2 })
+            .justifyContent(FlexAlign.End);
             ThreadList({
               hasMore: this.shellHasMore,
                   unloadedSettledCount: this.shellOlderSettledCount,
@@ -2875,11 +2924,36 @@ struct Index {
               onDeleteThread: (threadId: string): void => {
                 this.handleDeleteThreadAction(threadId);
               },
-            });
+            })
+              .width('100%')
+              .layoutWeight(1);
+            }
+            .width('100%')
+            .height('100%');
           }
-          .height('100%')
+          .height('100%');
+          }
 
-          GridCol({ span: { xs: 12, sm: 12, md: 8, lg: 8 } }) {
+          GridCol({ span: { xs: 12, sm: 12, md: this.wideSidebarCollapsed ? 12 : 8, lg: this.wideSidebarCollapsed ? 12 : 8 } }) {
+            Column() {
+            if (this.wideSidebarCollapsed) {
+              Row() {
+                Text('Sidebar')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(IosTheme.FOREGROUND_MUTED)
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .borderRadius(10)
+                  .backgroundColor(IosTheme.ROW_HOVER_BG)
+                  .accessibilityText('Expand sidebar')
+                  .onClick((): void => {
+                    this.wideSidebarCollapsed = false;
+                  });
+                Blank();
+              }
+              .width('100%')
+              .padding({ left: 8, right: 8, top: 4, bottom: 2 });
+            }
             if (this.selectedThreadId.length > 0) {
               ThreadView({
                 environmentId: this.activeEnv?.environmentId ?? '',
@@ -3107,6 +3181,9 @@ struct Index {
               .backgroundColor(IosTheme.SUBTLE_BG)
               .borderRadius(12);
             }
+            }
+            .width('100%')
+            .height('100%');
           }
           .height('100%')
         } else {
@@ -3205,9 +3282,9 @@ struct Index {
                   this.threadViewBackHandler = handler;
                 },
                 onBack: (): void => {
-                  // One-shot pop back to the list (iOS-style). Avoid leaving the
-                  // thread pane visible under the sidebar drawer dual-pane peek.
-                  this.leaveThread();
+                  // Phone: first back peeks the sidebar drawer (iOS collapsed split);
+                  // second back (or back while drawer open) leaves the thread.
+                  this.handleThreadBackNavigation();
                 },
                 onPickMedia: (): Promise<void> => this.handlePickAttachments('thread', 'media'),
                 onPickFiles: (): Promise<void> => this.handlePickAttachments('thread', 'files'),
@@ -3408,7 +3485,7 @@ struct Index {
                 .height('100%')
                 .backgroundColor('#52000000')
                 .onClick((): void => {
-                  this.sidebarDrawerOpen = false;
+                  this.closeSidebarDrawer();
                 });
               Column() {
                 ThreadList({
@@ -3484,11 +3561,28 @@ struct Index {
               .height('100%')
               .backgroundColor(IosTheme.DRAWER_BG)
               .shadow({ radius: 18, color: '#33000000', offsetX: 2, offsetY: 0 })
-              .zIndex(20);
+              .zIndex(20)
+              .gesture(
+                PanGesture({ direction: PanDirection.Left, distance: 16 })
+                  .onActionEnd((event: GestureEvent) => {
+                    if (event.offsetX < -48) {
+                      this.closeSidebarDrawer();
+                    }
+                  })
+              );
             }
             }
             .width('100%')
             .height('100%')
+            .gesture(
+              PanGesture({ direction: PanDirection.Right, distance: 20 })
+                .onActionEnd((event: GestureEvent) => {
+                  // Edge-ish open: require a meaningful right swipe while a thread is open.
+                  if (this.selectedThreadId.length > 0 && !this.sidebarDrawerOpen && event.offsetX > 56) {
+                    this.openSidebarDrawer();
+                  }
+                })
+            );
           }
           .height('100%')
         }

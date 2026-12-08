@@ -111,6 +111,34 @@ export function htmlRenderHeightFromDetail(detail: string): number {
   return clampHtmlPreviewHeight(extractJsonNumberField(detail, 'height', DEFAULT_HTML_HEIGHT));
 }
 
+/** Prefer a heights[[w,h],...] pair near widthHint when the agent shipped breakpoints. */
+export function htmlRenderPreferredHeight(detail: string, widthHint: number): number {
+  const heightsIdx: number = detail.indexOf('"heights"');
+  if (heightsIdx >= 0) {
+    const slice: string = detail.substring(heightsIdx, Math.min(detail.length, heightsIdx + 480));
+    const pairRe: RegExp = /\[\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\]/g;
+    let bestH: number = 0;
+    let bestDist: number = Number.MAX_VALUE;
+    let match: RegExpExecArray | null = pairRe.exec(slice);
+    while (match !== null) {
+      const w: number = Number(match[1]);
+      const h: number = Number(match[2]);
+      if (Number.isFinite(w) && Number.isFinite(h)) {
+        const dist: number = Math.abs(w - widthHint);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestH = h;
+        }
+      }
+      match = pairRe.exec(slice);
+    }
+    if (bestH > 0) {
+      return clampHtmlPreviewHeight(bestH);
+    }
+  }
+  return htmlRenderHeightFromDetail(detail);
+}
+
 export function mcpResourceUriFromDetail(detail: string): string {
   const uri: string = extractJsonStringField(detail, 'resourceUri');
   if (uri.length > 0) {
@@ -137,9 +165,28 @@ export function isHttpOrHttpsUrl(url: string): boolean {
   return lower.indexOf('http://') === 0 || lower.indexOf('https://') === 0;
 }
 
+/** http(s) preview URL some MCP dumps include alongside ui://. */
+export function mcpHttpPreviewUrlFromDetail(detail: string): string {
+  const keys: string[] = ['previewUrl', 'url', 'iframeUrl', 'src'];
+  for (let i: number = 0; i < keys.length; i++) {
+    const value: string = extractJsonStringField(detail, keys[i]);
+    if (isHttpOrHttpsUrl(value)) {
+      return value.trim();
+    }
+  }
+  return '';
+}
+
+const FIT_HEIGHT_SCRIPT: string =
+  '(function(){try{var d=document.documentElement,b=document.body;' +
+  'var h=Math.max(d?d.scrollHeight:0,d?d.offsetHeight:0,b?b.scrollHeight:0,b?b.offsetHeight:0);' +
+  'return String(h||0);}catch(e){return "0";}})();';
+
 /**
  * iOS HtmlRenderWebView / McpAppWebView stand-in: mint attachment URL then host a Web.
- * MCP ui:// hosts still need the desktop relay — those stay on the summary card.
+ * MCP ui:// hosts still need the desktop relay — those stay on the summary card
+ * unless the tool also shipped an http(s) preview URL we can open directly.
+ * HTML frames measure content height after load (fit-height).
  */
 @Component
 export struct ThreadHtmlWebPreview {
@@ -159,14 +206,15 @@ export struct ThreadHtmlWebPreview {
   @State private previewHeight: number = DEFAULT_HTML_HEIGHT;
   private controller: webview.WebviewController = new webview.WebviewController();
   private requestEpoch: number = 0;
+  private fitEpoch: number = 0;
 
   aboutToAppear(): void {
-    this.previewHeight = htmlRenderHeightFromDetail(this.detail);
+    this.previewHeight = htmlRenderPreferredHeight(this.detail, 375);
     void this.refreshPreview();
   }
 
   onDetailChanged(): void {
-    this.previewHeight = htmlRenderHeightFromDetail(this.detail);
+    this.previewHeight = htmlRenderPreferredHeight(this.detail, 375);
     void this.refreshPreview();
   }
 
@@ -184,7 +232,7 @@ export struct ThreadHtmlWebPreview {
     if (this.mode === 'mcp-app') {
       const uri: string = mcpResourceUriFromDetail(this.detail);
       if (uri.indexOf('ui://') === 0) {
-        return 'MCP ui:// host needs the desktop relay. Summary card only on Harmony for now.';
+        return 'MCP ui:// needs the desktop relay host on Harmony (no in-app tool bridge yet). Summary only.';
       }
       return 'MCP app preview unavailable (no http(s) resource).';
     }
@@ -203,12 +251,19 @@ export struct ThreadHtmlWebPreview {
     }
 
     if (this.mode === 'mcp-app') {
+      const httpPreview: string = mcpHttpPreviewUrlFromDetail(this.detail);
+      if (httpPreview.length > 0) {
+        this.previewUrl = httpPreview;
+        this.loading = false;
+        return;
+      }
       const uri: string = mcpResourceUriFromDetail(this.detail);
       if (isHttpOrHttpsUrl(uri)) {
         this.previewUrl = uri.trim();
         this.loading = false;
         return;
       }
+      // Honest gap for ui:// — keep summary card.
       this.loading = false;
       return;
     }
@@ -238,6 +293,31 @@ export struct ThreadHtmlWebPreview {
       }
       this.loadError = 'HTML preview failed to load.';
       this.loading = false;
+    }
+  }
+
+  private async measureAndFitHeight(): Promise<void> {
+    this.fitEpoch += 1;
+    const epoch: number = this.fitEpoch;
+    try {
+      const raw: string = await this.controller.runJavaScript(FIT_HEIGHT_SCRIPT);
+      if (epoch !== this.fitEpoch) {
+        return;
+      }
+      let cleaned: string = raw.trim();
+      if (cleaned.length >= 2 && cleaned.charAt(0) === '"' && cleaned.charAt(cleaned.length - 1) === '"') {
+        cleaned = cleaned.substring(1, cleaned.length - 1);
+      }
+      const measured: number = Number(cleaned);
+      if (!Number.isFinite(measured) || measured <= 0) {
+        return;
+      }
+      const next: number = clampHtmlPreviewHeight(measured + 8);
+      if (Math.abs(next - this.previewHeight) >= 8) {
+        this.previewHeight = next;
+      }
+    } catch (_caught) {
+      // Best-effort; keep agent-declared height.
     }
   }
 
@@ -320,6 +400,9 @@ export struct ThreadHtmlWebPreview {
           .backgroundColor(IosTheme.SUBTLE_BG)
           .borderRadius(12)
           .clip(true)
+          .onPageEnd((_event: Object) => {
+            void this.measureAndFitHeight();
+          })
           .onErrorReceive((_event: Object) => {
             this.loadError = 'Preview failed to load.';
             this.previewUrl = '';

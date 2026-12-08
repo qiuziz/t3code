@@ -1275,7 +1275,7 @@ export struct SettingsView {
           }
           .width('100%')
           .padding({ left: 4, right: 4, bottom: 8 });
-          Text('Accent remints primary actions plus subtle surfaces, borders, and status sky. Material You / full uniwind packs still pending.')
+          Text('Accent remints primary actions plus subtle surfaces, borders, and status sky (incl. Cyan/Teal). Material You / full uniwind packs still pending.')
             .fontSize(12)
             .fontColor(IosTheme.FOREGROUND_TERTIARY)
             .width('100%')
