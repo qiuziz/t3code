@@ -231,10 +231,17 @@ export struct ThreadHtmlWebPreview {
     }
     if (this.mode === 'mcp-app') {
       const uri: string = mcpResourceUriFromDetail(this.detail);
+      const attachmentId: string = htmlRenderAttachmentIdFromDetail(this.detail);
       if (uri.indexOf('ui://') === 0) {
-        return 'MCP ui:// needs the desktop relay host on Harmony (no in-app tool bridge yet). Summary only.';
+        if (attachmentId.length > 0) {
+          return `ui:// host: attachment present but mint failed. Tool bridge (callTool/readResource) still missing on Harmony.`;
+        }
+        return `MCP ui:// summary only — needs attachment mint or desktop relay. resourceUri=${uri}. Tool bridge not on Harmony yet.`;
       }
-      return 'MCP app preview unavailable (no http(s) resource).';
+      if (uri.length > 0) {
+        return `MCP app preview unavailable for ${uri}.`;
+      }
+      return 'MCP app preview unavailable (no http(s) or attachmentId).';
     }
     return 'HTML preview unavailable (no attachment URL yet).';
   }
@@ -263,7 +270,36 @@ export struct ThreadHtmlWebPreview {
         this.loading = false;
         return;
       }
-      // Honest gap for ui:// — keep summary card.
+      // iOS hosts MCP apps from the HTML attachment even when resourceUri is ui://.
+      // Harmony can mint that attachment into WebView (visual host). Tool bridge
+      // (callTool / readResource / postMessage host) is still missing — interactive
+      // MCP actions will not work; document the gap on the chrome row.
+      const attachmentId: string = htmlRenderAttachmentIdFromDetail(this.detail);
+      if (attachmentId.length > 0) {
+        this.loading = true;
+        try {
+          const fileName: string = this.title.length > 0 ? `${this.title}.html` : 'mcp-app.html';
+          const url: string | null = await this.resolveAttachmentUrl(attachmentId, fileName);
+          if (epoch !== this.requestEpoch) {
+            return;
+          }
+          if (url === null || url.length === 0) {
+            this.loadError = 'Could not mint MCP app HTML attachment URL.';
+            this.loading = false;
+            return;
+          }
+          this.previewUrl = url;
+          this.loading = false;
+        } catch (_caught) {
+          if (epoch !== this.requestEpoch) {
+            return;
+          }
+          this.loadError = 'MCP app HTML attachment failed to load.';
+          this.loading = false;
+        }
+        return;
+      }
+      // Honest gap for ui:// without attachment — keep summary card.
       this.loading = false;
       return;
     }
@@ -345,6 +381,16 @@ export struct ThreadHtmlWebPreview {
         .fontColor(IosTheme.FOREGROUND_MUTED)
         .width('100%');
 
+      if (this.mode === 'mcp-app' && !this.pending && this.mcpResourceUriLabel().length > 0) {
+        Text(this.mcpResourceUriLabel())
+          .fontSize(11)
+          .fontColor(IosTheme.FOREGROUND_TERTIARY)
+          .width('100%')
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .copyOption(CopyOptions.LocalDevice);
+      }
+
       if (!this.pending && this.loadError.length > 0) {
         Text('Retry')
           .fontSize(13)
@@ -391,6 +437,14 @@ export struct ThreadHtmlWebPreview {
         .width('100%')
         .alignItems(VerticalAlign.Center)
         .padding({ left: 4, right: 4 });
+
+        if (this.mode === 'mcp-app') {
+          Text('Preview only — MCP tool bridge (callTool/readResource) not on Harmony yet.')
+            .fontSize(11)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .width('100%')
+            .padding({ left: 4, right: 4, bottom: 2 });
+        }
 
         Web({ src: this.previewUrl, controller: this.controller })
           .width('100%')

@@ -1275,7 +1275,7 @@ export struct SettingsView {
           }
           .width('100%')
           .padding({ left: 4, right: 4, bottom: 8 });
-          Text('Accent remints primary actions plus subtle surfaces, borders, and status sky (incl. Cyan/Teal). Material You / full uniwind packs still pending.')
+          Text('Accent remints primary actions plus subtle surfaces, borders, and status sky (Cyan/Teal/Orange/Fuchsia). Material You / full uniwind packs still pending.')
             .fontSize(12)
             .fontColor(IosTheme.FOREGROUND_TERTIARY)
             .width('100%')
@@ -1405,6 +1405,11 @@ export struct SettingsView {
           .fontColor(IosTheme.FOREGROUND_TERTIARY)
           .width('100%')
           .padding({ left: 4, right: 4 });
+        Text('Cloud Voice / iOS server-side voice features are not available on Harmony — on-device dictation only. Gap is intentional until a product decision.')
+          .fontSize(12)
+          .fontColor(IosTheme.FOREGROUND_TERTIARY)
+          .width('100%')
+          .padding({ left: 4, right: 4 });
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 4, bottom: 32 });
@@ -1467,13 +1472,21 @@ export struct SettingsView {
     const hh: string = `${now.getHours()}`.padStart(2, '0');
     const mm: string = `${now.getMinutes()}`.padStart(2, '0');
     const ss: string = `${now.getSeconds()}`.padStart(2, '0');
+    const threadId: string = (AppStorage.get<string>('t3SelectedThreadId') ?? '').trim();
     const ok: boolean = await publishLocalPushNotification({
       title: 'T3 Code',
-      body: `Done: Smoke · ${hh}:${mm}:${ss}`,
+      body: threadId.length > 0
+        ? `Done: Smoke · ${hh}:${mm}:${ss}`
+        : `Done: Smoke (no thread) · ${hh}:${mm}:${ss}`,
+      threadId: threadId,
     });
     try {
       this.getUIContext().getPromptAction().showToast({
-        message: ok ? 'Local lock-screen notification published.' : 'Local notification publish failed.',
+        message: ok
+          ? (threadId.length > 0
+            ? 'Local notification published (tap opens selected thread).'
+            : 'Local notification published (no selected thread for deep link).')
+          : 'Local notification publish failed.',
       });
     } catch (_caught) {
     }
@@ -1498,7 +1511,7 @@ export struct SettingsView {
             },
           });
           SettingsActionRow({
-            title: 'Smoke local lock notification',
+            title: 'Smoke completion notification (deep link)',
             onTap: (): void => {
               void this.smokeLocalLockNotification();
             },

@@ -1129,6 +1129,12 @@ export struct ThreadTerminalView {
           })
           .onSubmit((): void => {
             this.sendDraft();
+          })
+          .onFocus((): void => {
+            // Keep the prompt above the soft keyboard by pinning scrollback to end.
+            this.isAtBottom = true;
+            this.showScrollToBottom = false;
+            this.scrollShellToBottomDeferred();
           });
 
         Row() {

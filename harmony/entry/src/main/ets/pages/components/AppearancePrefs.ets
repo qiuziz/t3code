@@ -17,7 +17,7 @@ export const APPEARANCE_DARK_KEY: string = 't3AppearanceDark';
 export const THEME_ACCENT_KEY: string = 't3ThemeAccent';
 
 /** Accent palettes — incremental multi-theme until full uniwind theme packs land. */
-export type ThemeAccentId = 't3-code' | 'indigo' | 'emerald' | 'amber' | 'rose' | 'violet' | 'slate' | 'cyan' | 'teal';
+export type ThemeAccentId = 't3-code' | 'indigo' | 'emerald' | 'amber' | 'rose' | 'violet' | 'slate' | 'cyan' | 'teal' | 'orange' | 'fuchsia';
 
 export interface ThemeAccentOption {
   id: ThemeAccentId;
@@ -96,6 +96,20 @@ export const THEME_ACCENT_OPTIONS: ThemeAccentOption[] = [
     lightSubtleBg: '#F0FAF8', darkSubtleBg: '#0E1716',
     lightBorder: '#D0E8E4', darkBorder: '#1A2724',
     lightSky: '#0D9488', darkSky: '#5EEAD4',
+  },
+  {
+    id: 'orange', label: 'Orange',
+    lightPrimary: '#C2410C', darkPrimary: '#FB923C',
+    lightSubtleBg: '#FFF7ED', darkSubtleBg: '#18120E',
+    lightBorder: '#F0DDCC', darkBorder: '#2A2118',
+    lightSky: '#EA580C', darkSky: '#FDBA74',
+  },
+  {
+    id: 'fuchsia', label: 'Fuchsia',
+    lightPrimary: '#A21CAF', darkPrimary: '#E879F9',
+    lightSubtleBg: '#FDF4FF', darkSubtleBg: '#17121A',
+    lightBorder: '#F0D9F5', darkBorder: '#281E2C',
+    lightSky: '#C026D3', darkSky: '#F0ABFC',
   },
 ];
 

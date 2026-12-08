@@ -815,6 +815,7 @@ struct Index {
       this.queueCount = 0;
       this.terminalCommandItems = [];
       this.selectedThreadId = '';
+      AppStorage.setOrCreate('t3SelectedThreadId', '');
       this.selectedThreadTitle = 'Thread';
       this.selectedThreadProjectId = '';
       this.selectedThreadProjectTitle = '';
@@ -878,6 +879,9 @@ struct Index {
     if (this.selectedThreadId.length === 0 && snapshot.selectedThreadId.length > 0) {
       this.threadSelectionGeneration += 1;
       this.selectedThreadId = snapshot.selectedThreadId;
+      if (snapshot.selectedThreadId.length > 0) {
+        AppStorage.setOrCreate('t3SelectedThreadId', snapshot.selectedThreadId);
+      }
       this.selectedThreadTitle = snapshot.selectedTitle;
       this.selectedThreadProjectTitle = snapshot.selectedProjectTitle;
       this.selectedThreadStatus = snapshot.selectedStatus;
@@ -1277,6 +1281,7 @@ struct Index {
     this.getUIContext().animateTo({ duration: 260, curve: Curve.EaseInOut }, () => {
       this.selectedThreadId = '';
     });
+    AppStorage.setOrCreate('t3SelectedThreadId', '');
     this.selectedThreadProjectId = '';
     this.selectedThreadProjectRoot = '';
     this.selectedThreadProjectScripts = [];
@@ -1369,6 +1374,7 @@ struct Index {
     this.getUIContext().animateTo({ duration: 280, curve: Curve.EaseInOut }, () => {
       this.selectedThreadId = threadId;
     });
+    AppStorage.setOrCreate('t3SelectedThreadId', threadId);
     const summary: ThreadSummary | null =
       this.findThreadSummary(this.threads, threadId) ??
       this.findThreadSummary(this.archivedThreads, threadId);
