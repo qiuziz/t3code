@@ -550,30 +550,30 @@ export struct NewTaskDraft {
   @Builder
   private EnvironmentChip() {
     if (this.environmentLabel.length > 0) {
+      // iOS DraftEnvironmentControl: "on {label} >" with folder/host affordance.
       Row({ space: 6 }) {
         NativeIcon({ name: NativeIcons.HOST, glyphSize: 13, color: IosTheme.FOREGROUND_MUTED });
-        Text(this.environmentLabel)
+        Text(`on ${this.environmentLabel}`)
           .fontSize(13)
           .fontColor(IosTheme.FOREGROUND_MUTED)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: 160 });
+          .constraintSize({ maxWidth: 180 });
+        NativeIcon({ name: NativeIcons.CHEVRON_DOWN, glyphSize: 11, color: IosTheme.FOREGROUND_MUTED });
       }
       .padding({ left: 10, right: 10, top: 6, bottom: 6 })
       .borderRadius(15)
       .backgroundColor(IosTheme.SUBTLE_BG)
       .border({ width: 1, color: IosTheme.BORDER })
-      .alignItems(VerticalAlign.Center);
+      .alignItems(VerticalAlign.Center)
+      .accessibilityText(`Environment ${this.environmentLabel}`);
     }
   }
 
   private isComposerExpanded(): boolean {
-    return (
-      this.editorFocused ||
-      this.sheetVisible ||
-      this.draftText.includes('\n') ||
-      this.draftText.length > 24
-    );
+    // New-thread draft matches iOS: composer stays on the two-row layout so
+    // "Ask anything" is never crushed by the model chip on the same row.
+    return true;
   }
 
   private setEditorFocusedAnimated(focused: boolean): void {

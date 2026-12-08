@@ -333,23 +333,33 @@ export struct ComposerModelControl {
       .alignItems(VerticalAlign.Center)
       .accessibilityText(this.providerLabel().length > 0 ? this.providerLabel() : this.badgeText());
 
-      // iOS + QA: always show provider display name (or model) in the bar — never initials-only.
-      // Compact only tightens font/width; expanded picker remains the place for the full catalog.
-      Text(this.primaryLabel())
-        .fontSize(this.usesLargeControls ? (this.compactMode ? 13 : 15) : (this.compactMode ? 12 : 14))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(IosTheme.FOREGROUND)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .constraintSize({ maxWidth: this.compactMode ? 100 : 110 });
-
-      if (this.suffixLabel().length > 0) {
-        Text(this.suffixLabel())
-          .fontSize(this.usesLargeControls ? (this.compactMode ? 12 : 13) : (this.compactMode ? 11 : 12))
-          .fontColor(IosTheme.FOREGROUND_MUTED)
+      // Expanded: provider name + model/traits (QA: never initials-only).
+      // Compact (same row as Ask anything): short model only so the placeholder stays visible.
+      if (this.compactMode) {
+        Text(this.displayModelName())
+          .fontSize(this.usesLargeControls ? 13 : 12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: this.compactMode ? 120 : 140 });
+          .constraintSize({ maxWidth: 96 });
+      } else {
+        Text(this.primaryLabel())
+          .fontSize(this.usesLargeControls ? 15 : 14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 110 });
+
+        if (this.suffixLabel().length > 0) {
+          Text(this.suffixLabel())
+            .fontSize(this.usesLargeControls ? 13 : 12)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 140 });
+        }
       }
 
       Text('▾')
@@ -362,7 +372,7 @@ export struct ComposerModelControl {
     .alignItems(VerticalAlign.Center)
     .enabled(!this.disabled)
     .opacity(this.disabled ? 0.45 : 1)
-    .accessibilityText(`${this.primaryLabel()} ${this.suffixLabel()}`.trim())
+    .accessibilityText((this.compactMode ? `${this.providerLabel()} ${this.displayModelName()}` : `${this.primaryLabel()} ${this.suffixLabel()}`).trim())
     .onClick(() => {
       if (!this.disabled) {
         this.onPress();

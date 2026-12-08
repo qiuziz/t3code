@@ -535,11 +535,13 @@ export struct SettingsView {
   }
 
   private aboutRows(): SettingsDetailRow[] {
+    const platformLabel: string =
+      this.serverPlatform.length > 0 ? this.serverPlatform : 'HarmonyOS NEXT';
     return [
       detailRow('Client', 'T3 Code Harmony'),
       detailRow('Version', this.appVersion),
       detailRow('Server version', this.serverVersion),
-      detailRow('Platform', this.serverPlatform),
+      detailRow('Platform', platformLabel),
       detailRow('Protocol', this.protocolVersion > 0 ? `v${this.protocolVersion}` : ''),
       detailRow('Environment ID', this.environmentId),
       detailRow(
