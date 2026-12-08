@@ -1890,46 +1890,31 @@ export struct ThreadThoughtGroup {
   @Prop pending: boolean = false;
 
   build() {
-    Column({ space: 6 }) {
-      Row({ space: 6 }) {
-        SymbolGlyph($r('sys.symbol.lightbulb'))
-          .fontSize(14)
-          .fontColor([this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED])
-          .accessibilityLevel('no');
-        Text(this.label)
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
-          .maxLines(1)
-          .accessibilityText(this.label);
-      }
-      .width('100%')
-      .height(30)
-      .alignItems(VerticalAlign.Center)
-      .accessibilityText(this.label);
+    // Keep the Thought/Thinking title as its own Text node (not only a11y on a Row).
+    // QA dumps and screenshots must see the literal label above the body.
+    Column({ space: 4 }) {
+      Text(this.label.length > 0 ? this.label : 'Thought')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
+        .width('100%')
+        .maxLines(1)
+        .accessibilityText(this.label.length > 0 ? this.label : 'Thought');
 
       if (this.detail.length > 0) {
-        Scroll() {
-          Text(this.detail)
-            .fontSize(13)
-            .lineHeight(20)
-            .fontColor(IosTheme.FOREGROUND_TERTIARY)
-            .copyOption(CopyOptions.LocalDevice)
-            .width('100%');
-        }
-        .width('100%')
-        .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT })
-        .scrollBar(BarState.Auto)
-        .nestedScroll({
-          scrollForward: NestedScrollMode.SELF_FIRST,
-          scrollBackward: NestedScrollMode.SELF_FIRST,
-        })
-        .padding({ left: 4, right: 4, top: 2, bottom: 6 });
+        Text(this.detail)
+          .fontSize(13)
+          .lineHeight(20)
+          .fontColor(IosTheme.FOREGROUND_TERTIARY)
+          .copyOption(CopyOptions.LocalDevice)
+          .width('100%')
+          .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT });
       }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
-    .padding({ left: 22, right: 2, top: 2, bottom: 4 });
+    .padding({ left: 22, right: 2, top: 4, bottom: 6 })
+    .accessibilityText(this.label.length > 0 ? this.label : 'Thought');
   }
 }
 
