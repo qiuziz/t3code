@@ -285,6 +285,18 @@ export struct NewTaskDraft {
     }
   }
 
+  /** Open Skills/commands sheet from / or $ (iOS parity); + menu stays Photo/Files only. */
+  private syncSlashSheetFromDraft(value: string): void {
+    const open: boolean = value.startsWith('/') || value.startsWith('$');
+    if (open) {
+      this.activeSheet = 'slash';
+      this.sheetVisible = true;
+    } else if (this.sheetVisible && this.activeSheet === 'slash') {
+      this.sheetVisible = false;
+      this.activeSheet = '';
+    }
+  }
+
   private emitDraftTextIfChanged(text: string): void {
     if (text !== this.lastEmittedDraftText) {
       this.lastEmittedDraftText = text;
@@ -705,10 +717,6 @@ export struct NewTaskDraft {
             onPickFiles: async (): Promise<void> => {
               await this.onPickFiles();
             },
-            onInsertSkillSlash: (): void => {
-              this.activeSheet = 'slash';
-              this.sheetVisible = true;
-            },
           });
         }
 
@@ -732,6 +740,7 @@ export struct NewTaskDraft {
           .onChange((value: string) => {
             this.draftText = value;
             this.emitDraftTextIfChanged(value);
+            this.syncSlashSheetFromDraft(value);
           })
           .onFocus(() => {
             this.setEditorFocusedAnimated(true);
@@ -797,10 +806,6 @@ export struct NewTaskDraft {
             },
             onPickFiles: async (): Promise<void> => {
               await this.onPickFiles();
-            },
-            onInsertSkillSlash: (): void => {
-              this.activeSheet = 'slash';
-              this.sheetVisible = true;
             },
           });
 

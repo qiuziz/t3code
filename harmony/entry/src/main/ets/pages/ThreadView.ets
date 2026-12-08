@@ -495,6 +495,16 @@ export struct ThreadView {
     }
   }
 
+  /** Open Skills/commands sheet from / or $ (iOS ComposerCommandPopover), not from +. */
+  private syncSlashSheetFromDraft(value: string): void {
+    const open: boolean = value.startsWith('/') || value.startsWith('$');
+    if (open) {
+      this.showSlashSheet = true;
+    } else if (this.showSlashSheet) {
+      this.showSlashSheet = false;
+    }
+  }
+
   private emitDraftTextIfChanged(text: string): void {
     if (text !== this.lastEmittedDraftText) {
       this.lastEmittedDraftText = text;
@@ -1280,9 +1290,6 @@ export struct ThreadView {
             onPickFiles: async (): Promise<void> => {
               await this.onPickFiles();
             },
-            onInsertSkillSlash: (): void => {
-              this.showSlashSheet = true;
-            },
           });
         }
 
@@ -1306,6 +1313,7 @@ export struct ThreadView {
           .onChange((value: string) => {
             this.draftText = value;
             this.emitDraftTextIfChanged(value);
+            this.syncSlashSheetFromDraft(value);
           })
           .onFocus(() => {
             this.setEditorFocusedAnimated(true);
@@ -1391,9 +1399,6 @@ export struct ThreadView {
             },
             onPickFiles: async (): Promise<void> => {
               await this.onPickFiles();
-            },
-            onInsertSkillSlash: (): void => {
-              this.showSlashSheet = true;
             },
           });
 
