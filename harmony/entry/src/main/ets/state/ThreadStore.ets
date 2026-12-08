@@ -636,6 +636,20 @@ interface RawModelFavoriteEntry {
   model?: string;
 }
 
+interface ModelFavoriteToggleEntry {
+  provider: string;
+  model: string;
+  favorite: boolean;
+}
+
+interface ModelFavoriteSettingsPatch {
+  setModelFavorites: ModelFavoriteToggleEntry[];
+}
+
+interface UpdateSettingsRpcPayload {
+  patch: ModelFavoriteSettingsPatch;
+}
+
 interface RawServerSettingsEntry {
   providerInstances?: Record<string, RawProviderInstanceEntry>;
   projectSettingsOverrides?: Record<string, RawProjectOverrideEntry>;
@@ -3416,16 +3430,18 @@ export class ThreadStore {
       this.modelOptionsSettings.favorites = next;
     }
     // Matches contracts ServerSettingsPatch.setModelFavorites.
-    const patchObject: object = {
-      setModelFavorites: [
-        {
-          provider: instanceId,
-          model: slug,
-          favorite: favorite,
-        },
-      ],
-    } as object;
-    const payload: object = { patch: patchObject } as object;
+    const favoriteEntry: ModelFavoriteToggleEntry = {
+      provider: instanceId,
+      model: slug,
+      favorite: favorite,
+    };
+    const favorites: ModelFavoriteToggleEntry[] = [favoriteEntry];
+    const patchObject: ModelFavoriteSettingsPatch = {
+      setModelFavorites: favorites,
+    };
+    const payload: UpdateSettingsRpcPayload = {
+      patch: patchObject,
+    };
     await this.client.request('server.updateSettings', payload);
   }
 
