@@ -98,7 +98,7 @@ export struct ThreadList {
   @State snoozePresets: SnoozePresetOption[] = [];
 
   private readonly dataSource: ThreadListDataSource = new ThreadListDataSource();
-  private readonly searchController: TextInputController = new TextInputController();
+  private readonly searchController: SearchController = new SearchController();
   private readonly listScroller: ListScroller = new ListScroller();
 
   onSelectThread: (threadId: string) => void = (_threadId: string): void => {};
@@ -263,52 +263,32 @@ export struct ThreadList {
   /** The iOS search field plus its circular close button, replacing the brand row. */
   @Builder
   private SearchBar() {
+    // Search() defaults enterKeyType to EnterKeyType.Search (TextInput defaults to Done).
     Row({ space: 10 }) {
-      Row({ space: 8 }) {
-        NativeIcon({ name: NativeIcons.SEARCH, glyphSize: 16, color: IosTheme.FOREGROUND_MUTED });
-        TextInput({
-          placeholder: 'Search threads',
-          text: this.searchQuery,
-          controller: this.searchController,
+      Search({
+        value: this.searchQuery,
+        placeholder: 'Search threads',
+        controller: this.searchController,
+      })
+        .layoutWeight(1)
+        .height(48)
+        .backgroundColor(IosTheme.CARD_BG)
+        .placeholderColor(IosTheme.FOREGROUND_MUTED)
+        .fontColor(IosTheme.FOREGROUND)
+        .textFont({ size: 16 })
+        .searchIcon({ size: 16, color: IosTheme.FOREGROUND_MUTED })
+        .searchButton('')
+        .enterKeyType(EnterKeyType.Search)
+        .defaultFocus(true)
+        .border({ width: 1, color: IosTheme.BORDER, radius: 24 })
+        .onChange((value: string) => {
+          this.searchQuery = value;
+          this.settledLimit = SETTLED_INITIAL_COUNT;
+          this.rebuildListData();
         })
-          .layoutWeight(1)
-          .fontSize(16)
-          .fontColor(IosTheme.FOREGROUND)
-          .placeholderColor(IosTheme.FOREGROUND_MUTED)
-          .backgroundColor(Color.Transparent)
-          .padding({ left: 0, right: 0, top: 6, bottom: 6 })
-          .enterKeyType(EnterKeyType.Search)
-          .defaultFocus(true)
-          .onSubmit(() => {
-            // Soft-keyboard Search key; filtering already runs onChange.
-          })
-          .onChange((value: string) => {
-            this.searchQuery = value;
-            this.settledLimit = SETTLED_INITIAL_COUNT;
-            this.rebuildListData();
-          });
-        if (this.searchQuery.length > 0) {
-          Row() {
-            NativeIcon({ name: NativeIcons.CLOSE, glyphSize: 14, color: IosTheme.FOREGROUND_MUTED });
-          }
-          .width(28)
-          .height(28)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .accessibilityText('Clear search')
-          .onClick(() => {
-            this.clearSearchQuery();
-          });
-        }
-      }
-      .layoutWeight(1)
-      .constraintSize({ minHeight: 48 })
-      .height(48)
-      .padding({ left: 14, right: 10 })
-      .borderRadius(24)
-      .backgroundColor(IosTheme.CARD_BG)
-      .border({ width: 1, color: IosTheme.BORDER })
-      .alignItems(VerticalAlign.Center);
+        .onSubmit((_value: string) => {
+          // Soft-keyboard Search / 搜索; filtering already runs onChange.
+        });
 
       Row() {
         NativeIcon({ name: NativeIcons.CLOSE, glyphSize: 16, color: IosTheme.FOREGROUND });
