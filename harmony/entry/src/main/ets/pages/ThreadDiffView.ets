@@ -8,6 +8,7 @@ import {
   ReviewDiffPreviewFile,
   ReviewDiffPreviewSource,
   ReviewDiffPreviewView,
+  TurnDiff,
   TurnDiffRender,
 } from '../state/DiffStore';
 import { IosTheme } from './components/IosTheme';
@@ -206,13 +207,44 @@ function rowMarker(kind: string): string {
   }
 }
 
+const DIFF_LOAD_TIMEOUT_MS: number = 20000;
+
+/** Same settle pattern as ThreadStore.requestWithTimeout — avoid infinite Loading diff. */
+function withTimeoutObject(promise: Promise<object>, ms: number, message: string): Promise<object> {
+  return new Promise<object>((resolve: (value: object) => void, reject: (reason: Object) => void) => {
+    let settled: boolean = false;
+    const timerId: number = setTimeout((): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      reject(new Error(message));
+    }, ms);
+    promise.then((value: object): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timerId);
+      resolve(value);
+    }).catch((caught: Object): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timerId);
+      reject(caught);
+    });
+  });
+}
+
 /**
  * The thread's review sheet. The controller supplies the workspace `cwd`, the
  * `threadId` for turn diffs, and a live `DiffStore`; `contextKey` forces a reload
  * when the connection identity changes under an unchanged thread.
  */
 @Component
-export struct ThreadDiffView {
+struct ThreadDiffView {
   @Prop @Watch('onContextChanged') cwd: string = '';
   @Prop @Watch('onContextChanged') threadId: string = '';
   @Prop @Watch('onContextChanged') contextKey: string = '';
@@ -322,21 +354,29 @@ export struct ThreadDiffView {
       let baseRef: string = '';
 
       if (mode === 'thread') {
-        const diff = await store.getFullThreadDiff({
-          threadId: normalizedThreadId,
-          toTurnCount: this.turnCount,
-          ignoreWhitespace: this.ignoreWhitespace,
-        });
+        const diff = await withTimeoutObject(
+          store.getFullThreadDiff({
+            threadId: normalizedThreadId,
+            toTurnCount: this.turnCount,
+            ignoreWhitespace: this.ignoreWhitespace,
+          }) as Promise<object>,
+          DIFF_LOAD_TIMEOUT_MS,
+          'Timed out loading thread diff. Check the connection and tap Retry.',
+        ) as TurnDiff;
         // The thread folder's patch plus every tracked repository the turn changed.
         const render: TurnDiffRender = parseTurnDiffSections(diff);
         files = render.files;
         truncated = render.truncated;
       } else {
-        const preview: ReviewDiffPreviewView = await store.getReviewDiffPreview(
-          normalizedCwd,
-          mode === 'branch' ? 'branch-range' : 'working-tree',
-          this.ignoreWhitespace,
-        );
+        const preview: ReviewDiffPreviewView = await withTimeoutObject(
+          store.getReviewDiffPreview(
+            normalizedCwd,
+            mode === 'branch' ? 'branch-range' : 'working-tree',
+            this.ignoreWhitespace,
+          ) as Promise<object>,
+          DIFF_LOAD_TIMEOUT_MS,
+          'Timed out loading diff. If the host is reconnecting, wait and tap Retry.',
+        ) as ReviewDiffPreviewView;
         const sources: ReviewDiffPreviewSource[] = preview.sources;
         let combined: string = '';
         for (let i: number = 0; i < sources.length; i++) {
@@ -759,7 +799,7 @@ export struct ThreadDiffView {
       if (this.errorText.length > 0 && this.rowCount === 0) {
         this.StateBlock('Review unavailable', this.errorText, true);
       } else if (this.loading && this.rowCount === 0) {
-        this.StateBlock('Loading diff', '', false);
+        this.StateBlock('Loading diff', 'Fetching changes from the host…', false);
       } else if (this.rowCount === 0) {
         this.StateBlock(
           'No changes',

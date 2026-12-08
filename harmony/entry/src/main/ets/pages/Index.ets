@@ -3486,13 +3486,23 @@ struct Index {
             }
 
             if (this.selectedThreadId.length > 0 && this.sidebarDrawerOpen) {
+              // Scrim: tap or left-swipe closes (iOS interactive dismiss). Lives under the
+              // drawer so the uncovered right strip stays an easy close target.
               Column()
                 .width('100%')
                 .height('100%')
                 .backgroundColor('#52000000')
                 .onClick((): void => {
                   this.closeSidebarDrawer();
-                });
+                })
+                .gesture(
+                  PanGesture({ direction: PanDirection.Left, distance: 12 })
+                    .onActionEnd((event: GestureEvent) => {
+                      if (event.offsetX < -40) {
+                        this.closeSidebarDrawer();
+                      }
+                    })
+                );
               Column() {
                 ThreadList({
                   hasMore: this.shellHasMore,
@@ -3568,10 +3578,12 @@ struct Index {
               .backgroundColor(IosTheme.DRAWER_BG)
               .shadow({ radius: 18, color: '#33000000', offsetX: 2, offsetY: 0 })
               .zIndex(20)
-              .gesture(
-                PanGesture({ direction: PanDirection.Left, distance: 16 })
+              // priorityGesture beats List swipeAction so left-dismiss still works over rows
+              // (QA 0.1.13: plain .gesture was swallowed; overlay tap still closed).
+              .priorityGesture(
+                PanGesture({ direction: PanDirection.Left, distance: 12 })
                   .onActionEnd((event: GestureEvent) => {
-                    if (event.offsetX < -48) {
+                    if (event.offsetX < -40) {
                       this.closeSidebarDrawer();
                     }
                   })
