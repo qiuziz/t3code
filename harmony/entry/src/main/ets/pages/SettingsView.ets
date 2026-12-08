@@ -36,6 +36,7 @@ import { ServerSettingsPatch, SettingsStore } from '../state/SettingsStore';
 import { formatErrorMessage } from '../model/ViewModels';
 import { VOICE_RECORDING_LIMIT_SECONDS } from '../voice/VoiceInputTypes';
 import { getCachedPushRegistrationSnapshot } from '../push/PushRegistration';
+import { publishLocalPushNotification } from '../push/PushLocalNotifier';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { IosTheme } from './components/IosTheme';
 import {
@@ -1379,6 +1380,24 @@ export struct SettingsView {
     }
   }
 
+
+  private async smokeLocalLockNotification(): Promise<void> {
+    const now: Date = new Date();
+    const hh: string = `${now.getHours()}`.padStart(2, '0');
+    const mm: string = `${now.getMinutes()}`.padStart(2, '0');
+    const ss: string = `${now.getSeconds()}`.padStart(2, '0');
+    const ok: boolean = await publishLocalPushNotification({
+      title: 'T3 Local Lock',
+      body: `LOCAL ${hh}:${mm}:${ss}`,
+    });
+    try {
+      this.getUIContext().getPromptAction().showToast({
+        message: ok ? 'Local lock-screen notification published.' : 'Local notification publish failed.',
+      });
+    } catch (_caught) {
+    }
+  }
+
   @Builder
   private AboutBody() {
     Scroll() {
@@ -1389,6 +1408,12 @@ export struct SettingsView {
             title: 'Copy AGC Push token',
             onTap: (): void => {
               void this.copyPushToken();
+            },
+          });
+          SettingsActionRow({
+            title: 'Smoke local lock notification',
+            onTap: (): void => {
+              void this.smokeLocalLockNotification();
             },
           });
         }

@@ -51,6 +51,10 @@ export class AgcPushClient extends Context.Service<
       readonly body: string | null;
       readonly data: Readonly<Record<string, string>>;
       readonly alert: boolean;
+      /** When true, marks the request as an AGC test message (separate daily quota). */
+      readonly testMessage?: boolean;
+      /** Alert-only: false routes foreground delivery to receiveMessage instead of system UI. */
+      readonly foregroundShow?: boolean;
     }) => Effect.Effect<{ readonly unregistered: boolean }, AgcPushClientError>;
   }
 >()("t3code-relay/agentActivity/AgcPushClient") {}
@@ -92,17 +96,22 @@ const make = Effect.gen(function* () {
       const bearer = yield* jwt.pipe(Effect.tapError(() => invalidateJwt));
       const dataJson = encodeJson(input.data);
       const pushType = input.alert ? "0" : "6";
-      const payload = input.alert
-        ? {
-            notification: {
+      const notification =
+        input.alert
+          ? {
               category: "IM",
               title: input.title ?? "T3 Code",
               body: input.body ?? "",
               clickAction: { actionType: 0 },
               data: dataJson,
-            },
-          }
-        : { data: dataJson };
+              ...(input.foregroundShow === undefined
+                ? {}
+                : { foregroundShow: input.foregroundShow }),
+            }
+          : null;
+      const payload = notification ? { notification } : { data: dataJson };
+      const pushOptions =
+        input.testMessage === true ? { testMessage: true as const } : undefined;
       const response = yield* HttpClientRequest.post(
         `https://push-api.cloud.huawei.com/v3/${encodeURIComponent(projectId)}/messages:send`,
       ).pipe(
@@ -112,6 +121,7 @@ const make = Effect.gen(function* () {
         HttpClientRequest.bodyJson({
           payload,
           target: { token: [input.token] },
+          ...(pushOptions ? { pushOptions } : {}),
         }),
         Effect.flatMap(client.execute),
         Effect.timeout(AGC_HTTP_STAGE_TIMEOUT),

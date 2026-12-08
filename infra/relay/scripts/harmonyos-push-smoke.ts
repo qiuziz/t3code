@@ -84,6 +84,7 @@ const main = Effect.gen(function* () {
         title,
         body,
         alert: true,
+        testMessage: true,
         data: {
           t3_kind: "smoke",
           device_id: device.deviceId ?? "smoke-device",

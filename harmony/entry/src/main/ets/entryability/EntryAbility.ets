@@ -5,6 +5,12 @@ import {
   readStoredColorScheme,
 } from '../pages/components/AppearancePrefs';
 import { refreshPushRegistration } from '../push/PushRegistration';
+import {
+  localPushContentFromReceiveData,
+  publishLocalPushNotification,
+} from '../push/PushLocalNotifier';
+import { pushService } from '@kit.PushKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 
@@ -57,10 +63,40 @@ export default class EntryAbility extends UIAbility {
     const scheme = readStoredColorScheme();
     applyAppearanceTokens(scheme);
     applyApplicationColorMode(scheme, this.context.getApplicationContext());
+    this.registerPushReceiveMessage();
     void refreshPushRegistration(this.context);
     AppStorage.setOrCreate(APP_FOREGROUND_KEY, true);
     routePairingWant(want);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
+  }
+
+  /**
+   * Foreground Push Kit delivery (DEFAULT). When the server sets foregroundShow=false,
+   * the system routes the alert here instead of the shade; we publish a local
+   * SERVICE_INFORMATION + PUBLIC notification so lock-screen plaintext and tap-to-open
+   * work even without AGC self-classification rights.
+   */
+  private registerPushReceiveMessage(): void {
+    try {
+      pushService.receiveMessage('DEFAULT', this, (payload) => {
+        try {
+          const raw: string = typeof payload?.data === 'string' ? payload.data : '';
+          const content = localPushContentFromReceiveData(raw);
+          if (content !== null) {
+            void publishLocalPushNotification(content);
+          } else {
+            hilog.info(DOMAIN, 'testTag', '%{public}s', 'Push DEFAULT payload had no title/body');
+          }
+        } catch (caught) {
+          const err: BusinessError = caught as BusinessError;
+          hilog.warn(DOMAIN, 'testTag', 'Push DEFAULT handler failed code=%{public}d', err.code ?? 0);
+        }
+      });
+      hilog.info(DOMAIN, 'testTag', '%{public}s', 'Push receiveMessage DEFAULT registered');
+    } catch (caught) {
+      const err: BusinessError = caught as BusinessError;
+      hilog.warn(DOMAIN, 'testTag', 'Push receiveMessage register failed code=%{public}d', err.code ?? 0);
+    }
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {

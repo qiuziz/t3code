@@ -56,6 +56,11 @@
                 "host": "pair"
               }
             ]
+          },
+          {
+            "actions": [
+              "action.ohos.push.listener"
+            ]
           }
         ]
       }
