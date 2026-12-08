@@ -334,16 +334,9 @@ export struct ComposerModelControl {
       .accessibilityText(this.providerLabel().length > 0 ? this.providerLabel() : this.badgeText());
 
       // Expanded: provider name + model/traits (QA: never initials-only).
-      // Compact (same row as Ask anything): short model only so the placeholder stays visible.
-      if (this.compactMode) {
-        Text(this.displayModelName())
-          .fontSize(this.usesLargeControls ? 13 : 12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(IosTheme.FOREGROUND)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: 96 });
-      } else {
+      // Compact (same row as Ask anything): iOS iconOnly — provider icon + chevron only, so
+      // the "Ask anything" placeholder stays on one line.
+      if (!this.compactMode) {
         Text(this.primaryLabel())
           .fontSize(this.usesLargeControls ? 15 : 14)
           .fontWeight(FontWeight.Medium)

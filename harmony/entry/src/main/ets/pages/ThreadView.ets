@@ -686,7 +686,7 @@ export struct ThreadView {
         this.scroller.scrollEdge(Edge.Bottom);
         return;
       }
-      this.scroller.scrollToIndex(target.index, false, ScrollAlign.START, {
+      this.scroller.scrollToIndex(this.listIndexForRow(target.index), false, ScrollAlign.START, {
         extraOffset: LengthMetrics.vp(target.offsetWithinRow),
       });
     } catch (_caught) {
@@ -714,7 +714,7 @@ export struct ThreadView {
         }
         return;
       }
-      const rect: RectResult = this.scroller.getItemRect(target.index);
+      const rect: RectResult = this.scroller.getItemRect(this.listIndexForRow(target.index));
       const visibleOffset: number = rect.y < 0 ? -rect.y : 0;
       if (Math.abs(visibleOffset - target.offsetWithinRow) <= 2) {
         this.finishScrollRestore();
@@ -762,6 +762,41 @@ export struct ThreadView {
     this.historyRequestId += 1;
   }
 
+  /**
+   * The "Load earlier activity" control is the first List child when older history exists
+   * (iOS ThreadFeedLoadEarlierControl sits at the top of the feed and scrolls away).
+   */
+  private loadEarlierOffset(): number {
+    return this.hasMoreHistory ? 1 : 0;
+  }
+
+  private listIndexForRow(rowIndex: number): number {
+    return rowIndex + this.loadEarlierOffset();
+  }
+
+  private rowIndexForListIndex(listIndex: number): number {
+    const row: number = listIndex - this.loadEarlierOffset();
+    return row < 0 ? 0 : row;
+  }
+
+  @Builder
+  private LoadEarlierControl() {
+    Row() {
+      Button('Load earlier activity')
+        .height(28)
+        .fontSize(12)
+        .backgroundColor(IosTheme.ROW_HOVER_BG)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .accessibilityText('Load earlier activity')
+        .onClick(() => {
+          this.handleLoadOlderHistory();
+        });
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    .padding({ top: 8, bottom: 4 });
+  }
+
   private scrollRowIds(): string[] {
     const ids: string[] = [];
     const count: number = this.timelineDataSource.totalCount();
@@ -790,7 +825,7 @@ export struct ThreadView {
     }
     let offset: number = 0;
     try {
-      const rect: RectResult = this.scroller.getItemRect(index);
+      const rect: RectResult = this.scroller.getItemRect(this.listIndexForRow(index));
       offset = rect.y < 0 ? -rect.y : 0;
     } catch (_caught) {
       return null;
@@ -1530,7 +1565,7 @@ export struct ThreadView {
     });
     if (this.hasMoreHistory) {
       items.push({
-        value: 'Load older messages',
+        value: 'Load earlier activity',
         action: (): void => {
           this.handleLoadOlderHistory();
         },
@@ -1712,22 +1747,6 @@ export struct ThreadView {
 
         Stack({ alignContent: Alignment.BottomEnd }) {
           Column() {
-            if (this.hasMoreHistory) {
-              Row() {
-                Button('Load older messages')
-                  .height(28)
-                  .fontSize(12)
-                  .backgroundColor(IosTheme.ROW_HOVER_BG)
-                  .fontColor(IosTheme.FOREGROUND_MUTED)
-                  .onClick(() => {
-                    this.handleLoadOlderHistory();
-                  });
-              }
-              .width('100%')
-              .justifyContent(FlexAlign.Center)
-              .padding({ top: 8, bottom: 4 });
-            }
-
             if (this.messages.length === 0) {
               Column() {
                 if (this.loading && !this.disconnected) {
@@ -1743,6 +1762,11 @@ export struct ThreadView {
               .padding({ left: 18, top: 10 });
             } else {
               List({ space: 2, scroller: this.scroller }) {
+                if (this.hasMoreHistory) {
+                  ListItem() {
+                    this.LoadEarlierControl();
+                  };
+                }
                 LazyForEach(
                   this.timelineDataSource,
                   (row: ThreadTimelineItem) => {
@@ -1839,7 +1863,7 @@ export struct ThreadView {
               .onScrollVisibleContentChange((start: VisibleListContentInfo, end: VisibleListContentInfo) => {
                 if (this.scrollRestoring) {
                   if (start.index >= 0) {
-                    this.visibleStartIndex = start.index;
+                    this.visibleStartIndex = this.rowIndexForListIndex(start.index);
                   }
                   this.maybeSettleRestore();
                   return;
@@ -1848,10 +1872,11 @@ export struct ThreadView {
                 if (rowCount === 0) {
                   return;
                 }
-                if (start.index >= 0 && start.index < rowCount) {
-                  this.visibleStartIndex = start.index;
+                const startRow: number = this.rowIndexForListIndex(start.index);
+                if (start.index >= 0 && startRow < rowCount) {
+                  this.visibleStartIndex = startRow;
                 }
-                if (!this.followingEnd && end.index < rowCount - 1) {
+                if (!this.followingEnd && this.rowIndexForListIndex(end.index) < rowCount - 1) {
                   this.isAtBottom = false;
                   this.showScrollToBottom = true;
                 }

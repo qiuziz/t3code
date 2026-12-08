@@ -4,6 +4,12 @@ export interface MarkdownInlineSpan {
   text: string;
   isCode: boolean;
   isBold: boolean;
+  /** File-link chip (iOS markdown file link): show the file icon before `text` (the basename). */
+  isFileLink: boolean;
+  /** Path the chip points at (icon lookup / future open). */
+  linkTarget: string;
+  /** External http(s)/mailto link: render the label in link colour. */
+  isExternalLink: boolean;
 }
 
 export type TableAlign = 'left' | 'center' | 'right';
@@ -33,7 +39,14 @@ export function parseInlineSpans(input: string): MarkdownInlineSpan[] {
 
   const flushPlain = (): void => {
     if (plainBuffer.length > 0) {
-      spans.push({ text: plainBuffer, isCode: false, isBold: false });
+      spans.push({
+        text: plainBuffer,
+        isCode: false,
+        isBold: false,
+        isFileLink: false,
+        linkTarget: '',
+        isExternalLink: false,
+      });
       plainBuffer = '';
     }
   };
@@ -48,6 +61,9 @@ export function parseInlineSpans(input: string): MarkdownInlineSpan[] {
           text: input.substring(cursor + 1, endCode),
           isCode: true,
           isBold: false,
+          isFileLink: false,
+          linkTarget: '',
+          isExternalLink: false,
         });
         cursor = endCode + 1;
         continue;
@@ -61,8 +77,20 @@ export function parseInlineSpans(input: string): MarkdownInlineSpan[] {
           text: input.substring(cursor + 2, endBold),
           isCode: false,
           isBold: true,
+          isFileLink: false,
+          linkTarget: '',
+          isExternalLink: false,
         });
         cursor = endBold + 2;
+        continue;
+      }
+    }
+    if (ch === '[' && !(cursor > 0 && input.charAt(cursor - 1) === '!')) {
+      const link: MarkdownLinkMatch | null = matchMarkdownLink(input, cursor);
+      if (link !== null) {
+        flushPlain();
+        spans.push(linkToSpan(link));
+        cursor = link.end;
         continue;
       }
     }
@@ -71,6 +99,127 @@ export function parseInlineSpans(input: string): MarkdownInlineSpan[] {
   }
   flushPlain();
   return spans;
+}
+
+interface MarkdownLinkMatch {
+  label: string;
+  destination: string;
+  end: number;
+}
+
+/** `[label](destination)` starting at `start` ('['); nested brackets in the label are not supported. */
+function matchMarkdownLink(input: string, start: number): MarkdownLinkMatch | null {
+  const labelEnd: number = input.indexOf(']', start + 1);
+  if (labelEnd < 0 || labelEnd + 1 >= input.length || input.charAt(labelEnd + 1) !== '(') {
+    return null;
+  }
+  const label: string = input.substring(start + 1, labelEnd);
+  if (label.length === 0 || label.indexOf('[') >= 0 || label.indexOf('\n') >= 0) {
+    return null;
+  }
+  let depth: number = 0;
+  let i: number = labelEnd + 2;
+  while (i < input.length) {
+    const c: string = input.charAt(i);
+    if (c === '\n') {
+      return null;
+    }
+    if (c === '(') {
+      depth += 1;
+    } else if (c === ')') {
+      if (depth === 0) {
+        break;
+      }
+      depth -= 1;
+    }
+    i += 1;
+  }
+  if (i >= input.length) {
+    return null;
+  }
+  let destination: string = input.substring(labelEnd + 2, i).trim();
+  if (destination.startsWith('<') && destination.endsWith('>')) {
+    destination = destination.substring(1, destination.length - 1);
+  }
+  // Drop an optional title: (url "title").
+  const space: number = destination.indexOf(' ');
+  if (space > 0 && !destination.startsWith('/')) {
+    destination = destination.substring(0, space);
+  }
+  if (destination.length === 0) {
+    return null;
+  }
+  return { label: label, destination: destination, end: i + 1 };
+}
+
+const EXTERNAL_SCHEME_PATTERN: RegExp = /^(https?|mailto|tel):/i;
+const ANY_SCHEME_PATTERN: RegExp = /^[a-z][a-z0-9+.-]*:/i;
+const POSITION_SUFFIX_PATTERN: RegExp = /(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/i;
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch (_caught) {
+    return value;
+  }
+}
+
+function fileBasename(path: string): string {
+  const normalized: string = path.replace(/\\/g, '/');
+  const slash: number = normalized.lastIndexOf('/');
+  return slash < 0 ? normalized : normalized.substring(slash + 1);
+}
+
+/**
+ * Mirrors packages/shared parseMarkdownFileLink for the common cases: absolute or
+ * relative paths (and file: URLs) are file links; http(s)/mailto/tel are external.
+ */
+function fileLinkPath(destination: string): string | null {
+  let dest: string = destination.trim();
+  if (dest.length === 0 || dest.startsWith('#') || dest.startsWith('//')) {
+    return null;
+  }
+  if (EXTERNAL_SCHEME_PATTERN.test(dest)) {
+    return null;
+  }
+  if (/^file:/i.test(dest)) {
+    dest = dest.substring(5);
+    if (dest.startsWith('//')) {
+      const slash: number = dest.indexOf('/', 2);
+      dest = slash < 0 ? '/' : dest.substring(slash);
+    }
+  } else if (ANY_SCHEME_PATTERN.test(dest) && !/^[a-zA-Z]:[\\/]/.test(dest)) {
+    return null;
+  }
+  dest = safeDecode(dest);
+  const bare: string = dest.replace(POSITION_SUFFIX_PATTERN, '');
+  if (bare.length === 0) {
+    return null;
+  }
+  return bare;
+}
+
+function linkToSpan(link: MarkdownLinkMatch): MarkdownInlineSpan {
+  const path: string | null = fileLinkPath(link.destination);
+  if (path !== null) {
+    const base: string = fileBasename(path);
+    return {
+      text: base.length > 0 ? base : link.label,
+      isCode: false,
+      isBold: false,
+      isFileLink: true,
+      linkTarget: path,
+      isExternalLink: false,
+    };
+  }
+  return {
+    text: link.label,
+    isCode: false,
+    isBold: false,
+    isFileLink: false,
+    linkTarget: link.destination,
+    isExternalLink: EXTERNAL_SCHEME_PATTERN.test(link.destination),
+  };
 }
 
 function isHeadingLine(trimmed: string): number {

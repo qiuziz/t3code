@@ -2,7 +2,8 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { ThreadAttachment, ThreadMessage } from '../../state/ThreadStore';
 import { IosTheme } from './IosTheme';
 import { NativeIcon, NativeIcons } from './NativeIcons';
-import { FileIcon } from './FileIcon';
+import { FileIcon, resolveFileIconKey } from './FileIcon';
+import { fileIconResource } from './FileIconAssets';
 import { formatMessageTimestamp } from './ThreadListModel';
 import {
   MarkdownBlock,
@@ -888,13 +889,26 @@ export struct MarkdownMessageContent {
       ForEach(
         parseInlineSpans(content),
         (span: MarkdownInlineSpan) => {
-          Span(span.text)
-            .fontFamily(span.isCode ? 'monospace' : 'sans-serif')
-            .fontSize(span.isCode ? Math.max(12, fontSize - 1) : fontSize)
-            .fontColor(span.isCode ? IosTheme.PRIMARY : color)
-            .fontWeight(span.isBold || boldDefault ? FontWeight.Bold : FontWeight.Normal);
+          if (span.isFileLink) {
+            ImageSpan(fileIconResource(resolveFileIconKey(span.linkTarget)))
+              .width(fontSize)
+              .height(fontSize)
+              .verticalAlign(ImageSpanAlignment.CENTER)
+              .objectFit(ImageFit.Contain);
+            Span(` ${span.text}`)
+              .fontSize(fontSize)
+              .fontColor(IosTheme.SKY)
+              .fontWeight(FontWeight.Medium);
+          } else {
+            Span(span.text)
+              .fontFamily(span.isCode ? 'monospace' : 'sans-serif')
+              .fontSize(span.isCode ? Math.max(12, fontSize - 1) : fontSize)
+              .fontColor(span.isCode || span.isExternalLink ? IosTheme.PRIMARY : color)
+              .fontWeight(span.isBold || boldDefault ? FontWeight.Bold : FontWeight.Normal);
+          }
         },
-        (span: MarkdownInlineSpan, index: number): string => `${index}:${span.isCode ? 'c' : 'n'}:${span.isBold ? 'b' : 'n'}:${span.text}`,
+        (span: MarkdownInlineSpan, index: number): string =>
+          `${index}:${span.isCode ? 'c' : 'n'}:${span.isBold ? 'b' : 'n'}:${span.isFileLink ? 'f' : 'n'}:${span.text}`,
       );
     }
     .lineHeight(lineHeight)
@@ -1964,6 +1978,10 @@ export struct AssistantMessageView {
     return this.message !== null && isMessageStreaming(this.message);
   }
 
+  private hasCopyableText(): boolean {
+    return this.message !== null && this.message.text.trim().length > 0;
+  }
+
   private timeLabel(): string {
     if (this.message === null) {
       return '';
@@ -1998,8 +2016,8 @@ export struct AssistantMessageView {
     Column({ space: 6 }) {
       MarkdownMessageContent({ text: this.displayText() });
 
-      if (this.streaming() || this.timeLabel().length > 0) {
-        Row({ space: 10 }) {
+      if (this.streaming() || this.timeLabel().length > 0 || this.hasCopyableText()) {
+        Row({ space: 6 }) {
           if (this.streaming()) {
             Row({ space: 4 }) {
               Column()
@@ -2014,10 +2032,8 @@ export struct AssistantMessageView {
             }
             .alignItems(VerticalAlign.Center);
           }
-          if (this.timeLabel().length > 0) {
-            Text(this.timeLabel())
-              .fontSize(11)
-              .fontColor(IosTheme.FOREGROUND_MUTED);
+          // iOS assistant meta order: copy · branch · time.
+          if (this.hasCopyableText()) {
             Row() {
               SymbolGlyph($r('sys.symbol.doc_filled_on_doc'))
                 .fontSize(14)
@@ -2049,6 +2065,11 @@ export struct AssistantMessageView {
                 }
               });
             }
+          }
+          if (this.timeLabel().length > 0) {
+            Text(this.timeLabel())
+              .fontSize(11)
+              .fontColor(IosTheme.FOREGROUND_MUTED);
           }
         }
         .width('100%')
