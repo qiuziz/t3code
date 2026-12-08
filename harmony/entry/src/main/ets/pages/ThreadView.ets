@@ -1,3 +1,4 @@
+import { type McpRpcCaller } from './components/McpAppHostBridge';
 import { KeyCode } from '@kit.InputKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import {
@@ -148,6 +149,7 @@ export struct ThreadView {
   @Prop htmlPreviewHttpBaseUrl: string = '';
   resolveHtmlAttachmentUrl: (attachmentId: string, fileName: string) => Promise<string | null> =
     async (_attachmentId: string, _fileName: string): Promise<string | null> => null;
+  mcpRpc: McpRpcCaller | null = null;
   @Prop @Watch('onRuntimeModePropChanged') runtimeMode: string = 'approval-required';
   @Prop usesLargeControls: boolean = false;
   @Prop canOperateThread: boolean = true;
@@ -1945,6 +1947,11 @@ export struct ThreadView {
                           mode: 'mcp-app',
                           httpBaseUrl: this.htmlPreviewHttpBaseUrl,
                           resolveAttachmentUrl: this.resolveHtmlAttachmentUrl,
+                          mcpRpc: this.mcpRpc,
+                          mcpThreadId: (row.message !== null && row.message.sourceThreadId !== undefined &&
+                            row.message.sourceThreadId.length > 0) ? row.message.sourceThreadId : this.threadId,
+                          mcpItemId: row.message !== null ? row.message.id : '',
+                          mcpSendMessage: (text: string): Promise<void> => this.onSendMessage(text),
                         });
                       } else if (row.kind === 'thought-group') {
                         ThreadThoughtGroup({

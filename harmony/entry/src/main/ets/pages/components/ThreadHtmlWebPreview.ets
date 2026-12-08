@@ -1,6 +1,74 @@
-import { webview } from '@kit.ArkWeb';
 import { IosTheme } from './IosTheme';
 import { NativeIcon, NativeIcons } from './NativeIcons';
+import { webview } from '@kit.ArkWeb';
+import { common } from '@kit.AbilityKit';
+import {
+  MCP_APP_PROTOCOL_VERSION,
+  MCP_HOST_DOCUMENT_START_SCRIPT,
+  McpRpcCaller,
+  McpToolCallSnapshot,
+  jsonRpcError,
+  jsonRpcNotification,
+  jsonRpcResult,
+  messageId,
+  messageMethod,
+  messageParams,
+  normalizeToolResultJson,
+  objectJson,
+  paramObject,
+  paramString,
+  readMessage,
+  storedToolCallFromTurnItem,
+  toolInfoFlags,
+  uiMessageText,
+} from './McpAppHostBridge';
+
+class HarmonyMcpProxy {
+  private readonly handler: (payload: string) => void;
+
+  constructor(handler: (payload: string) => void) {
+    this.handler = handler;
+  }
+
+  post(payload: string): void {
+    this.handler(payload);
+  }
+}
+
+interface McpRpcTarget {
+  threadId: string;
+  itemId: string;
+}
+
+class McpToolInfoPayload {
+  threadId: string = '';
+  itemId: string = '';
+  name: string = '';
+}
+
+class McpCallToolPayload {
+  threadId: string = '';
+  itemId: string = '';
+  name: string = '';
+  arguments: Record<string, Object> = {};
+}
+
+class McpReadResourcePayload {
+  threadId: string = '';
+  itemId: string = '';
+  uri: string = '';
+}
+
+class McpTurnItemPayload {
+  threadId: string = '';
+  itemId: string = '';
+  revision: string = '';
+}
+
+const CONFIRM_NONE: string = '';
+const CONFIRM_TOOL: string = 'tool';
+const CONFIRM_LINK: string = 'link';
+const CONFIRM_MESSAGE: string = 'message';
 
 const DEFAULT_HTML_HEIGHT: number = 240;
 const MIN_HTML_HEIGHT: number = 80;
@@ -199,6 +267,15 @@ export struct ThreadHtmlWebPreview {
   /** Parent resolves attachmentId → absolute URL (FilesStore + resolveAssetUrl). */
   resolveAttachmentUrl: (attachmentId: string, fileName: string) => Promise<string | null> =
     async (_attachmentId: string, _fileName: string): Promise<string | null> => null;
+  /** WS RPC passthrough (mcpApps.*, orchestration.getTurnItem); null disables the tool bridge. */
+  mcpRpc: McpRpcCaller | null = null;
+  @Prop mcpThreadId: string = '';
+  @Prop mcpItemId: string = '';
+  /** Sends a chat message requested by the app (ui/message) after the user confirms. */
+  mcpSendMessage: (text: string) => Promise<void> =
+    async (_text: string): Promise<void> => {
+      throw new Error('Sending messages from MCP apps is not available here.');
+    };
 
   @State private previewUrl: string = '';
   @State private loadError: string = '';
@@ -207,6 +284,20 @@ export struct ThreadHtmlWebPreview {
   private controller: webview.WebviewController = new webview.WebviewController();
   private requestEpoch: number = 0;
   private fitEpoch: number = 0;
+  private mcpProxy: HarmonyMcpProxy = new HarmonyMcpProxy((payload: string): void => {
+    void this.handleMcpMessage(payload);
+  });
+  private mcpInitialized: boolean = false;
+  private mcpToolCallSent: boolean = false;
+  private mcpStoredCall: McpToolCallSnapshot | null = null;
+  private mcpDocumentScripts: Array<ScriptItem> = [
+    { script: MCP_HOST_DOCUMENT_START_SCRIPT, scriptRules: ['*'] },
+  ];
+  @State private mcpBridgeStatus: string = '';
+  @State private mcpConfirmKind: string = CONFIRM_NONE;
+  @State private mcpConfirmTitle: string = '';
+  @State private mcpConfirmBody: string = '';
+  private mcpConfirmResolve: ((allowed: boolean) => void) | null = null;
 
   aboutToAppear(): void {
     this.previewHeight = htmlRenderPreferredHeight(this.detail, 375);
@@ -255,6 +346,13 @@ export struct ThreadHtmlWebPreview {
     const epoch: number = this.requestEpoch;
     this.loadError = '';
     this.previewUrl = '';
+    this.mcpInitialized = false;
+    this.mcpToolCallSent = false;
+    this.mcpStoredCall = null;
+    this.mcpBridgeStatus = '';
+    if (this.mcpConfirmResolve !== null) {
+      this.settleConfirm(false);
+    }
 
     if (this.pending) {
       this.loading = false;
@@ -361,6 +459,283 @@ export struct ThreadHtmlWebPreview {
     }
   }
 
+
+  private mcpBridgeEnabled(): boolean {
+    return this.mode === 'mcp-app' && this.mcpRpc !== null && this.mcpThreadId.trim().length > 0 &&
+      this.mcpItemId.trim().length > 0;
+  }
+
+  private mcpTarget(): McpRpcTarget {
+    return { threadId: this.mcpThreadId.trim(), itemId: this.mcpItemId.trim() };
+  }
+
+  private async postToApp(messageJson: string): Promise<void> {
+    try {
+      await this.controller.runJavaScript(
+        `window.__t3McpAppReceive&&window.__t3McpAppReceive(${messageJson});true;`,
+      );
+    } catch (_caught) {
+      // The document may be gone; the app re-initializes on reload.
+    }
+  }
+
+  private confirmFromApp(kind: string, title: string, body: string): Promise<boolean> {
+    if (this.mcpConfirmResolve !== null) {
+      return Promise.resolve(false);
+    }
+    this.mcpConfirmKind = kind;
+    this.mcpConfirmTitle = title;
+    this.mcpConfirmBody = body;
+    return new Promise<boolean>((resolve: (allowed: boolean) => void) => {
+      this.mcpConfirmResolve = resolve;
+    });
+  }
+
+  private settleConfirm(allowed: boolean): void {
+    const resolve: ((allowed: boolean) => void) | null = this.mcpConfirmResolve;
+    this.mcpConfirmResolve = null;
+    this.mcpConfirmKind = CONFIRM_NONE;
+    if (resolve !== null) {
+      resolve(allowed);
+    }
+  }
+
+  private errorTextOf(caught: Object): string {
+    if (caught instanceof Error && caught.message.trim().length > 0) {
+      return caught.message;
+    }
+    return 'Request failed.';
+  }
+
+  private hostContextJson(): string {
+    const theme: string = IosTheme.isDark ? 'dark' : 'light';
+    const bg: string = IosTheme.SCREEN_BG;
+    const card: string = IosTheme.CARD_BG;
+    const fg: string = IosTheme.FOREGROUND;
+    const muted: string = IosTheme.FOREGROUND_MUTED;
+    return `{"theme":${JSON.stringify(theme)},"styles":{"variables":{` +
+      `"--color-background-primary":${JSON.stringify(bg)},` +
+      `"--color-background-secondary":${JSON.stringify(card)},` +
+      `"--color-text-primary":${JSON.stringify(fg)},` +
+      `"--color-text-secondary":${JSON.stringify(muted)}}},` +
+      `"displayMode":"inline","availableDisplayModes":["inline"],` +
+      `"containerDimensions":{"width":${Math.floor(this.previewHeight > 0 ? 360 : 360)},"maxHeight":${MAX_HTML_HEIGHT}},` +
+      '"platform":"mobile","deviceCapabilities":{"touch":true,"hover":false}}';
+  }
+
+  private async loadStoredToolCall(): Promise<void> {
+    const rpc: McpRpcCaller | null = this.mcpRpc;
+    if (rpc === null || !this.mcpBridgeEnabled()) {
+      return;
+    }
+    const target: McpRpcTarget = this.mcpTarget();
+    const payload: McpTurnItemPayload = new McpTurnItemPayload();
+    payload.threadId = target.threadId;
+    payload.itemId = target.itemId;
+    try {
+      const raw: object = await rpc('orchestration.getTurnItem', payload);
+      const snapshot: McpToolCallSnapshot | null = storedToolCallFromTurnItem(raw);
+      if (snapshot !== null) {
+        this.mcpStoredCall = snapshot;
+      }
+    } catch (_caught) {
+      // Without the stored call the app still works through tools/call.
+    }
+    await this.sendStoredToolCall();
+  }
+
+  private async sendStoredToolCall(): Promise<void> {
+    const call: McpToolCallSnapshot | null = this.mcpStoredCall;
+    if (!this.mcpInitialized || call === null || this.mcpToolCallSent) {
+      return;
+    }
+    this.mcpToolCallSent = true;
+    await this.postToApp(jsonRpcNotification('ui/notifications/tool-input',
+      `{"arguments":${call.argumentsJson.length > 0 ? call.argumentsJson : '{}'}}`));
+    if (call.hasResult) {
+      await this.postToApp(jsonRpcNotification('ui/notifications/tool-result', call.resultJson));
+    }
+  }
+
+  private async handleMcpMessage(payload: string): Promise<void> {
+    if (!this.mcpBridgeEnabled()) {
+      return;
+    }
+    const message = readMessage(payload);
+    if (message === null) {
+      return;
+    }
+    const method: string = messageMethod(message);
+    const id: string | number | null = messageId(message);
+    if (method.length === 0) {
+      return;
+    }
+    if (id === null) {
+      await this.handleNotificationOnly(payload);
+      return;
+    }
+    const params: Object | undefined = messageParams(message);
+    if (method === 'ui/initialize') {
+      const requested: string = paramString(params, 'protocolVersion');
+      const version: string = requested === MCP_APP_PROTOCOL_VERSION ? requested : MCP_APP_PROTOCOL_VERSION;
+      await this.postToApp(jsonRpcResult(id, `{"protocolVersion":${JSON.stringify(version)},` +
+        '"hostInfo":{"name":"t3-code","version":"harmony"},' +
+        '"hostCapabilities":{"openLinks":{},"serverTools":{},"serverResources":{},"message":{"text":{}}},' +
+        `"hostContext":${this.hostContextJson()}}`));
+      return;
+    }
+    if (method === 'ping') {
+      await this.postToApp(jsonRpcResult(id, '{}'));
+      return;
+    }
+    if (method === 'ui/notifications/initialized') {
+      return;
+    }
+    if (method === 'tools/call') {
+      await this.handleToolsCall(id, params);
+      return;
+    }
+    if (method === 'resources/read') {
+      await this.handleResourcesRead(id, params);
+      return;
+    }
+    if (method === 'ui/open-link') {
+      await this.handleOpenLink(id, params);
+      return;
+    }
+    if (method === 'ui/message') {
+      await this.handleUiMessage(id, params);
+      return;
+    }
+    if (method === 'ui/request-display-mode') {
+      await this.postToApp(jsonRpcResult(id, '{"mode":"inline"}'));
+      return;
+    }
+    await this.postToApp(jsonRpcError(id, -32601, `Method not found: ${method}`));
+  }
+
+  private async handleNotificationOnly(payload: string): Promise<void> {
+    const message = readMessage(payload);
+    if (message === null) {
+      return;
+    }
+    if (messageMethod(message) === 'ui/notifications/initialized' && messageId(message) === null) {
+      if (!this.mcpInitialized) {
+        this.mcpInitialized = true;
+        this.mcpBridgeStatus = 'MCP host connected';
+        await this.loadStoredToolCall();
+      }
+    }
+  }
+
+  private async handleToolsCall(id: string | number, params: Object | undefined): Promise<void> {
+    const rpc: McpRpcCaller | null = this.mcpRpc;
+    const name: string = paramString(params, 'name').trim();
+    const args: Object | undefined = paramObject(params, 'arguments');
+    if (rpc === null || name.length === 0) {
+      await this.postToApp(jsonRpcError(id, -32602, 'tools/call needs a tool name and object arguments.'));
+      return;
+    }
+    const target: McpRpcTarget = this.mcpTarget();
+    const infoPayload: McpToolInfoPayload = new McpToolInfoPayload();
+    infoPayload.threadId = target.threadId;
+    infoPayload.itemId = target.itemId;
+    infoPayload.name = name;
+    let flags: string = '';
+    try {
+      flags = toolInfoFlags(await rpc('mcpApps.toolInfo', infoPayload));
+    } catch (caught) {
+      await this.postToApp(jsonRpcError(id, -32000, this.errorTextOf(caught as Object)));
+      return;
+    }
+    if (!flags.startsWith('c')) {
+      await this.postToApp(jsonRpcError(id, -32000, 'This app cannot call that tool.'));
+      return;
+    }
+    if (flags.charAt(1) !== 'r') {
+      const title: string = flags.substring(flags.indexOf('|') + 1);
+      const allowed: boolean = await this.confirmFromApp(CONFIRM_TOOL,
+        `Allow this MCP app to run ${title.length > 0 ? title : name}?`,
+        args !== undefined ? objectJson(args) : '{}');
+      if (!allowed) {
+        await this.postToApp(jsonRpcError(id, -32000, 'Declined by the user.'));
+        return;
+      }
+    }
+    const callPayload: McpCallToolPayload = new McpCallToolPayload();
+    callPayload.threadId = target.threadId;
+    callPayload.itemId = target.itemId;
+    callPayload.name = name;
+    callPayload.arguments = args !== undefined ? args as Record<string, Object> : {};
+    try {
+      const result: object = await rpc('mcpApps.callTool', callPayload);
+      await this.postToApp(jsonRpcResult(id, normalizeToolResultJson(result)));
+    } catch (caught) {
+      await this.postToApp(jsonRpcError(id, -32000, this.errorTextOf(caught as Object)));
+    }
+  }
+
+  private async handleResourcesRead(id: string | number, params: Object | undefined): Promise<void> {
+    const rpc: McpRpcCaller | null = this.mcpRpc;
+    const uri: string = paramString(params, 'uri').trim();
+    if (rpc === null || uri.length === 0) {
+      await this.postToApp(jsonRpcError(id, -32602, 'resources/read needs a uri.'));
+      return;
+    }
+    const target: McpRpcTarget = this.mcpTarget();
+    const payload: McpReadResourcePayload = new McpReadResourcePayload();
+    payload.threadId = target.threadId;
+    payload.itemId = target.itemId;
+    payload.uri = uri;
+    try {
+      const result: object = await rpc('mcpApps.readResource', payload);
+      const encoded: string | undefined = JSON.stringify(result);
+      await this.postToApp(jsonRpcResult(id, typeof encoded === 'string' ? encoded : '{}'));
+    } catch (caught) {
+      await this.postToApp(jsonRpcError(id, -32000, this.errorTextOf(caught as Object)));
+    }
+  }
+
+  private async handleOpenLink(id: string | number, params: Object | undefined): Promise<void> {
+    const url: string = paramString(params, 'url').trim();
+    if (!isHttpOrHttpsUrl(url)) {
+      await this.postToApp(jsonRpcError(id, -32602, 'Only http(s) links can be opened.'));
+      return;
+    }
+    const allowed: boolean = await this.confirmFromApp(CONFIRM_LINK, 'Open a link from this MCP app?', url);
+    if (!allowed) {
+      await this.postToApp(jsonRpcError(id, -32000, 'Declined by the user.'));
+      return;
+    }
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await context.openLink(url, { appLinkingOnly: false });
+      await this.postToApp(jsonRpcResult(id, '{}'));
+    } catch (_caught) {
+      await this.postToApp(jsonRpcError(id, -32000, 'The link could not be opened.'));
+    }
+  }
+
+  private async handleUiMessage(id: string | number, params: Object | undefined): Promise<void> {
+    const role: string = paramString(params, 'role');
+    const text: string = uiMessageText(params);
+    if (role !== 'user' || text.length === 0) {
+      await this.postToApp(jsonRpcError(id, -32602, 'Only text messages from the user role are supported.'));
+      return;
+    }
+    const allowed: boolean = await this.confirmFromApp(CONFIRM_MESSAGE, 'Send this message from this MCP app?', text);
+    if (!allowed) {
+      await this.postToApp(jsonRpcError(id, -32000, 'Declined by the user.'));
+      return;
+    }
+    try {
+      await this.mcpSendMessage(text);
+      await this.postToApp(jsonRpcResult(id, '{}'));
+    } catch (caught) {
+      await this.postToApp(jsonRpcError(id, -32000, this.errorTextOf(caught as Object)));
+    }
+  }
+
   @Builder
   FallbackCard() {
     Column({ space: 8 }) {
@@ -414,7 +789,63 @@ export struct ThreadHtmlWebPreview {
     .accessibilityText(`${this.cardKindLabel()}: ${this.title}`);
   }
 
+  @Builder
+  private ConfirmOverlay() {
+    Column() {
+      Column({ space: 12 }) {
+        Text(this.mcpConfirmTitle)
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(IosTheme.FOREGROUND)
+          .width('100%');
+        if (this.mcpConfirmBody.length > 0) {
+          Scroll() {
+            Text(this.mcpConfirmBody)
+              .fontSize(12)
+              .fontFamily('monospace')
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .width('100%');
+          }
+          .constraintSize({ maxHeight: 160 })
+          .width('100%');
+        }
+        Row({ space: 10 }) {
+          Button('Decline')
+            .layoutWeight(1)
+            .height(38)
+            .fontSize(14)
+            .backgroundColor(IosTheme.ROW_HOVER_BG)
+            .fontColor(IosTheme.FOREGROUND)
+            .onClick(() => {
+              this.settleConfirm(false);
+            });
+          Button(this.mcpConfirmKind === 'link' ? 'Open' : (this.mcpConfirmKind === 'message' ? 'Send' : 'Allow'))
+            .layoutWeight(1)
+            .height(38)
+            .fontSize(14)
+            .backgroundColor(IosTheme.PRIMARY)
+            .fontColor(IosTheme.PRIMARY_FOREGROUND)
+            .onClick(() => {
+              this.settleConfirm(true);
+            });
+        }
+        .width('100%');
+      }
+      .width('86%')
+      .padding(16)
+      .borderRadius(14)
+      .backgroundColor(IosTheme.CARD_BG)
+      .borderWidth(1)
+      .borderColor(IosTheme.BORDER);
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor('#66000000');
+  }
+
   build() {
+    Stack() {
     if (this.previewUrl.length === 0 || this.pending) {
       this.FallbackCard();
     } else {
@@ -443,7 +874,9 @@ export struct ThreadHtmlWebPreview {
         .padding({ left: 4, right: 4 });
 
         if (this.mode === 'mcp-app') {
-          Text('Preview only — MCP tool bridge (callTool/readResource) not on Harmony yet.')
+          Text(this.mcpBridgeEnabled()
+            ? (this.mcpBridgeStatus.length > 0 ? this.mcpBridgeStatus : 'MCP host bridge ready — waiting for the app to initialize.')
+            : 'Preview only — MCP tool bridge (callTool/readResource) not on Harmony yet.')
             .fontSize(11)
             .fontColor(IosTheme.FOREGROUND_MUTED)
             .width('100%')
@@ -455,6 +888,13 @@ export struct ThreadHtmlWebPreview {
           .height(this.previewHeight)
           .javaScriptAccess(true)
           .domStorageAccess(true)
+          .javaScriptProxy({
+            object: this.mcpProxy,
+            name: 't3HarmonyMcp',
+            methodList: ['post'],
+            controller: this.controller,
+          })
+          .javaScriptOnDocumentStart(this.mode === 'mcp-app' ? this.mcpDocumentScripts : [])
           .backgroundColor(IosTheme.SUBTLE_BG)
           .borderRadius(12)
           .clip(true)
@@ -470,5 +910,11 @@ export struct ThreadHtmlWebPreview {
       .padding({ left: 2, right: 2, top: 4, bottom: 8 })
       .accessibilityText(`${this.cardKindLabel()} web: ${this.title}`);
     }
+      if (this.mcpConfirmKind !== '') {
+        this.ConfirmOverlay();
+      }
+    }
+    .width('100%')
+    .alignContent(Alignment.Center);
   }
 }

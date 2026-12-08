@@ -2287,6 +2287,14 @@ struct Index {
     this.selectedThreadActiveTerminalId = activeId;
   }
 
+  private async mcpRpcCall(tag: string, payload: object): Promise<object> {
+    const socket: T3WebSocket | null = this.webSocket;
+    if (socket === null) {
+      throw new Error('Not connected to this environment.');
+    }
+    return socket.client.request(tag, payload);
+  }
+
   private async resolveHtmlRenderAttachmentUrl(attachmentId: string, fileName: string): Promise<string | null> {
     const attachment: ThreadAttachment = {
       type: 'file',
@@ -3011,6 +3019,7 @@ struct Index {
                 isSettled: this.selectedThreadSettled,
                 isSnoozed: this.selectedThreadSnoozed,
                 initialDraftText: this.threadInitialDraftText,
+                mcpRpc: (tag: string, payload: object): Promise<object> => this.mcpRpcCall(tag, payload),
                 resolveAttachmentUrl: (attachment: ThreadAttachment): Promise<string | null> =>
                   this.resolveAttachmentUrl(attachment),
                 onOpenSubagentThread: (threadId: string): void => {
@@ -3246,6 +3255,7 @@ struct Index {
                 isSettled: this.selectedThreadSettled,
                 isSnoozed: this.selectedThreadSnoozed,
                 initialDraftText: this.threadInitialDraftText,
+                mcpRpc: (tag: string, payload: object): Promise<object> => this.mcpRpcCall(tag, payload),
                 resolveAttachmentUrl: (attachment: ThreadAttachment): Promise<string | null> =>
                   this.resolveAttachmentUrl(attachment),
                 onOpenSubagentThread: (threadId: string): void => {

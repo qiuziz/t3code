@@ -6,12 +6,14 @@ import { ThreadFileAudioPreview } from './ThreadFileAudioPreview';
 import { ThreadFileImagePreview } from './ThreadFileImagePreview';
 import { ThreadFilePdfPreview } from './ThreadFilePdfPreview';
 import { ThreadFileVideoPreview } from './ThreadFileVideoPreview';
+import { ThreadZipArchivePreview, isZipPreviewName } from './ThreadZipArchivePreview';
+import { formatZipSize } from '../../archive/ZipTree';
 
 const PHASE_LOADING: string = 'loading';
 const PHASE_READY: string = 'ready';
 const PHASE_ERROR: string = 'error';
 
-export type AttachmentPreviewKind = 'image' | 'pdf' | 'audio' | 'video' | 'unknown';
+export type AttachmentPreviewKind = 'image' | 'pdf' | 'audio' | 'video' | 'zip' | 'unknown';
 
 const IMAGE_PREVIEW_MIME_TYPES: string[] = ['image/gif', 'image/jpeg', 'image/png', 'image/webp'];
 const IMAGE_PREVIEW_EXTENSIONS: string[] = ['gif', 'jpeg', 'jpg', 'png', 'webp'];
@@ -47,6 +49,9 @@ export function attachmentPreviewKind(attachment: ThreadAttachment): AttachmentP
   }
   if (isPdfAttachment(attachment)) {
     return 'pdf';
+  }
+  if (isZipPreviewName(attachment.name, attachment.mimeType)) {
+    return 'zip';
   }
   if (mimeType.startsWith('audio/')) {
     return 'audio';
@@ -177,6 +182,11 @@ export struct ThreadAttachmentPreviewModal {
     if (kind === 'image') {
       return 'Image';
     }
+    if (kind === 'zip') {
+      return this.attachment.sizeBytes > 0
+        ? `ZIP archive · ${formatZipSize(this.attachment.sizeBytes)}`
+        : 'ZIP archive';
+    }
     return attachmentTypeLabel(this.attachment);
   }
 
@@ -298,6 +308,14 @@ export struct ThreadAttachmentPreviewModal {
           onRetry: (): void => {
             this.retry();
           },
+        });
+      } else if (this.previewKind() === 'zip') {
+        ThreadZipArchivePreview({
+          archiveName: this.attachmentName(),
+          sizeBytes: this.attachment !== null ? this.attachment.sizeBytes : 0,
+          resolveUrl: async (): Promise<string | null> => this.url.length > 0 ? this.url : null,
+          showBack: false,
+          hideHeader: true,
         });
       } else {
         this.UnsupportedBody();

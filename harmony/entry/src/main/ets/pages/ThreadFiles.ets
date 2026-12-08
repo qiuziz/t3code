@@ -10,6 +10,7 @@ import { ThreadFileImagePreview } from './components/ThreadFileImagePreview';
 import { ThreadFilePdfPreview } from './components/ThreadFilePdfPreview';
 import { MarkdownMessageContent } from './components/ThreadViewComponents';
 import { ThreadFileVideoPreview } from './components/ThreadFileVideoPreview';
+import { ThreadZipArchivePreview, isZipPreviewName } from './components/ThreadZipArchivePreview';
 
 /** Mirrors apps/mobile FilesBrowserHeader / FileTreeBrowser spacing. */
 const ROW_MIN_HEIGHT: number = 46;
@@ -69,6 +70,7 @@ const PREVIEW_KIND_IMAGE: string = 'image';
 const PREVIEW_KIND_VIDEO: string = 'video';
 const PREVIEW_KIND_AUDIO: string = 'audio';
 const PREVIEW_KIND_PDF: string = 'pdf';
+const PREVIEW_KIND_ZIP: string = 'zip';
 
 export interface FilesRowView {
   path: string;
@@ -1115,6 +1117,10 @@ export struct ThreadFiles {
       await this.openPdfPreview(store, row.path, row.name);
       return;
     }
+    if (isZipPreviewName(row.path, '')) {
+      this.openZipPreview(row.path, row.name);
+      return;
+    }
     if (isMarkdownPreviewPath(row.path)) {
       await this.openMarkdownPreview(store, row.path, row.name);
       return;
@@ -1124,6 +1130,31 @@ export struct ThreadFiles {
       return;
     }
     await this.openTextPreview(store, row.path, row.name);
+  }
+
+  private openZipPreview(path: string, name: string): void {
+    this.previewPath = path;
+    this.previewName = name;
+    this.previewKind = PREVIEW_KIND_ZIP;
+    this.previewText = '';
+    this.previewError = '';
+    this.previewPending = false;
+    this.resetImageState();
+    this.resetVideoState();
+    this.resetAudioState();
+  }
+
+  private async resolveZipUrl(path: string): Promise<string | null> {
+    const store: FilesStore | null = this.filesStore;
+    if (store === null) {
+      return null;
+    }
+    try {
+      const relativeUrl: string = await store.workspaceFileAssetUrl(this.cwd, path, this.threadId);
+      return resolveAssetUrl(this.httpBaseUrl, relativeUrl);
+    } catch (_caught) {
+      return null;
+    }
   }
 
   private async openTextPreview(store: FilesStore, path: string, name: string): Promise<void> {
@@ -2179,6 +2210,18 @@ export struct ThreadFiles {
         this.AudioPreviewBody();
       } else if (this.previewKind === PREVIEW_KIND_PDF) {
         this.PdfPreviewBody();
+      } else if (this.previewKind === PREVIEW_KIND_ZIP) {
+        Column() {
+          ThreadZipArchivePreview({
+            archiveName: this.previewName,
+            sizeBytes: 0,
+            resolveUrl: (): Promise<string | null> => this.resolveZipUrl(this.previewPath),
+            showBack: false,
+            hideHeader: true,
+          });
+        }
+        .width('100%')
+        .layoutWeight(1);
       } else if (this.previewPending) {
         Column({ space: 10 }) {
           LoadingProgress()
