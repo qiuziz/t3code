@@ -208,6 +208,8 @@ function rowMarker(kind: string): string {
 }
 
 const DIFF_LOAD_TIMEOUT_MS: number = 20000;
+/** Watchdog tick; keeps UI honest even when reload() re-enters under @Watch storms. */
+const DIFF_LOAD_WATCHDOG_MS: number = 1000;
 const DIFF_TIMEOUT_WORKING: string =
   'Timed out loading diff. If the host is reconnecting, wait and tap Retry.';
 const DIFF_TIMEOUT_THREAD: string =
@@ -215,11 +217,9 @@ const DIFF_TIMEOUT_THREAD: string =
 
 /**
  * Promise race kept as a secondary cancel signal for the await path.
- * QA 0.1.16: Loading stayed ≥55s with no Retry — root cause was the timeout only
- * rejected a Promise; if `reload()` generation churned (segment taps / @Watch) the
- * reject was swallowed by `if (generation !== this.generation) return` while a new
- * load reset `loading=true`. The component now also arms a wall-clock timer that
- * writes error/loading @State directly (see `armLoadDeadline`).
+ * QA 0.1.17: Branch Loading ≥47s with no Retry — each reload() cleared/re-armed the
+ * single-shot 20s timer (@Watch / segment), so wall-clock never elapsed. R40 keeps
+ * loadStartedAt across churn and uses a setInterval watchdog (see armLoadWatchdog).
  */
 function withTimeoutObject(promise: Promise<object>, ms: number, message: string): Promise<object> {
   return new Promise<object>((resolve: (value: object) => void, reject: (reason: Object) => void) => {
@@ -289,8 +289,12 @@ export struct ThreadDiffView {
   private parsedFiles: ParsedDiffFile[] = [];
   private revision: number = 0;
   private generation: number = 0;
-  /** Wall-clock deadline for the in-flight reload; -1 when idle. */
-  private loadDeadlineTimer: number = -1;
+  /** Wall-clock origin for the visible Loading spell; -1 when idle. */
+  private loadStartedAtMs: number = -1;
+  /** Message bound when the current Loading spell began. */
+  private loadTimeoutMessage: string = DIFF_TIMEOUT_WORKING;
+  /** setInterval watchdog id; -1 when idle. Survives reload() churn. */
+  private loadWatchdogTimer: number = -1;
   /** Last context signature applied — skips no-op @Watch storms from parent rebuilds. */
   private lastContextSignature: string = '';
 
@@ -307,7 +311,8 @@ export struct ThreadDiffView {
 
   aboutToDisappear(): void {
     this.registerBackHandler(null);
-    this.clearLoadDeadline();
+    this.clearLoadWatchdog();
+    this.loadStartedAtMs = -1;
     this.generation++;
   }
 
@@ -329,7 +334,8 @@ export struct ThreadDiffView {
     this.selectedFile = '';
     this.headRef = '';
     this.baseRef = '';
-    this.reload();
+    // Keep the visible Loading deadline — @Watch storms must not reset the 20s clock.
+    this.reload(false);
   }
 
   private canUseThreadMode(): boolean {
@@ -345,41 +351,54 @@ export struct ThreadDiffView {
     }
     this.mode = next;
     this.selectedFile = '';
-    this.reload();
+    // User picked a segment — start a fresh 20s clock for this attempt.
+    this.reload(true);
   }
 
   private toggleWhitespace(): void {
     this.ignoreWhitespace = !this.ignoreWhitespace;
-    this.reload();
+    this.reload(true);
   }
 
-  private clearLoadDeadline(): void {
-    if (this.loadDeadlineTimer >= 0) {
-      clearTimeout(this.loadDeadlineTimer);
-      this.loadDeadlineTimer = -1;
+  private clearLoadWatchdog(): void {
+    if (this.loadWatchdogTimer >= 0) {
+      clearInterval(this.loadWatchdogTimer);
+      this.loadWatchdogTimer = -1;
     }
   }
 
   /**
-   * Forces the error+Retry UI even when an in-flight Promise reject is swallowed by a
-   * newer `generation` (segment switches / prop watches). Bumps generation so a late
-   * RPC reply cannot clear the timeout error.
+   * Forces error+Retry from wall-clock, independent of Promise generation churn.
+   * resetDeadline=true (Retry / switchMode / first load) restarts the 20s clock;
+   * false (@Watch while already Loading) keeps loadStartedAt so Branch cannot spin forever.
    */
-  private armLoadDeadline(generation: number, message: string): void {
-    this.clearLoadDeadline();
-    this.loadDeadlineTimer = setTimeout((): void => {
-      this.loadDeadlineTimer = -1;
-      if (generation !== this.generation) {
+  private armLoadWatchdog(message: string, resetDeadline: boolean): void {
+    this.loadTimeoutMessage = message;
+    if (resetDeadline || this.loadStartedAtMs < 0) {
+      this.loadStartedAtMs = Date.now();
+    }
+    if (this.loadWatchdogTimer >= 0) {
+      return;
+    }
+    this.loadWatchdogTimer = setInterval((): void => {
+      if (!this.loading || this.loadStartedAtMs < 0) {
+        this.clearLoadWatchdog();
         return;
       }
+      if (Date.now() - this.loadStartedAtMs < DIFF_LOAD_TIMEOUT_MS) {
+        return;
+      }
+      this.clearLoadWatchdog();
+      this.loadStartedAtMs = -1;
+      // Invalidate in-flight RPC so a late reply cannot clear the timeout UI.
       this.generation++;
       this.loading = false;
-      this.errorText = reviewErrorText(message);
+      this.errorText = reviewErrorText(this.loadTimeoutMessage);
       this.applyParsedFiles([], false, '', '');
-    }, DIFF_LOAD_TIMEOUT_MS);
+    }, DIFF_LOAD_WATCHDOG_MS);
   }
 
-  private async reload(): Promise<void> {
+  private async reload(resetDeadline: boolean = true): Promise<void> {
     this.generation++;
     const generation: number = this.generation;
     const store: DiffStore | null = this.diffStore;
@@ -387,19 +406,23 @@ export struct ThreadDiffView {
     const normalizedThreadId: string = this.threadId.trim();
 
     if (store === null || normalizedCwd.length === 0) {
-      this.clearLoadDeadline();
+      this.clearLoadWatchdog();
+      this.loadStartedAtMs = -1;
       this.loading = false;
       this.errorText = 'This thread does not have a workspace folder to review.';
       this.applyParsedFiles([], false, '', '');
       return;
     }
 
+    // Drop stale Working Tree rows so Branch always shows Loading/Error StateBlock.
+    this.applyParsedFiles([], false, '', '');
+    this.incomplete = false;
     this.loading = true;
     this.errorText = '';
     const mode: ReviewMode = this.mode;
-    this.armLoadDeadline(
-      generation,
+    this.armLoadWatchdog(
       mode === 'thread' ? DIFF_TIMEOUT_THREAD : DIFF_TIMEOUT_WORKING,
+      resetDeadline,
     );
     try {
       let files: ParsedDiffFile[] = [];
@@ -458,14 +481,16 @@ export struct ThreadDiffView {
       if (generation !== this.generation) {
         return;
       }
-      this.clearLoadDeadline();
+      this.clearLoadWatchdog();
+      this.loadStartedAtMs = -1;
       this.applyParsedFiles(files, truncated, headRef, baseRef);
       this.incomplete = incomplete;
     } catch (caught) {
       if (generation !== this.generation) {
         return;
       }
-      this.clearLoadDeadline();
+      this.clearLoadWatchdog();
+      this.loadStartedAtMs = -1;
       this.errorText = reviewErrorText(formatErrorMessage(caught as Object));
       this.applyParsedFiles([], false, '', '');
     } finally {
@@ -853,9 +878,10 @@ export struct ThreadDiffView {
         .strokeWidth('1px')
         .color(IosTheme.BORDER_SUBTLE);
 
-      if (this.errorText.length > 0 && this.rowCount === 0) {
+      // Error wins over leftover rows; Loading wins while in-flight (rows cleared on reload).
+      if (!this.loading && this.errorText.length > 0) {
         this.StateBlock('Review unavailable', this.errorText, true);
-      } else if (this.loading && this.rowCount === 0) {
+      } else if (this.loading) {
         this.StateBlock('Loading diff', 'Fetching changes from the host…', false);
       } else if (this.rowCount === 0) {
         this.StateBlock(
