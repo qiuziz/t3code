@@ -5099,6 +5099,21 @@ export class ThreadStore {
     return false;
   }
 
+  private resolveActiveThreadTitle(): string {
+    if (this.activeThreadId === null || this.activeThreadId.length === 0) {
+      return 'T3 Code';
+    }
+    const listed: ThreadSummary | undefined = this.threadMap.get(this.activeThreadId);
+    if (listed !== undefined && listed.title.trim().length > 0) {
+      return listed.title;
+    }
+    const archived: ThreadSummary | undefined = this.archivedThreadMap.get(this.activeThreadId);
+    if (archived !== undefined && archived.title.trim().length > 0) {
+      return archived.title;
+    }
+    return 'T3 Code';
+  }
+
   /** True while a queued run waits for the user to release the queue. */
   private hasHeldQueuedRun(): boolean {
     let held: boolean = false;
