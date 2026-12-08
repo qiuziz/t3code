@@ -222,6 +222,10 @@ export struct ThreadHtmlWebPreview {
     return this.mode === 'mcp-app' ? 'MCP app' : 'HTML preview';
   }
 
+  private mcpResourceUriLabel(): string {
+    return mcpResourceUriFromDetail(this.detail);
+  }
+
   private fallbackHint(): string {
     if (this.pending) {
       return this.mode === 'mcp-app' ? 'Loading MCP app…' : 'Rendering HTML…';
