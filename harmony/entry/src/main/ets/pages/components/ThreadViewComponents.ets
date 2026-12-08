@@ -12,6 +12,7 @@ import {
   parseInlineSpans,
   parseMarkdownBlocks,
 } from './MarkdownParser';
+import { ProviderIcon } from './ProviderIcon';
 
 interface MessageExtraFields {
   updatedAt?: string;
@@ -21,7 +22,7 @@ interface MessageExtraFields {
 export interface ThreadTimelineItem {
   /** Stable row identity; a streaming update keeps it. */
   id: string;
-  /** `user` | `assistant` | `system` | `run-fold` | `work-group` | `work-row` | `thought-group` | `thinking` | `session-divider` | `subagent-card`. */
+  /** `user` | `assistant` | `system` | `run-fold` | `work-group` | `work-row` | `thought-group` | `thinking` | `session-divider` | `subagent-card` | `html-render` | `mcp-app`. */
   kind: string;
   message: ThreadMessage | null;
   label: string;
@@ -290,6 +291,49 @@ function isRunStoppedStatus(status: string): boolean {
 
 function isItemActiveStatus(status: string): boolean {
   return status === 'pending' || status === 'running' || status === 'waiting';
+}
+
+
+function isHtmlRenderToolName(toolName: string): boolean {
+  const lower: string = toolName.toLowerCase();
+  return lower.indexOf('html_render') >= 0 || lower.indexOf('html-render') >= 0;
+}
+
+function looksLikeMcpAppMessage(message: ThreadMessage): boolean {
+  if (message.itemType !== 'dynamic_tool') {
+    return false;
+  }
+  const detail: string = message.detail !== undefined ? message.detail : '';
+  if (detail.indexOf('t3McpApp') >= 0 || detail.indexOf('"ui://') >= 0 || detail.indexOf('ui://') >= 0) {
+    return true;
+  }
+  const name: string = message.text !== undefined ? message.text : '';
+  return name.indexOf('mcp__') >= 0 && detail.indexOf('resourceUri') >= 0;
+}
+
+function htmlRenderCardTitle(message: ThreadMessage): string {
+  const detail: string = message.detail !== undefined ? message.detail : '';
+  const key: string = '"title"';
+  const idx: number = detail.indexOf(key);
+  if (idx >= 0) {
+    const after: string = detail.substring(idx + key.length);
+    const colon: number = after.indexOf(':');
+    const quote1: number = after.indexOf('"', colon >= 0 ? colon : 0);
+    if (quote1 >= 0) {
+      const quote2: number = after.indexOf('"', quote1 + 1);
+      if (quote2 > quote1 + 1) {
+        const title: string = after.substring(quote1 + 1, quote2).trim();
+        if (title.length > 0) {
+          return title.length > 80 ? `${title.substring(0, 77)}…` : title;
+        }
+      }
+    }
+  }
+  const name: string = message.text !== undefined ? message.text : '';
+  if (name.length > 0) {
+    return name;
+  }
+  return 'HTML preview';
 }
 
 export function isThreadWorkMessage(message: ThreadMessage): boolean {
@@ -836,6 +880,43 @@ function appendRunRows(
         thought: '',
         hasFailure: false,
         shimmer: thoughtPending,
+      });
+      continue;
+    }
+    // iOS promotes html_render / MCP app tools out of the work log into feed cards.
+    if (message.itemType === 'dynamic_tool' && isHtmlRenderToolName(message.text)) {
+      const title: string = htmlRenderCardTitle(message);
+      rows.push({
+        id: `html-render:${message.id}`,
+        kind: 'html-render',
+        message: message,
+        label: title,
+        detail: message.detail !== undefined ? message.detail : '',
+        expanded: false,
+        pending: message.pending,
+        runKey: segmentKey,
+        revision: `html|${title}|${message.pending ? '1' : '0'}`,
+        thought: '',
+        hasFailure: false,
+        shimmer: false,
+      });
+      continue;
+    }
+    if (looksLikeMcpAppMessage(message)) {
+      const title: string = message.text.length > 0 ? message.text : 'MCP app';
+      rows.push({
+        id: `mcp-app:${message.id}`,
+        kind: 'mcp-app',
+        message: message,
+        label: title,
+        detail: message.detail !== undefined ? message.detail : '',
+        expanded: false,
+        pending: message.pending,
+        runKey: segmentKey,
+        revision: `mcp|${title}|${message.pending ? '1' : '0'}`,
+        thought: '',
+        hasFailure: false,
+        shimmer: false,
       });
       continue;
     }
@@ -1875,7 +1956,9 @@ export struct ThreadWorkGroupRow {
         NativeIcon({
           name: NativeIcons.WORK_TOOL,
           glyphSize: 13,
-          color: this.hasFailure ? IosTheme.DANGER_FG : IosTheme.FOREGROUND_MUTED,
+          color: this.hasFailure
+            ? IosTheme.DANGER_FG
+            : (this.shimmer ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED),
         });
         Text(this.label)
           .fontSize(13)
@@ -1950,7 +2033,11 @@ export struct ThreadWorkRow {
     Column({ space: 4 }) {
       Row({ space: 6 }) {
         Row({ space: 6 }) {
-          NativeIcon({ name: this.workIconName(), glyphSize: 14, color: IosTheme.FOREGROUND_MUTED });
+          NativeIcon({
+            name: this.workIconName(),
+            glyphSize: 14,
+            color: this.pending ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED,
+          });
           Text(this.label)
             .fontSize(13)
             .fontColor(this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
@@ -1988,23 +2075,48 @@ export struct ThreadWorkRow {
       .alignItems(VerticalAlign.Center);
 
       if (this.expanded && this.detail.length > 0) {
-        Scroll() {
-          Text(this.detail)
-            .fontSize(12)
-            .lineHeight(18)
-            .fontFamily('monospace')
-            .fontColor(IosTheme.FOREGROUND_TERTIARY)
-            .copyOption(CopyOptions.LocalDevice)
-            .width('100%');
+        // iOS work-log EdgeFade: screen-colored gradients when content continues past edges.
+        Stack({ alignContent: Alignment.TopStart }) {
+          Scroll() {
+            Text(this.detail)
+              .fontSize(12)
+              .lineHeight(18)
+              .fontFamily('monospace')
+              .fontColor(IosTheme.FOREGROUND_TERTIARY)
+              .copyOption(CopyOptions.LocalDevice)
+              .width('100%');
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT })
+          .scrollBar(BarState.Off)
+          .nestedScroll({
+            scrollForward: NestedScrollMode.SELF_FIRST,
+            scrollBackward: NestedScrollMode.SELF_FIRST,
+          })
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 });
+
+          Column()
+            .width('100%')
+            .height(16)
+            .linearGradient({
+              angle: 180,
+              colors: [[IosTheme.SUBTLE_BG, 0.0], [Color.Transparent, 1.0]],
+            })
+            .hitTestBehavior(HitTestMode.None);
+
+          Column()
+            .width('100%')
+            .height(16)
+            .linearGradient({
+              angle: 0,
+              colors: [[IosTheme.SUBTLE_BG, 0.0], [Color.Transparent, 1.0]],
+            })
+            .hitTestBehavior(HitTestMode.None)
+            .align(Alignment.BottomStart);
         }
         .width('100%')
         .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT })
-        .scrollBar(BarState.Auto)
-        .nestedScroll({
-          scrollForward: NestedScrollMode.SELF_FIRST,
-          scrollBackward: NestedScrollMode.SELF_FIRST,
-        })
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .clip(true)
         .borderWidth({ left: 2 })
         .borderColor(IosTheme.BORDER)
         .backgroundColor(IosTheme.SUBTLE_BG);
@@ -2212,6 +2324,8 @@ export struct ThreadThinkingRow {
   @Prop label: string = 'Thinking';
   /** Replaces Thinking while the provider has not started a turn (iOS providerStartingLabel). */
   @Prop providerStartingLabel: string = '';
+  /** iOS providerStartingDriver — provider logo replaces the thinking glyph. */
+  @Prop providerStartingDriver: string = '';
   @Prop @Watch('onShimmerChanged') shimmer: boolean = true;
   @State private shimmerOpacity: number = 1;
   private shimmerTimer: number = -1;
@@ -2243,7 +2357,7 @@ export struct ThreadThinkingRow {
     }
     this.shimmerTimer = setInterval((): void => {
       this.shimmerOpacity = this.shimmerOpacity > 0.55 ? 0.35 : 1;
-    }, 700);
+    }, 520);
   }
 
   private displayLabel(): string {
@@ -2253,17 +2367,32 @@ export struct ThreadThinkingRow {
     return this.label.length > 0 ? this.label : 'Thinking';
   }
 
+  private showProviderLogo(): boolean {
+    return this.providerStartingDriver.length > 0 && this.providerStartingLabel.length > 0;
+  }
+
   build() {
     Row({ space: 6 }) {
-      NativeIcon({
-        name: NativeIcons.WORK_THINKING,
-        glyphSize: 14,
-        color: IosTheme.FOREGROUND_MUTED,
-      });
+      if (this.showProviderLogo()) {
+        // iOS ThreadThinkingRow: ProviderIcon at 0.7 opacity while starting.
+        Row() {
+          ProviderIcon({ driver: this.providerStartingDriver, iconSize: 14 });
+        }
+        .opacity(0.7)
+        .width(14)
+        .height(14);
+      } else {
+        NativeIcon({
+          name: NativeIcons.WORK_THINKING,
+          glyphSize: 14,
+          color: IosTheme.FOREGROUND_MUTED,
+        });
+      }
       Text(this.displayLabel())
         .fontSize(13)
         .fontColor(IosTheme.FOREGROUND_MUTED)
         .maxLines(1)
+        .layoutWeight(1)
         .opacity(this.shimmer ? this.shimmerOpacity : 1)
         .accessibilityText(this.displayLabel());
     }
@@ -2272,6 +2401,92 @@ export struct ThreadThinkingRow {
     .height(30)
     .padding({ left: 2, right: 2 })
     .alignItems(VerticalAlign.Center);
+  }
+}
+
+
+
+/** iOS HtmlRenderWebView degraded card — Harmony has no nested WebView feed yet. */
+@Component
+export struct ThreadHtmlRenderFallback {
+  @Prop title: string = 'HTML preview';
+  @Prop pending: boolean = false;
+
+  build() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        NativeIcon({
+          name: NativeIcons.WORK_WEB,
+          glyphSize: 16,
+          color: IosTheme.FOREGROUND_MUTED,
+        });
+        Text(this.title.length > 0 ? this.title : 'HTML preview')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(2)
+          .layoutWeight(1);
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+
+      Text(this.pending
+        ? 'Rendering HTML…'
+        : 'HTML preview is available on iOS/desktop. Harmony shows this card until WebView feed lands.')
+        .fontSize(12)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .width('100%');
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+    .borderRadius(12)
+    .backgroundColor(IosTheme.SUBTLE_BG)
+    .borderWidth(1)
+    .borderColor(IosTheme.BORDER)
+    .margin({ top: 4, bottom: 8 })
+    .accessibilityText(`HTML preview: ${this.title}`);
+  }
+}
+
+/** iOS McpAppWebView degraded card. */
+@Component
+export struct ThreadMcpAppFallback {
+  @Prop title: string = 'MCP app';
+  @Prop pending: boolean = false;
+
+  build() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        NativeIcon({
+          name: NativeIcons.WORK_TOOL,
+          glyphSize: 16,
+          color: this.pending ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED,
+        });
+        Text(this.title.length > 0 ? this.title : 'MCP app')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(2)
+          .layoutWeight(1);
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+
+      Text(this.pending
+        ? 'Loading MCP app…'
+        : 'MCP app UI runs in a WebView on iOS. Harmony shows a summary card for now.')
+        .fontSize(12)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .width('100%');
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+    .borderRadius(12)
+    .backgroundColor(IosTheme.SUBTLE_BG)
+    .borderWidth(1)
+    .borderColor(IosTheme.BORDER)
+    .margin({ top: 4, bottom: 8 })
+    .accessibilityText(`MCP app: ${this.title}`);
   }
 }
 

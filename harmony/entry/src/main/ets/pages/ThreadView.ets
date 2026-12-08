@@ -64,6 +64,8 @@ import {
   ThreadDetailFetchState,
   ThreadRunFoldRow,
   ThreadThinkingRow,
+  ThreadHtmlRenderFallback,
+  ThreadMcpAppFallback,
   ThreadThoughtGroup,
   ThreadTimelineDataSource,
   ThreadTimelineItem,
@@ -318,6 +320,43 @@ export struct ThreadView {
 
   private isThreadWorking(): boolean {
     return this.canStop || isThreadActiveStatus(this.threadStatus);
+  }
+
+  /** iOS providerStarting: preparing/queued/starting before the first turn item streams. */
+  private isProviderStartingPhase(): boolean {
+    const status: string = this.threadStatus;
+    return status === 'preparing' || status === 'queued' || status === 'starting';
+  }
+
+  private providerStartingDriver(): string {
+    if (!this.isProviderStartingPhase()) {
+      return '';
+    }
+    const option: ModelOptionItem | null = this.activeModelOption();
+    if (option === null) {
+      return '';
+    }
+    return option.providerDriver;
+  }
+
+  private providerStartingLabel(): string {
+    if (!this.isProviderStartingPhase()) {
+      return '';
+    }
+    const option: ModelOptionItem | null = this.activeModelOption();
+    let name: string = '';
+    if (option !== null) {
+      if (option.providerLabel.length > 0) {
+        name = option.providerLabel;
+      } else if (option.providerDriver.length > 0) {
+        name = option.providerDriver;
+      }
+    }
+    if (name.length === 0) {
+      return 'Starting…';
+    }
+    // iOS threadExecution: "Starting {provider}"
+    return `Starting ${name}`;
   }
 
   /**
@@ -1855,6 +1894,16 @@ export struct ThreadView {
                           },
                           onOpenCommandTerminal: this.commandTerminalHandler(),
                         });
+                      } else if (row.kind === 'html-render') {
+                        ThreadHtmlRenderFallback({
+                          title: row.label,
+                          pending: row.pending,
+                        });
+                      } else if (row.kind === 'mcp-app') {
+                        ThreadMcpAppFallback({
+                          title: row.label,
+                          pending: row.pending,
+                        });
                       } else if (row.kind === 'thought-group') {
                         ThreadThoughtGroup({
                           label: row.label.length > 0 ? row.label : 'Thought',
@@ -1865,6 +1914,8 @@ export struct ThreadView {
                         ThreadThinkingRow({
                           label: row.label,
                           shimmer: row.shimmer || row.pending,
+                          providerStartingLabel: this.providerStartingLabel(),
+                          providerStartingDriver: this.providerStartingDriver(),
                         });
                       }
                     };
