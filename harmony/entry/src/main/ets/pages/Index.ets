@@ -1162,7 +1162,10 @@ struct Index {
   private leaveThread(): void {
     this.threadSelectionGeneration += 1;
     this.sidebarDrawerOpen = false;
-    this.selectedThreadId = '';
+    // Drive the phone list↔thread exit slide (TransitionEffect on the pane below).
+    this.getUIContext().animateTo({ duration: 260, curve: Curve.EaseInOut }, () => {
+      this.selectedThreadId = '';
+    });
     this.selectedThreadProjectId = '';
     this.selectedThreadProjectRoot = '';
     this.selectedThreadProjectScripts = [];
@@ -1246,7 +1249,10 @@ struct Index {
     this.selectedThreadSnoozed = false;
     this.canStopThread = false;
     this.stopPending = false;
-    this.selectedThreadId = threadId;
+    // Drive the phone list→thread enter slide.
+    this.getUIContext().animateTo({ duration: 280, curve: Curve.EaseInOut }, () => {
+      this.selectedThreadId = threadId;
+    });
     const summary: ThreadSummary | null =
       this.findThreadSummary(this.threads, threadId) ??
       this.findThreadSummary(this.archivedThreads, threadId);
@@ -2979,7 +2985,11 @@ struct Index {
                 },
                 onLoadTurnItemDetail: (displayId: string, ownerId: string, itemId: string, revision: string):
                   Promise<ThreadTurnItemDetailOutcome> => this.loadTurnItemDetail(displayId, ownerId, itemId, revision),
-              });
+              })
+                .width('100%')
+                .height('100%')
+                .transition(TransitionEffect.move(TransitionEdge.END)
+                  .animation({ duration: 280, curve: Curve.EaseInOut }));
             } else {
               ThreadList({
                 hasMore: this.shellHasMore,
@@ -3044,7 +3054,11 @@ struct Index {
                 onDeleteThread: (threadId: string): void => {
                   this.handleDeleteThreadAction(threadId);
                 },
-              });
+              })
+                .width('100%')
+                .height('100%')
+                .transition(TransitionEffect.move(TransitionEdge.START)
+                  .animation({ duration: 260, curve: Curve.EaseInOut }));
             }
 
             if (this.selectedThreadId.length > 0 && this.sidebarDrawerOpen) {

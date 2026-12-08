@@ -1519,18 +1519,27 @@ function extractTurnItemAsMessage(
   }
   if (itemType === 'reasoning') {
     const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
-    const text: string = typeof rawItem.text === 'string' ? rawItem.text : '';
-    if (id.length === 0 || text.length === 0) {
+    if (id.length === 0) {
       return null;
     }
+    // Prefer item text; fall back to conversation message map (same as assistant).
+    // Keep streaming/active shells even when text is still empty so Thinking chrome shows.
+    let text: string = typeof rawItem.text === 'string' ? rawItem.text : '';
+    if (text.length === 0) {
+      text = messageTextById.get(id) ?? '';
+    }
     const status: string = typeof rawItem.status === 'string' ? rawItem.status : '';
+    const pending: boolean = rawItem.streaming === true || isActiveTurnItemStatus(status);
+    if (text.length === 0 && !pending) {
+      return null;
+    }
     const message: ThreadMessage = {
       id: id,
       role: 'reasoning',
       text: text,
       createdAt: createdAt,
       updatedAt: updatedAt,
-      pending: rawItem.streaming === true || isActiveTurnItemStatus(status),
+      pending: pending,
       itemType: 'reasoning',
     };
     if (status.length > 0) {

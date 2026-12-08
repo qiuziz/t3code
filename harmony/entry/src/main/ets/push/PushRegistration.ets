@@ -7,6 +7,8 @@
  */
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { notificationManager } from '@kit.NotificationKit';
 import { pushService } from '@kit.PushKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
@@ -89,10 +91,38 @@ export function getCachedPushRegistrationSnapshot(): PushRegistrationSnapshot {
 }
 
 /**
+ * Prompts the system notification authorization sheet when the app is not yet
+ * allowed to post notifications. Safe to call repeatedly; already-enabled is a
+ * no-op. Never throws to callers.
+ */
+export async function ensureNotificationPermission(context: common.Context): Promise<boolean> {
+  try {
+    const enabled: boolean = await notificationManager.isNotificationEnabled();
+    if (enabled) {
+      return true;
+    }
+  } catch (caught) {
+    hilog.warn(DOMAIN, TAG, 'isNotificationEnabled failed %{public}s', JSON.stringify(caught));
+  }
+  try {
+    const uiContext: common.UIAbilityContext = context as common.UIAbilityContext;
+    await notificationManager.requestEnableNotification(uiContext);
+    hilog.info(DOMAIN, TAG, 'requestEnableNotification resolved');
+    return true;
+  } catch (caught) {
+    const code: number = (caught as BusinessError).code ?? 0;
+    // 1600004 = user refused the prompt; keep going so token registration still runs.
+    hilog.warn(DOMAIN, TAG, 'requestEnableNotification failed code=%{public}d', code);
+    return false;
+  }
+}
+
+/**
  * Requests an AGC Push token. Safe to call from Ability onCreate / onForeground.
  * Never logs the raw token.
  */
 export async function refreshPushRegistration(context: common.Context): Promise<PushRegistrationSnapshot> {
+  await ensureNotificationPermission(context);
   try {
     const token: string = await pushService.getToken();
     const snapshot: PushRegistrationSnapshot = {
