@@ -2104,16 +2104,17 @@ it.effect(
           generateTranscriptionPostProcessing: () => Effect.die("unused"),
         },
         snapshot: {
-          refreshUsage: Effect.sync(() => ++refreshCalls).pipe(
-            Effect.tap((count) =>
-              count === 1
-                ? Deferred.succeed(firstRefreshed, undefined)
-                : count === 2
-                  ? Deferred.succeed(secondRefreshed, undefined)
-                  : Effect.void,
+          refreshUsage: () =>
+            Effect.sync(() => ++refreshCalls).pipe(
+              Effect.tap((count) =>
+                count === 1
+                  ? Deferred.succeed(firstRefreshed, undefined)
+                  : count === 2
+                    ? Deferred.succeed(secondRefreshed, undefined)
+                    : Effect.void,
+              ),
+              Effect.asVoid,
             ),
-            Effect.asVoid,
-          ),
           getSnapshot: Effect.succeed({
             auth: { status: "authenticated" },
           } as ServerProvider),
