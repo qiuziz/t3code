@@ -191,6 +191,7 @@ function toModelOptionItems(options: ModelOption[]): ModelOptionItem[] {
       isDefault: option.isDefault,
       isLegacy: option.isLegacy,
       isUnavailable: option.isUnavailable,
+      isFavorite: option.isFavorite === true,
       selection: selection,
     };
     out.push(item);
@@ -1406,6 +1407,84 @@ struct Index {
         options: options.length > 0 ? options : undefined,
       });
     } catch (caught) {
+      this.errorMessage = formatErrorMessage(caught as Object);
+    }
+  }
+
+  private async handleToggleFavoriteModel(option: ModelOptionItem): Promise<void> {
+    const store: ThreadStore | null = this.threadStore;
+    if (store === null) {
+      return;
+    }
+    const wantFavorite: boolean = option.isFavorite !== true;
+    // Optimistic UI flip in both catalogs that may show this model.
+    const flip = (list: ModelOptionItem[]): ModelOptionItem[] => {
+      const next: ModelOptionItem[] = [];
+      for (let i: number = 0; i < list.length; i++) {
+        const row: ModelOptionItem = list[i];
+        if (row.key === option.key) {
+          const copy: ModelOptionItem = {
+            key: row.key,
+            label: row.label,
+            shortName: row.shortName,
+            subtitle: row.subtitle,
+            providerKey: row.providerKey,
+            providerLabel: row.providerLabel,
+            providerDriver: row.providerDriver,
+            isDefault: row.isDefault,
+            isLegacy: row.isLegacy,
+            isUnavailable: row.isUnavailable,
+            isHidden: row.isHidden,
+            isFavorite: wantFavorite,
+            supportedRuntimeModes: row.supportedRuntimeModes,
+            optionDescriptors: row.optionDescriptors,
+            selection: row.selection,
+          };
+          next.push(copy);
+        } else {
+          next.push(row);
+        }
+      }
+      return next;
+    };
+    this.threadModelOptions = flip(this.threadModelOptions);
+    this.draftModelOptions = flip(this.draftModelOptions);
+    try {
+      await store.toggleModelFavorite(option.selection.instanceId, option.selection.model, wantFavorite);
+    } catch (caught) {
+      // Revert optimistic flip on failure.
+      const revertWant: boolean = !wantFavorite;
+      const revertFlip = (list: ModelOptionItem[]): ModelOptionItem[] => {
+        const next: ModelOptionItem[] = [];
+        for (let i: number = 0; i < list.length; i++) {
+          const row: ModelOptionItem = list[i];
+          if (row.key === option.key) {
+            const copy: ModelOptionItem = {
+              key: row.key,
+              label: row.label,
+              shortName: row.shortName,
+              subtitle: row.subtitle,
+              providerKey: row.providerKey,
+              providerLabel: row.providerLabel,
+              providerDriver: row.providerDriver,
+              isDefault: row.isDefault,
+              isLegacy: row.isLegacy,
+              isUnavailable: row.isUnavailable,
+              isHidden: row.isHidden,
+              isFavorite: revertWant,
+              supportedRuntimeModes: row.supportedRuntimeModes,
+              optionDescriptors: row.optionDescriptors,
+              selection: row.selection,
+            };
+            next.push(copy);
+          } else {
+            next.push(row);
+          }
+        }
+        return next;
+      };
+      this.threadModelOptions = revertFlip(this.threadModelOptions);
+      this.draftModelOptions = revertFlip(this.draftModelOptions);
       this.errorMessage = formatErrorMessage(caught as Object);
     }
   }
@@ -2652,6 +2731,9 @@ struct Index {
                   onSelectModel: (selection: ModelSelectionPayload): void => {
                     this.handleSelectDraftModel(selection);
                   },
+                  onToggleFavoriteModel: (option: ModelOptionItem): void => {
+                    void this.handleToggleFavoriteModel(option);
+                  },
                   onUpdateRuntimeMode: (mode: string): void => {
                     this.handleDraftRuntimeMode(mode);
                   },
@@ -2823,6 +2905,9 @@ struct Index {
                 },
                 onUpdateRuntimeMode: (mode: string): void => {
                   this.handleThreadUpdateRuntimeMode(mode);
+                },
+                onToggleFavoriteModel: (option: ModelOptionItem): void => {
+                  void this.handleToggleFavoriteModel(option);
                 },
                 onCreateThread: (): void => {
                   this.handleCreateThread();
@@ -3048,6 +3133,9 @@ struct Index {
                 },
                 onUpdateRuntimeMode: (mode: string): void => {
                   this.handleThreadUpdateRuntimeMode(mode);
+                },
+                onToggleFavoriteModel: (option: ModelOptionItem): void => {
+                  void this.handleToggleFavoriteModel(option);
                 },
                 onCreateThread: (): void => {
                   this.handleCreateThread();

@@ -124,6 +124,8 @@ export struct NewTaskDraft {
   onBrowseWorkspace: () => void = (): void => {};
   onSelectModel: (selection: ModelSelectionPayload) => void =
     (_selection: ModelSelectionPayload): void => {};
+  onToggleFavoriteModel: (option: ModelOptionItem) => void =
+    (_option: ModelOptionItem): void => {};
   onUpdateRuntimeMode: (mode: string) => void = (_mode: string): void => {};
   onSubmit: (text: string) => Promise<void> = async (_text: string): Promise<void> => {};
   /**
@@ -432,7 +434,9 @@ export struct NewTaskDraft {
       onUpdateRuntimeMode: (mode: string): void => {
         this.onUpdateRuntimeMode(mode);
       },
-      onToggleFavorite: (_option: ModelOptionItem): void => {},
+      onToggleFavorite: (option: ModelOptionItem): void => {
+        this.onToggleFavoriteModel(option);
+      },
       onClose: (): void => {
         this.sheetVisible = false;
       },
@@ -815,8 +819,8 @@ export struct NewTaskDraft {
               selection: this.effectiveModelSelection(),
               disabled: this.submitting,
               usesLargeControls: this.usesLargeControls,
-              // Two-row New thread: short model chip (QA R16 note) — not full provider+traits.
-              compactMode: true,
+              // Expanded toolbar matches iOS: provider + model · traits (compactMode false).
+              compactMode: false,
               onPress: (): void => {
                 this.activeSheet = 'model';
                 this.sheetVisible = true;

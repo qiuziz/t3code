@@ -4,9 +4,8 @@ import { ProviderIcon } from './ProviderIcon';
 /**
  * Model option & selection contracts aligned with packages/contracts/src/modelSelection.ts,
  * packages/contracts/src/model.ts, and apps/mobile/src/lib/modelOptions.ts.
- * TODO(W-C): ThreadStore.modelOptions() should return ModelOptionItem[] derived from
- * server.getSettings / serverConfig providers, and ThreadView.onSelectModel should dispatch
- * orchestration.dispatchCommand("thread.model-selection.set").
+ * Catalog comes from ThreadStore.modelOptions(); selection writes via thread.model-selection.set.
+ * Favorites write via server.updateSettings setModelFavorites (R27).
  */
 export interface ProviderOptionSelection {
   id: string;
@@ -344,9 +343,10 @@ export struct ComposerModelControl {
         }
       }
 
-      Text('▾')
+      SymbolGlyph($r('sys.symbol.chevron_down'))
         .fontSize(this.usesLargeControls ? 12 : 10)
-        .fontColor(IosTheme.FOREGROUND_MUTED);
+        .fontColor([IosTheme.FOREGROUND_MUTED])
+        .opacity(0.7);
     }
     .height(44)
     .padding({ left: 8, right: 8 })

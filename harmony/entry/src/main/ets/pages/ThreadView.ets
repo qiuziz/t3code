@@ -1125,9 +1125,10 @@ export struct ThreadView {
   }
 
   private isComposerExpanded(): boolean {
+    // iOS expands from content overflow / focus, not from opening Thread settings.
+    // Keeping showModelPicker out avoids the compact row jumping under the sheet.
     return (
       this.editorFocused ||
-      this.showModelPicker ||
       this.draftText.includes('\n') ||
       this.draftText.length > 24
     );

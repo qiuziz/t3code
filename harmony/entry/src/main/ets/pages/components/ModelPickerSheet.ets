@@ -55,8 +55,7 @@ export struct ModelPickerSheet {
   @Prop currentSelection: ModelSelectionPayload | null = null;
   @Prop currentRuntimeMode: string = 'approval-required';
 
-  // TODO(W-C): Wire to orchestration.dispatchCommand('thread.model-selection.set'),
-  // thread runtime mode command, and server.updateSettings (favorites).
+  // Wired: onSelectModel → thread.model-selection.set; onUpdateRuntimeMode; onToggleFavorite → setModelFavorites.
   onSelectModel: (selection: object) => void = (_selection: object): void => {};
   onUpdateRuntimeMode: (mode: string) => void = (_mode: string): void => {};
   onToggleFavorite: (option: ModelOptionItem) => void = (_option: ModelOptionItem): void => {};
@@ -157,7 +156,7 @@ export struct ModelPickerSheet {
           providerKey: group.providerKey,
           providerLabel: group.providerLabel,
           providerDriver: group.providerDriver,
-          models: matched,
+          models: this.orderModelsFavoritesFirst(matched),
         });
       }
     }
@@ -172,11 +171,35 @@ export struct ModelPickerSheet {
     );
   }
 
+  /** True when this provider group contains the currently applied/pending selection. */
+  private providerContainsSelection(group: ProviderGroupItem): boolean {
+    for (let i: number = 0; i < group.models.length; i++) {
+      if (this.isOptionSelected(group.models[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * iOS providerSectionIsCollapsed: defaultExpanded when the section holds the
+   * applied model; collapsedProviderKeys stores expansion overrides (toggles).
+   */
   private isProviderCollapsed(providerKey: string): boolean {
     if (this.isNarrowed()) {
       return false;
     }
-    return this.collapsedProviderKeys.indexOf(providerKey) >= 0;
+    const groups: ProviderGroupItem[] = this.collectProviders();
+    let defaultExpanded: boolean = false;
+    for (let i: number = 0; i < groups.length; i++) {
+      if (groups[i].providerKey === providerKey) {
+        defaultExpanded = this.providerContainsSelection(groups[i]);
+        break;
+      }
+    }
+    const hasOverride: boolean = this.collapsedProviderKeys.indexOf(providerKey) >= 0;
+    // Same boolean as iOS: defaultExpanded ? hasOverride : !hasOverride
+    return defaultExpanded ? hasOverride : !hasOverride;
   }
 
   private toggleProviderCollapsed(providerKey: string): void {
@@ -193,6 +216,20 @@ export struct ModelPickerSheet {
       next.push(providerKey);
     }
     this.collapsedProviderKeys = next;
+  }
+
+  /** Favorites first within a provider group (iOS favoritesFirst). */
+  private orderModelsFavoritesFirst(models: ModelOptionItem[]): ModelOptionItem[] {
+    const favorites: ModelOptionItem[] = [];
+    const others: ModelOptionItem[] = [];
+    for (let i: number = 0; i < models.length; i++) {
+      if (models[i].isFavorite === true) {
+        favorites.push(models[i]);
+      } else {
+        others.push(models[i]);
+      }
+    }
+    return favorites.concat(others);
   }
 
   private isOptionSelected(opt: ModelOptionItem): boolean {

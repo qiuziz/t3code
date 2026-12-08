@@ -119,6 +119,7 @@ export interface ModelOption {
   isLegacy: boolean;
   unavailable: boolean;
   isUnavailable: boolean;
+  isFavorite?: boolean;
 }
 
 /** Slash panel row sourced from server.getConfig providers (commands + skills). */
@@ -630,11 +631,18 @@ interface RawProjectOverrideEntry {
   defaultProjectScripts?: RawProjectScript[];
 }
 
+interface RawModelFavoriteEntry {
+  provider?: string;
+  model?: string;
+}
+
 interface RawServerSettingsEntry {
   providerInstances?: Record<string, RawProviderInstanceEntry>;
   projectSettingsOverrides?: Record<string, RawProjectOverrideEntry>;
   // Null means "never configured"; defaults fill missing keys, not null.
   providerModelPreferences?: Record<string, RawModelPreferencesEntry> | null;
+  // Null = never migrated; [] = configured empty. Matches contracts ModelFavorites.
+  favorites?: RawModelFavoriteEntry[] | null;
   defaultThreadEnvMode?: string | null;
   newWorktreesStartFromOrigin?: boolean;
   defaultProjectScripts?: RawProjectScript[];
@@ -2102,6 +2110,25 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
   return commandRows.concat(skillsOut);
 }
 
+
+/** Favorites keys as `instanceId:model` for O(1) lookup while building options. */
+function favoriteKeySet(settings: RawServerSettingsEntry | undefined): Set<string> {
+  const keys: Set<string> = new Set<string>();
+  if (settings === undefined || settings.favorites === undefined || settings.favorites === null) {
+    return keys;
+  }
+  const list: RawModelFavoriteEntry[] = settings.favorites;
+  for (let i: number = 0; i < list.length; i++) {
+    const fav: RawModelFavoriteEntry = list[i];
+    const provider: string = typeof fav.provider === 'string' ? fav.provider.trim() : '';
+    const model: string = typeof fav.model === 'string' ? fav.model.trim() : '';
+    if (provider.length > 0 && model.length > 0) {
+      keys.add(`${provider}:${model}`);
+    }
+  }
+  return keys;
+}
+
 /** Mirrors the provider filter of apps/mobile/src/lib/modelOptions.ts buildModelOptions. */
 function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
   const out: ModelOption[] = [];
@@ -2112,6 +2139,7 @@ function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
   const settings: RawServerSettingsEntry | undefined = config.settings;
   const preferences: Record<string, RawModelPreferencesEntry> | null | undefined =
     settings !== undefined ? settings.providerModelPreferences : undefined;
+  const favoriteKeys: Set<string> = favoriteKeySet(settings);
   for (let i: number = 0; i < providers.length; i++) {
     const provider: RawProviderEntry = providers[i];
     const instanceId: string = typeof provider.instanceId === 'string' ? provider.instanceId.trim() : '';
@@ -2171,6 +2199,7 @@ function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
         // Legacy models stay selectable; the default picker never seeds one.
         unavailable: false,
         isUnavailable: false,
+        isFavorite: favoriteKeys.has(`${instanceId}:${slug}`),
       };
       out.push(option);
     }
@@ -3328,6 +3357,76 @@ export class ThreadStore {
       this.shellLaunchProjects.set(projectId, hint);
     }
     return projectId;
+  }
+
+  /**
+   * iOS ThreadSettingsSheet toggleFavorite → server.updateSettings setModelFavorites.
+   * Optimistically flips the cached catalog so the star updates before the next getConfig.
+   */
+  async toggleModelFavorite(provider: string, model: string, favorite: boolean): Promise<void> {
+    const instanceId: string = provider.trim();
+    const slug: string = model.trim();
+    if (instanceId.length === 0 || slug.length === 0) {
+      return;
+    }
+    const key: string = `${instanceId}:${slug}`;
+    // Optimistic: rebuild the matching cache row so ArkTS sees a fresh object.
+    const rebuilt: ModelOption[] = [];
+    for (let i: number = 0; i < this.modelOptionsCache.length; i++) {
+      const row: ModelOption = this.modelOptionsCache[i];
+      if (row.key === key) {
+        const copy: ModelOption = {
+          key: row.key,
+          label: row.label,
+          subtitle: row.subtitle,
+          provider: row.provider,
+          providerKey: row.providerKey,
+          providerLabel: row.providerLabel,
+          providerDriver: row.providerDriver,
+          selection: row.selection,
+          isDefault: row.isDefault,
+          isLegacy: row.isLegacy,
+          unavailable: row.unavailable,
+          isUnavailable: row.isUnavailable,
+          isFavorite: favorite,
+        };
+        rebuilt.push(copy);
+      } else {
+        rebuilt.push(row);
+      }
+    }
+    this.modelOptionsCache = rebuilt;
+    if (this.modelOptionsSettings !== undefined) {
+      const prev: RawModelFavoriteEntry[] =
+        this.modelOptionsSettings.favorites !== undefined && this.modelOptionsSettings.favorites !== null
+          ? this.modelOptionsSettings.favorites.slice()
+          : [];
+      const next: RawModelFavoriteEntry[] = [];
+      for (let i: number = 0; i < prev.length; i++) {
+        const fav: RawModelFavoriteEntry = prev[i];
+        const p: string = typeof fav.provider === 'string' ? fav.provider : '';
+        const m: string = typeof fav.model === 'string' ? fav.model : '';
+        if (!(p === instanceId && m === slug)) {
+          next.push(fav);
+        }
+      }
+      if (favorite) {
+        next.push({ provider: instanceId, model: slug });
+      }
+      this.modelOptionsSettings.favorites = next;
+    }
+    // Matches contracts ServerSettingsPatch.setModelFavorites.
+    const patchObject: object = {
+      setModelFavorites: [
+        {
+          provider: instanceId,
+          model: slug,
+          favorite: favorite,
+        },
+      ],
+    } as object;
+    const payload: object = { patch: patchObject } as object;
+    await this.client.request('server.updateSettings', payload);
   }
 
   /** Switches the model of an existing thread; the server owns the change. */
