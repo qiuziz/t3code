@@ -481,10 +481,27 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
     if (trimmed.startsWith('>')) {
       flushParagraph();
       const quoteLines: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith('>')) {
-        const qTrim: string = lines[i].trim();
-        quoteLines.push(qTrim.startsWith('> ') ? qTrim.substring(2) : qTrim.substring(1).trim());
-        i += 1;
+      while (i < lines.length) {
+        const rawLine: string = lines[i];
+        const qTrim: string = rawLine.trim();
+        if (qTrim.startsWith('>')) {
+          quoteLines.push(qTrim.startsWith('> ') ? qTrim.substring(2) : qTrim.substring(1).trim());
+          i += 1;
+          continue;
+        }
+        // GFM: a blank line inside a quote keeps the block open when the next line resumes with >.
+        if (qTrim.length === 0) {
+          let j: number = i + 1;
+          while (j < lines.length && lines[j].trim().length === 0) {
+            j += 1;
+          }
+          if (j < lines.length && lines[j].trim().startsWith('>')) {
+            quoteLines.push('');
+            i += 1;
+            continue;
+          }
+        }
+        break;
       }
       blocks.push({
         kind: 'blockquote',

@@ -1835,6 +1835,9 @@ export struct ThreadView {
                         ThreadWorkGroupRow({
                           label: row.label,
                           expanded: row.expanded,
+                          thought: row.thought,
+                          hasFailure: row.hasFailure,
+                          shimmer: row.shimmer,
                           onToggle: (): void => {
                             this.toggleWorkGroup(row.runKey, row.expanded);
                           },
@@ -1858,7 +1861,10 @@ export struct ThreadView {
                           pending: row.pending,
                         });
                       } else {
-                        ThreadThinkingRow({ label: row.label });
+                        ThreadThinkingRow({
+                          label: row.label,
+                          shimmer: row.shimmer || row.pending,
+                        });
                       }
                     };
                   },
