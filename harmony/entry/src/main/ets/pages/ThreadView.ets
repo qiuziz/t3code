@@ -209,6 +209,8 @@ export struct ThreadView {
   onRunProjectScript: (script: ProjectScriptView) => void = (_script: ProjectScriptView): void => {};
   onOpenPullRequest: (url: string) => void = (_url: string): void => {};
   resolveAttachmentUrl: AttachmentUrlResolver | null = null;
+  /** Opens a nested subagent child thread (iOS SubagentRow). */
+  onOpenSubagentThread: ((threadId: string) => void) | null = null;
   registerBackHandler: (handler: (() => boolean) | null) => void =
     (_handler: (() => boolean) | null): void => {};
   onSendMessage: (text: string) => Promise<void> = async (_text: string): Promise<void> => {};
@@ -446,6 +448,21 @@ export struct ThreadView {
       : addUniqueValue(this.expandedWorkRowIds, rowId);
     this.refreshTimeline();
     this.ensureDetailFetches();
+  }
+
+  private openAttachmentPreview(attachment: ThreadAttachment): void {
+    this.previewAttachment = attachment;
+  }
+
+  private openSubagentThread(threadId: string): void {
+    const id: string = threadId.trim();
+    if (id.length === 0) {
+      return;
+    }
+    const handler = this.onOpenSubagentThread;
+    if (handler !== null) {
+      handler(id);
+    }
   }
 
   private handleInnerBack(): boolean {
@@ -1779,13 +1796,24 @@ export struct ThreadView {
                           title: row.label.length > 0 ? row.label : 'Subagent',
                           status: row.detail,
                           pending: row.pending,
+                          childThreadId: (row.message !== null &&
+                            row.message.senderThreadId !== undefined)
+                            ? row.message.senderThreadId
+                            : '',
+                          onOpen: (): void => {
+                            const childId: string = (row.message !== null &&
+                              row.message.senderThreadId !== undefined)
+                              ? row.message.senderThreadId
+                              : '';
+                            this.openSubagentThread(childId);
+                          },
                         });
                       } else if (row.kind === 'user') {
                         UserMessageBubble({
                           message: row.message,
                           resolveAttachmentUrl: this.resolveAttachmentUrl,
                           onOpenAttachment: (attachment: ThreadAttachment): void => {
-                            this.previewAttachment = attachment;
+                            this.openAttachmentPreview(attachment);
                           },
                         });
                       } else if (row.kind === 'system') {

@@ -1244,12 +1244,10 @@ export struct MessageAttachmentImage {
           .height('100%')
           .objectFit(ImageFit.Cover)
           .draggable(false)
+          .hitTestBehavior(HitTestMode.None)
           .accessibilityText(this.name())
           .onError(() => {
             this.phase = ATTACHMENT_THUMB_FAILED;
-          })
-          .onClick(() => {
-            this.open();
           });
       } else if (this.phase === ATTACHMENT_THUMB_FAILED) {
         MessageAttachmentFileCard({
@@ -1266,13 +1264,19 @@ export struct MessageAttachmentImage {
         .width('100%')
         .height('100%')
         .justifyContent(FlexAlign.Center)
-        .backgroundColor(IosTheme.SUBTLE_BG);
+        .backgroundColor(IosTheme.SUBTLE_BG)
+        .hitTestBehavior(HitTestMode.None);
       }
     }
     .width('100%')
     .height('100%')
     .borderRadius(10)
-    .clip(true);
+    .clip(true)
+    // Image/List 组合里子节点 onClick 常被吞；点击挂在容器上（对齐 iOS 缩略图可点进预览）。
+    .hitTestBehavior(HitTestMode.Default)
+    .onClick(() => {
+      this.open();
+    });
   }
 }
 
@@ -1829,6 +1833,14 @@ export struct ThreadSubagentCard {
   @Prop title: string = 'Subagent';
   @Prop status: string = '';
   @Prop pending: boolean = false;
+  /** Child thread id when the wire provided one; empty disables open. */
+  @Prop childThreadId: string = '';
+  /** Opens the child subagent thread (iOS SubagentRow → linked thread). */
+  onOpen: (() => void) | null = null;
+
+  private canOpen(): boolean {
+    return this.childThreadId.length > 0 && this.onOpen !== null;
+  }
 
   private statusLabel(): string {
     if (this.status.length === 0) {
@@ -1886,9 +1898,11 @@ export struct ThreadSubagentCard {
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
-      SymbolGlyph($r('sys.symbol.chevron_right'))
-        .fontSize(12)
-        .fontColor([IosTheme.FOREGROUND_MUTED]);
+      if (this.canOpen()) {
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(12)
+          .fontColor([IosTheme.FOREGROUND_MUTED]);
+      }
     }
     .width('100%')
     .padding({ left: 12, right: 12, top: 12, bottom: 12 })
@@ -1897,7 +1911,19 @@ export struct ThreadSubagentCard {
     .borderWidth(1)
     .borderColor(IosTheme.BORDER)
     .alignItems(VerticalAlign.Top)
-    .accessibilityText(`${this.title} ${this.statusLabel()}`);
+    .opacity(this.canOpen() ? 1 : 0.72)
+    .accessibilityText(`${this.title} ${this.statusLabel()}`)
+    .accessibilityLevel(this.canOpen() ? 'yes' : 'no')
+    .hitTestBehavior(HitTestMode.Default)
+    .onClick(() => {
+      if (!this.canOpen()) {
+        return;
+      }
+      const handler = this.onOpen;
+      if (handler !== null) {
+        handler();
+      }
+    });
   }
 }
 

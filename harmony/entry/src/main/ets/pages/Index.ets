@@ -2810,6 +2810,9 @@ struct Index {
                 initialDraftText: this.threadInitialDraftText,
                 resolveAttachmentUrl: (attachment: ThreadAttachment): Promise<string | null> =>
                   this.resolveAttachmentUrl(attachment),
+                onOpenSubagentThread: (threadId: string): void => {
+                  void this.handleSelectThread(threadId);
+                },
                 onSelectModel: (selection: object): void => {
                   this.handleThreadSelectModel(selection);
                 },
@@ -3032,6 +3035,9 @@ struct Index {
                 initialDraftText: this.threadInitialDraftText,
                 resolveAttachmentUrl: (attachment: ThreadAttachment): Promise<string | null> =>
                   this.resolveAttachmentUrl(attachment),
+                onOpenSubagentThread: (threadId: string): void => {
+                  void this.handleSelectThread(threadId);
+                },
                 onSelectModel: (selection: object): void => {
                   this.handleThreadSelectModel(selection);
                 },
