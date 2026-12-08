@@ -93,11 +93,13 @@ export function getCachedPushRegistrationSnapshot(): PushRegistrationSnapshot {
 export interface NotificationPermissionResult {
   /** True when the app may post notifications after this call. */
   enabled: boolean;
-  /** True when requestEnableNotification was invoked (system sheet may have shown). */
+  /** True when a system sheet/dialog was shown (auth dialog or settings half-modal). */
   prompted: boolean;
   /**
-   * already-enabled | accepted | denied | failed
+   * already-enabled | accepted | denied | settings-opened | failed
    * already-enabled means no system sheet (QA must turn off permission first).
+   * settings-opened means first-time auth was already consumed (1600004 / Has popped);
+   * openNotificationSettings half-modal was shown instead.
    */
   outcome: string;
   message: string;
@@ -116,10 +118,11 @@ export async function isNotificationPermissionEnabled(): Promise<boolean> {
 }
 
 /**
- * Explicit QA / Settings path for requestEnableNotification().
+ * Explicit QA / Settings path for notification authorization.
  * - If already enabled: no system sheet; returns outcome=already-enabled with guidance.
- * - If disabled: calls notificationManager.requestEnableNotification(uiContext).
- * Never throws to callers.
+ * - If disabled: requestEnableNotification (first-time system auth dialog).
+ * - If 1600004 / Has popped (dialog already consumed): openNotificationSettings
+ *   half-modal so the user can turn Allow on again. Never throws to callers.
  */
 export async function promptEnableNotification(context: common.Context): Promise<NotificationPermissionResult> {
   let enabledBefore: boolean = false;
@@ -137,16 +140,11 @@ export async function promptEnableNotification(context: common.Context): Promise
       message: 'Notifications already enabled. Turn off in Settings → Notifications → T3 Code Harmony, then tap again to show the system sheet.',
     };
   }
+  const uiContext: common.UIAbilityContext = context as common.UIAbilityContext;
   try {
-    const uiContext: common.UIAbilityContext = context as common.UIAbilityContext;
     await notificationManager.requestEnableNotification(uiContext);
     hilog.info(DOMAIN, TAG, 'requestEnableNotification resolved');
-    let enabledAfter: boolean = false;
-    try {
-      enabledAfter = await notificationManager.isNotificationEnabled();
-    } catch (_caught) {
-      enabledAfter = false;
-    }
+    const enabledAfter: boolean = await readNotificationEnabled();
     if (enabledAfter) {
       return {
         enabled: true,
@@ -155,22 +153,15 @@ export async function promptEnableNotification(context: common.Context): Promise
         message: 'Notification permission granted.',
       };
     }
-    return {
-      enabled: false,
-      prompted: true,
-      outcome: 'denied',
-      message: 'System sheet closed without enabling notifications. Open Settings → Notifications → T3 Code Harmony and turn Allow on.',
-    };
+    // Resolved without enable — treat as denied and fall through to settings sheet.
+    hilog.warn(DOMAIN, TAG, 'requestEnableNotification resolved but still disabled; opening settings');
+    return await openNotificationSettingsFallback(uiContext, 0);
   } catch (caught) {
     const code: number = (caught as BusinessError).code ?? 0;
-    // 1600004 = user refused / still disabled; 1600013 = sheet already visible.
+    // 1600004 = notification disabled / first dialog already consumed (Ans Has popped).
+    // 1600013 = auth dialog already visible.
     hilog.warn(DOMAIN, TAG, 'requestEnableNotification failed code=%{public}d', code);
-    let enabledAfter: boolean = false;
-    try {
-      enabledAfter = await notificationManager.isNotificationEnabled();
-    } catch (_caught) {
-      enabledAfter = false;
-    }
+    const enabledAfter: boolean = await readNotificationEnabled();
     if (enabledAfter) {
       return {
         enabled: true,
@@ -179,13 +170,8 @@ export async function promptEnableNotification(context: common.Context): Promise
         message: 'Notification permission granted.',
       };
     }
-    if (code === 1600004) {
-      return {
-        enabled: false,
-        prompted: true,
-        outcome: 'denied',
-        message: 'Notification permission denied. Open Settings → Notifications → T3 Code Harmony and turn Allow on.',
-      };
+    if (code === 1600004 || code === 1600013) {
+      return await openNotificationSettingsFallback(uiContext, code);
     }
     return {
       enabled: false,
@@ -196,14 +182,112 @@ export async function promptEnableNotification(context: common.Context): Promise
   }
 }
 
+async function readNotificationEnabled(): Promise<boolean> {
+  try {
+    return await notificationManager.isNotificationEnabled();
+  } catch (_caught) {
+    return false;
+  }
+}
+
 /**
- * Prompts the system notification authorization sheet when the app is not yet
- * allowed to post notifications. Safe to call repeatedly; already-enabled is a
- * no-op. Never throws to callers.
+ * Secondary grant path after requestEnableNotification returns 1600004 / Has popped.
+ * openNotificationSettings (API 13+) shows the system notification half-modal so the
+ * user can turn Allow on again — first-time auth dialog cannot be reshown.
+ */
+let settingsSheetInFlight: boolean = false;
+
+async function openNotificationSettingsFallback(
+  uiContext: common.UIAbilityContext,
+  priorCode: number,
+): Promise<NotificationPermissionResult> {
+  const settingsCap: boolean = canIUse('SystemCapability.Notification.NotificationSettings');
+  if (!settingsCap) {
+    hilog.warn(DOMAIN, TAG, 'NotificationSettings syscap missing; priorCode=%{public}d', priorCode);
+    return {
+      enabled: false,
+      prompted: false,
+      outcome: 'denied',
+      message: 'Notification permission denied. Open Settings → Notifications → T3 Code Harmony and turn Allow on.',
+    };
+  }
+  if (settingsSheetInFlight) {
+    hilog.info(DOMAIN, TAG, 'openNotificationSettings already in flight; priorCode=%{public}d', priorCode);
+    return {
+      enabled: false,
+      prompted: true,
+      outcome: 'settings-opened',
+      message: 'Opened system notification settings. Turn Allow on, then return.',
+    };
+  }
+  settingsSheetInFlight = true;
+  try {
+    await notificationManager.openNotificationSettings(uiContext);
+    hilog.info(DOMAIN, TAG, 'openNotificationSettings opened; priorCode=%{public}d', priorCode);
+    const enabled: boolean = await readNotificationEnabled();
+    if (enabled) {
+      return {
+        enabled: true,
+        prompted: true,
+        outcome: 'accepted',
+        message: 'Notification permission granted.',
+      };
+    }
+    return {
+      enabled: false,
+      prompted: true,
+      outcome: 'settings-opened',
+      message: 'Opened system notification settings. Turn Allow on, then return.',
+    };
+  } catch (settingsCaught) {
+    const settingsCode: number = (settingsCaught as BusinessError).code ?? 0;
+    // 1600018 = settings window already displayed — still a successful system sheet for QA.
+    hilog.warn(DOMAIN, TAG, 'openNotificationSettings failed code=%{public}d', settingsCode);
+    if (settingsCode === 1600018) {
+      return {
+        enabled: false,
+        prompted: true,
+        outcome: 'settings-opened',
+        message: 'Opened system notification settings. Turn Allow on, then return.',
+      };
+    }
+    return {
+      enabled: false,
+      prompted: false,
+      outcome: 'failed',
+      message: `Could not open notification settings (code ${settingsCode}). Open Settings → Notifications → T3 Code Harmony.`,
+    };
+  } finally {
+    settingsSheetInFlight = false;
+  }
+}
+
+/**
+ * Startup-safe check: request the first-time system auth dialog only.
+ * Does NOT open the settings half-modal on 1600004 (avoid nagging every launch
+ * after a prior deny). Use promptEnableNotification() from About / Settings for
+ * the secondary settings sheet.
  */
 export async function ensureNotificationPermission(context: common.Context): Promise<boolean> {
-  const result: NotificationPermissionResult = await promptEnableNotification(context);
-  return result.enabled;
+  let enabled: boolean = false;
+  try {
+    enabled = await notificationManager.isNotificationEnabled();
+  } catch (caught) {
+    hilog.warn(DOMAIN, TAG, 'isNotificationEnabled failed %{public}s', JSON.stringify(caught));
+  }
+  if (enabled) {
+    return true;
+  }
+  try {
+    const uiContext: common.UIAbilityContext = context as common.UIAbilityContext;
+    await notificationManager.requestEnableNotification(uiContext);
+    hilog.info(DOMAIN, TAG, 'startup requestEnableNotification resolved');
+  } catch (caught) {
+    const code: number = (caught as BusinessError).code ?? 0;
+    // 1600004 = already denied / Has popped — leave secondary grant to About.
+    hilog.warn(DOMAIN, TAG, 'startup requestEnableNotification failed code=%{public}d', code);
+  }
+  return await readNotificationEnabled();
 }
 
 /**
