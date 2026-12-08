@@ -320,6 +320,10 @@ export struct ThreadDiffView {
   private spellUnresolved: boolean = false;
   /** True once the current mode rendered diff rows; cleared when a user-started load begins. */
   private hasRenderedContent: boolean = false;
+  /** Last non-empty workspace cwd seen; survives a transient '' pushed by the parent on reconnect. */
+  private lastKnownCwd: string = '';
+  /** When this view first saw no cwd and no store-backed load; -1 while a cwd is known. */
+  private missingCwdSinceMs: number = -1;
   /** Last context signature applied — skips no-op @Watch storms from parent rebuilds. */
   private lastContextSignature: string = '';
 
@@ -383,7 +387,21 @@ export struct ThreadDiffView {
     this.mode = next;
     this.selectedFile = '';
     // User picked a segment — start a fresh 20s clock for this attempt.
-    this.reload(true);
+    // QA 0.1.20 t0: after tapping Branch the subtitle/segment said Branch but the Working Tree
+    // rows (21 files) stayed on screen. Drop the previous segment's rows and enter Loading now,
+    // before any request (which may bail out on a missing cwd/store) runs.
+    this.generation++;
+    this.hasRenderedContent = false;
+    this.spellUnresolved = true;
+    this.applyParsedFiles([], false, '', '');
+    this.incomplete = false;
+    this.errorText = '';
+    this.loadTimedOut = false;
+    this.loading = true;
+    this.loadingDeadlinePulse = 0;
+    this.loadSpell++;
+    this.loadStartedAtMs = Date.now();
+    this.reload(false);
   }
 
   private toggleWhitespace(): void {
@@ -440,14 +458,44 @@ export struct ThreadDiffView {
     }, DIFF_LOAD_WATCHDOG_MS);
   }
 
-  private async reload(resetDeadline: boolean = true, preserveContent: boolean = false): Promise<void> {
-    this.generation++;
-    const generation: number = this.generation;
-    const store: DiffStore | null = this.diffStore;
-    const normalizedCwd: string = this.cwd.trim();
-    const normalizedThreadId: string = this.threadId.trim();
-
-    if (store === null || normalizedCwd.length === 0) {
+  /**
+   * No usable cwd / store. QA 0.1.20: a reconnect made this fire mid-spell and painted
+   * "Review unavailable" + workspace text, killing the 20s clock, so Timed out never showed.
+   * - Already Timed out: keep it.
+   * - Rendered content on a context refresh: keep the content.
+   * - Unresolved spell (Loading): keep the Loading block and its clock mounted; the watchdog /
+   *   render-side animation still flips it to Timed out at 20s.
+   * - Otherwise (first open with no cwd): show Loading for one 20s spell, then the workspace error.
+   * The generation is not bumped, so an in-flight reply from before the blip can still land.
+   */
+  private handleMissingWorkspace(resetDeadline: boolean): void {
+    hilog.info(DIFF_LOG_DOMAIN, DIFF_LOG_TAG,
+      'missing workspace store=%{public}s spellUnresolved=%{public}s loading=%{public}s timedOut=%{public}s content=%{public}s mode=%{public}s',
+      this.diffStore === null ? 'null' : 'ok', `${this.spellUnresolved}`, `${this.loading}`,
+      `${this.loadTimedOut}`, `${this.hasRenderedContent}`, this.mode);
+    if (this.loadTimedOut && !resetDeadline) {
+      return;
+    }
+    if (!resetDeadline && this.hasRenderedContent && !this.loading) {
+      return;
+    }
+    if (!resetDeadline && (this.spellUnresolved || this.loading)) {
+      if (!this.loading) {
+        this.loading = true;
+      }
+      this.errorText = '';
+      this.armLoadWatchdog(
+        this.mode === 'thread' ? DIFF_TIMEOUT_THREAD : DIFF_TIMEOUT_WORKING,
+        false,
+      );
+      return;
+    }
+    // Fresh attempt (first open / segment switch / Retry) with no cwd.
+    const now: number = Date.now();
+    if (resetDeadline || this.missingCwdSinceMs < 0) {
+      this.missingCwdSinceMs = now;
+    }
+    if (now - this.missingCwdSinceMs >= DIFF_LOAD_TIMEOUT_MS) {
       this.clearLoadWatchdog();
       this.loadStartedAtMs = -1;
       this.loading = false;
@@ -455,6 +503,35 @@ export struct ThreadDiffView {
       this.applyParsedFiles([], false, '', '');
       return;
     }
+    this.spellUnresolved = true;
+    this.hasRenderedContent = false;
+    this.applyParsedFiles([], false, '', '');
+    this.loading = true;
+    this.loadTimedOut = false;
+    this.errorText = '';
+    this.loadingDeadlinePulse = 0;
+    this.loadSpell++;
+    this.armLoadWatchdog(DIFF_TIMEOUT_WORKING, true);
+  }
+
+  private async reload(resetDeadline: boolean = true, preserveContent: boolean = false): Promise<void> {
+    const store: DiffStore | null = this.diffStore;
+    const propCwd: string = this.cwd.trim();
+    if (propCwd.length > 0) {
+      this.lastKnownCwd = propCwd;
+      this.missingCwdSinceMs = -1;
+    }
+    // A reconnect can push cwd '' for a moment (fresh store not re-synced). Reuse the last
+    // known cwd instead of declaring the thread workspace-less.
+    const normalizedCwd: string = propCwd.length > 0 ? propCwd : this.lastKnownCwd;
+    const normalizedThreadId: string = this.threadId.trim();
+
+    if (store === null || normalizedCwd.length === 0) {
+      this.handleMissingWorkspace(resetDeadline);
+      return;
+    }
+    this.generation++;
+    const generation: number = this.generation;
 
     // A context-driven reload (@Watch) while this spell is already Loading or Timed out must not
     // restart the visible 20s clock or flip Timed out back to Loading.

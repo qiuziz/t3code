@@ -1114,7 +1114,14 @@ struct Index {
     }
     this.threads = nextThreads.slice();
     this.archivedThreads = store.archivedThreads();
-    this.filesWorkspaceRoot = store.currentThreadWorkspaceRoot();
+    // Reconnect: a fresh store has not reopened the thread / re-synced the shell yet, so its
+    // workspace root reads ''. Pushing '' into an open Review sheet made it show
+    // "Review unavailable" (QA 0.1.20). Keep the last known root while a thread is selected;
+    // leaving / switching threads clears it explicitly.
+    const nextWorkspaceRoot: string = store.currentThreadWorkspaceRoot();
+    if (nextWorkspaceRoot.length > 0 || this.selectedThreadId.length === 0) {
+      this.filesWorkspaceRoot = nextWorkspaceRoot;
+    }
     this.shellSynchronized = synchronized;
     this.shellHasMore = store.hasMoreThreads();
     this.shellOlderSettledCount = store.olderSettledCount();
@@ -1169,7 +1176,14 @@ struct Index {
     this.selectedThreadStatus = store.currentThreadStatus();
     this.canStopThread = store.canStopCurrentThread();
     this.stopPending = store.isStopPending();
-    this.filesWorkspaceRoot = store.currentThreadWorkspaceRoot();
+    // Reconnect: a fresh store has not reopened the thread / re-synced the shell yet, so its
+    // workspace root reads ''. Pushing '' into an open Review sheet made it show
+    // "Review unavailable" (QA 0.1.20). Keep the last known root while a thread is selected;
+    // leaving / switching threads clears it explicitly.
+    const nextWorkspaceRoot: string = store.currentThreadWorkspaceRoot();
+    if (nextWorkspaceRoot.length > 0 || this.selectedThreadId.length === 0) {
+      this.filesWorkspaceRoot = nextWorkspaceRoot;
+    }
     this.hasMoreHistory = store.hasMoreHistory();
     const liveBranch: string = store.currentThreadBranch();
     if (liveBranch.length > 0) {
