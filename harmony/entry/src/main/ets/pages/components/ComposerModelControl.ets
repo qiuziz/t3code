@@ -274,13 +274,46 @@ export struct ComposerModelControl {
     return this.usesLargeControls ? 20 : 16;
   }
 
-  /** The chip shows the provider initials; the driver letter is the fallback. */
+  /**
+   * Accent chip: prefer the driver mark (C/X/…) or a single provider letter.
+   * Never lead with two-letter initials like "RD" — iOS shows an icon + name/model.
+   */
   private badgeText(): string {
+    const driver: string = this.driverName();
+    if (driver.length > 0) {
+      const mark: string = resolveProviderBadgeText(driver, this.providerLabel());
+      if (mark.length > 0 && mark !== 'M') {
+        return mark.substring(0, 1);
+      }
+    }
     const initials: string = formatProviderInitials(this.providerLabel());
     if (initials.length > 0) {
-      return initials;
+      return initials.substring(0, 1);
     }
-    return resolveProviderBadgeText(this.driverName(), this.providerLabel());
+    return resolveProviderBadgeText(driver, this.providerLabel());
+  }
+
+  /** Primary label: provider display name when known, else the model short name. */
+  private primaryLabel(): string {
+    const provider: string = this.providerLabel().trim();
+    if (provider.length > 0) {
+      return provider;
+    }
+    return this.displayModelName();
+  }
+
+  /** Suffix: model · effort when provider is the primary label; else effort only. */
+  private suffixLabel(): string {
+    const summary: string = this.summaryText();
+    const provider: string = this.providerLabel().trim();
+    if (provider.length > 0) {
+      const model: string = this.displayModelName();
+      if (model.length > 0 && summary.length > 0) {
+        return `${model} · ${summary}`;
+      }
+      return model.length > 0 ? model : summary;
+    }
+    return summary;
   }
 
   build() {
@@ -297,26 +330,26 @@ export struct ComposerModelControl {
       .borderRadius(this.iconSize() / 2)
       .backgroundColor(resolveProviderAccentColor(this.driverName()))
       .justifyContent(FlexAlign.Center)
-      .alignItems(VerticalAlign.Center);
+      .alignItems(VerticalAlign.Center)
+      .accessibilityText(this.providerLabel().length > 0 ? this.providerLabel() : this.badgeText());
 
-      // iOS shows the provider chip alone; the model name lives in the picker.
-      if (!this.compactMode) {
-        Text(this.displayModelName())
-          .fontSize(this.usesLargeControls ? 15 : 14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(IosTheme.FOREGROUND)
+      // iOS + QA: always show provider display name (or model) in the bar — never initials-only.
+      // Compact only tightens font/width; expanded picker remains the place for the full catalog.
+      Text(this.primaryLabel())
+        .fontSize(this.usesLargeControls ? (this.compactMode ? 13 : 15) : (this.compactMode ? 12 : 14))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(IosTheme.FOREGROUND)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: this.compactMode ? 100 : 110 });
+
+      if (this.suffixLabel().length > 0) {
+        Text(this.suffixLabel())
+          .fontSize(this.usesLargeControls ? (this.compactMode ? 12 : 13) : (this.compactMode ? 11 : 12))
+          .fontColor(IosTheme.FOREGROUND_MUTED)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: 150 });
-
-        if (this.summaryText().length > 0) {
-          Text(this.summaryText())
-            .fontSize(this.usesLargeControls ? 13 : 12)
-            .fontColor(IosTheme.FOREGROUND_MUTED)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ maxWidth: 96 });
-        }
+          .constraintSize({ maxWidth: this.compactMode ? 120 : 140 });
       }
 
       Text('▾')
@@ -329,6 +362,7 @@ export struct ComposerModelControl {
     .alignItems(VerticalAlign.Center)
     .enabled(!this.disabled)
     .opacity(this.disabled ? 0.45 : 1)
+    .accessibilityText(`${this.primaryLabel()} ${this.suffixLabel()}`.trim())
     .onClick(() => {
       if (!this.disabled) {
         this.onPress();

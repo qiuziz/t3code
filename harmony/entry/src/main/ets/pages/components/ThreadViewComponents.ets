@@ -20,7 +20,7 @@ interface MessageExtraFields {
 export interface ThreadTimelineItem {
   /** Stable row identity; a streaming update keeps it. */
   id: string;
-  /** `user` | `assistant` | `system` | `run-fold` | `work-group` | `work-row` | `thinking` | `session-divider` | `subagent-card`. */
+  /** `user` | `assistant` | `system` | `run-fold` | `work-group` | `work-row` | `thought-group` | `thinking` | `session-divider` | `subagent-card`. */
   kind: string;
   message: ThreadMessage | null;
   label: string;
@@ -517,14 +517,9 @@ function summarizeWorkGroup(group: ThreadMessage[]): string {
   return `${selected[0]} and ${lowered}`;
 }
 
-function reasoningLabel(message: ThreadMessage, expanded: boolean): string {
-  if (expanded) {
-    return message.pending ? 'Thinking' : 'Thought';
-  }
-  const preview: string = compactWorkLabel(firstLine(message.text));
-  if (preview.length > 0) {
-    return preview;
-  }
+function reasoningLabel(message: ThreadMessage, _expanded: boolean): string {
+  // Always keep the independent Thought/Thinking chrome (iOS ThreadReasoningGroup).
+  // Collapsed preview text hid the label from QA dumps and looked like body copy.
   return message.pending ? 'Thinking' : 'Thought';
 }
 
@@ -601,6 +596,35 @@ function workRowRevision(message: ThreadMessage, label: string, detail: string, 
     `${message.text.length}|${updatedAt}`;
 }
 
+
+function isReasoningMessage(message: ThreadMessage): boolean {
+  const itemType: string = message.itemType !== undefined ? message.itemType : '';
+  return message.role === 'reasoning' || itemType === 'reasoning';
+}
+
+function groupIsAllReasoning(group: ThreadMessage[]): boolean {
+  if (group.length === 0) {
+    return false;
+  }
+  for (let i: number = 0; i < group.length; i++) {
+    if (!isReasoningMessage(group[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function joinReasoningDetail(group: ThreadMessage[]): string {
+  const parts: string[] = [];
+  for (let i: number = 0; i < group.length; i++) {
+    const text: string = group[i].text.trim();
+    if (text.length > 0) {
+      parts.push(text);
+    }
+  }
+  return parts.join('\n\n');
+}
+
 function appendRunRows(
   rows: ThreadTimelineItem[],
   group: ThreadMessage[],
@@ -633,6 +657,25 @@ function appendRunRows(
   if (!expanded) {
     return;
   }
+  // iOS ThreadReasoningGroup: reasoning-only runs render as an independent Thought block
+  // with the body visible (not buried as a collapsed work-row preview).
+  if (groupIsAllReasoning(group)) {
+    const thoughtPending: boolean = active || groupIsActive(group);
+    const thoughtLabel: string = thoughtPending ? 'Thinking' : 'Thought';
+    const thoughtDetail: string = joinReasoningDetail(group);
+    rows.push({
+      id: `thought:${segmentKey}`,
+      kind: 'thought-group',
+      message: group[0],
+      label: thoughtLabel,
+      detail: thoughtDetail,
+      expanded: true,
+      pending: thoughtPending,
+      runKey: segmentKey,
+      revision: `${thoughtLabel}|${thoughtDetail.length}|${thoughtPending ? '1' : '0'}`,
+    });
+    return;
+  }
   const groupLabel: string = summarizeWorkGroup(group);
   const groupExpanded: boolean = !containsValue(options.collapsedGroupKeys, segmentKey);
   rows.push({
@@ -651,7 +694,9 @@ function appendRunRows(
   }
   for (let i: number = 0; i < group.length; i++) {
     const message: ThreadMessage = group[i];
-    const rowExpanded: boolean = containsValue(options.expandedRowIds, message.id);
+    // Reasoning inside a mixed tool group stays expanded so "Thought" stays visible.
+    const rowExpanded: boolean =
+      isReasoningMessage(message) || containsValue(options.expandedRowIds, message.id);
     const label: string = workRowLabel(message, rowExpanded);
     const detail: string = workRowDetail(message, rowExpanded, options);
     rows.push({
@@ -681,10 +726,12 @@ export function buildThreadTimeline(
   // One fold per run: work after a mid-turn commentary still belongs to the same
   // run, so collect it by run id before walking the feed.
   const workByRun: Map<string, ThreadMessage[]> = new Map<string, ThreadMessage[]>();
+  // Only work/reasoning activity suppresses the trailing Thinking row. Pending
+  // assistant text alone still shows Thinking (iOS pending-thread-feed).
   let hasStreamingRow: boolean = false;
   for (let p: number = 0; p < messages.length; p++) {
     const message: ThreadMessage = messages[p];
-    if (message.pending) {
+    if (message.pending && isThreadWorkMessage(message)) {
       hasStreamingRow = true;
     }
     const runId: string = message.runId !== undefined ? message.runId : '';
@@ -1814,6 +1861,54 @@ export struct ThreadSubagentCard {
     .borderColor(IosTheme.BORDER)
     .alignItems(VerticalAlign.Top)
     .accessibilityText(`${this.title} ${this.statusLabel()}`);
+  }
+}
+
+
+/** iOS ThreadReasoningGroup — independent Thought / Thinking block with body visible. */
+@Component
+export struct ThreadThoughtGroup {
+  @Prop label: string = 'Thought';
+  @Prop detail: string = '';
+  @Prop pending: boolean = false;
+
+  build() {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        NativeIcon({ name: NativeIcons.WORK_THINKING, glyphSize: 14, color: IosTheme.FOREGROUND_MUTED });
+        Text(this.label)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
+          .maxLines(1);
+      }
+      .width('100%')
+      .height(30)
+      .alignItems(VerticalAlign.Center)
+      .accessibilityText(this.label);
+
+      if (this.detail.length > 0) {
+        Scroll() {
+          Text(this.detail)
+            .fontSize(13)
+            .lineHeight(20)
+            .fontColor(IosTheme.FOREGROUND_TERTIARY)
+            .copyOption(CopyOptions.LocalDevice)
+            .width('100%');
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT })
+        .scrollBar(BarState.Auto)
+        .nestedScroll({
+          scrollForward: NestedScrollMode.SELF_FIRST,
+          scrollBackward: NestedScrollMode.SELF_FIRST,
+        })
+        .padding({ left: 4, right: 4, top: 2, bottom: 6 });
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: 22, right: 2, top: 2, bottom: 4 });
   }
 }
 

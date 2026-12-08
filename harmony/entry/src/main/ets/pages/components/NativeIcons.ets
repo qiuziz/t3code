@@ -1,3 +1,4 @@
+import { IosTheme } from './IosTheme';
 /**
  * The app's icon vocabulary, drawn with HarmonyOS system symbols so every
  * surface uses the same native weight and shape instead of hand-built strokes.
@@ -65,7 +66,7 @@ export struct NativeIcon {
   @Prop name: string = NativeIcons.DOT;
   /** `size` collides with CustomComponent's own attribute, so the glyph size is named. */
   @Prop glyphSize: number = 18;
-  @Prop color: string = '#27272A';
+  @Prop color: string = '';
 
   /** The system symbol behind a semantic key; unknown keys fall back to a dot. */
   private symbol(): Resource {
@@ -154,9 +155,17 @@ export struct NativeIcon {
     }
   }
 
+  
+  private resolvedColor(): string {
+    if (this.color.length > 0) {
+      return this.color;
+    }
+    return IosTheme.FOREGROUND;
+  }
+
   build() {
     SymbolGlyph(this.symbol())
       .fontSize(this.glyphSize)
-      .fontColor([this.color]);
+      .fontColor([this.resolvedColor()]);
   }
 }

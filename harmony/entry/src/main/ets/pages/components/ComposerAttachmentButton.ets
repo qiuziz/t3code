@@ -9,6 +9,8 @@ export struct ComposerAttachmentButton {
 
   onPickMedia: () => Promise<void> = async (): Promise<void> => {};
   onPickFiles: () => Promise<void> = async (): Promise<void> => {};
+  /** Optional: insert a leading "/" so the draft can pick a skill by name (iOS slash menu). */
+  onInsertSkillSlash: () => void = (): void => {};
 
   private iconSize(): number {
     return this.usesLargeControls ? 22 : 18;
@@ -26,6 +28,12 @@ export struct ComposerAttachmentButton {
       value: 'Choose Files',
       action: (): void => {
         this.onPickFiles();
+      },
+    });
+    items.push({
+      value: 'Skills',
+      action: (): void => {
+        this.onInsertSkillSlash();
       },
     });
     return items;

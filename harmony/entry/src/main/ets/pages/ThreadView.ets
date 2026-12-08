@@ -14,14 +14,11 @@ import {
   formatThreadStatusLabel,
   isThreadActiveStatus,
 } from '../model/ViewModels';
-import { IosTheme } from './components/IosTheme';
 import {
-  PendingApprovalCard,
   PendingUserInputCard,
-  ProposedPlanCard,
-  ThreadQueueBar,
-  TodoStepsCard,
+  PendingApprovalCard,
 } from './components/ThreadInteractiveCards';
+import { IosTheme } from './components/IosTheme';
 import {
   ComposerActionButton,
   ComposerActionPresentation,
@@ -60,6 +57,7 @@ import {
   ThreadDetailFetchState,
   ThreadRunFoldRow,
   ThreadThinkingRow,
+  ThreadThoughtGroup,
   ThreadTimelineDataSource,
   ThreadTimelineItem,
   ThreadTimelineOptions,
@@ -1245,6 +1243,14 @@ export struct ThreadView {
             onPickFiles: async (): Promise<void> => {
               await this.onPickFiles();
             },
+            onInsertSkillSlash: (): void => {
+              // iOS slash menu entry: seed "/" so the user can type a skill name.
+              if (!this.draftText.startsWith('/')) {
+                this.draftText = `/${this.draftText}`;
+              }
+              this.setEditorFocusedAnimated(true);
+              this.draftController.caretPosition(this.draftText.length);
+            },
           });
         }
 
@@ -1353,6 +1359,14 @@ export struct ThreadView {
             },
             onPickFiles: async (): Promise<void> => {
               await this.onPickFiles();
+            },
+            onInsertSkillSlash: (): void => {
+              // iOS slash menu entry: seed "/" so the user can type a skill name.
+              if (!this.draftText.startsWith('/')) {
+                this.draftText = `/${this.draftText}`;
+              }
+              this.setEditorFocusedAnimated(true);
+              this.draftController.caretPosition(this.draftText.length);
             },
           });
 
@@ -1511,13 +1525,13 @@ export struct ThreadView {
     };
   }
 
-  private hasInteractiveCards(): boolean {
-    return (
-      this.pendingRuntimeRequests.length > 0 ||
-      this.proposedPlan !== null ||
-      this.todoSteps.length > 0 ||
-      this.queuedRuns.length > 0
-    );
+  /**
+   * iOS only pins pending approval / user-input above the composer.
+   * Todo lists, proposed plans and the queue live in the feed or composer
+   * controls — never as a permanent card stacked on the input.
+   */
+  private hasComposerPinnedCards(): boolean {
+    return this.pendingRuntimeRequests.length > 0;
   }
 
   private statusColor(): string {
@@ -1751,6 +1765,12 @@ export struct ThreadView {
                           },
                           onOpenCommandTerminal: this.commandTerminalHandler(),
                         });
+                      } else if (row.kind === 'thought-group') {
+                        ThreadThoughtGroup({
+                          label: row.label.length > 0 ? row.label : 'Thought',
+                          detail: row.detail,
+                          pending: row.pending,
+                        });
                       } else {
                         ThreadThinkingRow({ label: row.label });
                       }
@@ -1885,7 +1905,7 @@ export struct ThreadView {
         .width('100%')
         .layoutWeight(1);
 
-        if (this.hasInteractiveCards()) {
+        if (this.hasComposerPinnedCards()) {
           Scroll() {
             Column({ space: 8 }) {
               ForEach(
@@ -1913,28 +1933,8 @@ export struct ThreadView {
                   `${request.requestId}|${request.status}|${request.responseCapability}`,
               );
 
-              if (this.proposedPlan !== null) {
-                ProposedPlanCard({
-                  plan: this.proposedPlan,
-                  onImplement: (planId: string): Promise<void> => this.onImplementPlan(planId),
-                });
-              }
-
-              if (this.todoSteps.length > 0) {
-                TodoStepsCard({ steps: this.todoSteps });
-              }
-
-              if (this.queuedRuns.length > 0) {
-                ThreadQueueBar({
-                  runs: this.queuedRuns,
-                  canSteer: this.canSteerActiveTurn,
-                  paused: this.canResumeQueue,
-                  onSteer: (runId: string): Promise<void> => this.onSteerQueuedRun(runId),
-                  onEdit: (runId: string, text: string): Promise<void> => this.onEditQueuedRun(runId, text),
-                  onCancel: (runId: string): Promise<void> => this.onCancelQueuedRun(runId),
-                  onResume: (): Promise<void> => this.onResumeQueue(),
-                });
-              }
+              // ProposedPlan / TodoSteps / Queue: not pinned above composer (iOS parity).
+              // Queue resume stays on ComposerActionButton; plan/todo belong in the feed.
             }
             .width('100%')
             .padding({ left: 16, right: 16, top: 6, bottom: 6 });

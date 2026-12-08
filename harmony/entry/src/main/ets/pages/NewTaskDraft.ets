@@ -669,6 +669,13 @@ export struct NewTaskDraft {
             onPickFiles: async (): Promise<void> => {
               await this.onPickFiles();
             },
+            onInsertSkillSlash: (): void => {
+              if (!this.draftText.startsWith('/')) {
+                this.draftText = `/${this.draftText}`;
+              }
+              this.setEditorFocusedAnimated(true);
+              this.draftController.caretPosition(this.draftText.length);
+            },
           });
         }
 
@@ -757,6 +764,13 @@ export struct NewTaskDraft {
             },
             onPickFiles: async (): Promise<void> => {
               await this.onPickFiles();
+            },
+            onInsertSkillSlash: (): void => {
+              if (!this.draftText.startsWith('/')) {
+                this.draftText = `/${this.draftText}`;
+              }
+              this.setEditorFocusedAnimated(true);
+              this.draftController.caretPosition(this.draftText.length);
             },
           });
 
