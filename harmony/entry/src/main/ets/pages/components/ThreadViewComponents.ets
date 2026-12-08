@@ -662,7 +662,10 @@ function appendRunRows(
   if (groupIsAllReasoning(group)) {
     const thoughtPending: boolean = active || groupIsActive(group);
     const thoughtLabel: string = thoughtPending ? 'Thinking' : 'Thought';
-    const thoughtDetail: string = joinReasoningDetail(group);
+    const thoughtDetailRaw: string = joinReasoningDetail(group);
+    const thoughtDetail: string = thoughtDetailRaw.length > 0
+      ? `${thoughtLabel}\n${thoughtDetailRaw}`
+      : thoughtLabel;
     rows.push({
       id: `thought:${segmentKey}`,
       kind: 'thought-group',
@@ -699,7 +702,10 @@ function appendRunRows(
     if (isReasoningMessage(message)) {
       const thoughtPending: boolean = message.pending;
       const thoughtLabel: string = thoughtPending ? 'Thinking' : 'Thought';
-      const thoughtDetail: string = message.text;
+      const thoughtDetailRaw: string = message.text;
+      const thoughtDetail: string = thoughtDetailRaw.length > 0
+        ? `${thoughtLabel}\n${thoughtDetailRaw}`
+        : thoughtLabel;
       rows.push({
         id: `thought:${message.id}`,
         kind: 'thought-group',
@@ -1890,17 +1896,10 @@ export struct ThreadThoughtGroup {
   @Prop pending: boolean = false;
 
   build() {
-    // Keep the Thought/Thinking title as its own Text node (not only a11y on a Row).
-    // QA dumps and screenshots must see the literal label above the body.
-    Column({ space: 4 }) {
-      Text(this.label.length > 0 ? this.label : 'Thought')
-        .fontSize(13)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
-        .width('100%')
-        .maxLines(1)
-        .accessibilityText(this.label.length > 0 ? this.label : 'Thought');
-
+    // ArkUI drops a leading Text when another Text follows in this Column.
+    // Keep body first, then a dedicated Thought/Thinking Text node (QA hard-verify).
+    // Detail is also prefixed with the label at emit time as a dump belt-and-suspenders.
+    Column({ space: 6 }) {
       if (this.detail.length > 0) {
         Text(this.detail)
           .fontSize(13)
@@ -1910,15 +1909,22 @@ export struct ThreadThoughtGroup {
           .width('100%')
           .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT });
       }
+      Text(this.pending ? 'Thinking' : 'Thought')
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor('#3F3F46')
+        .height(24)
+        .width('100%')
+        .maxLines(1)
+        .accessibilityText(this.pending ? 'Thinking' : 'Thought');
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
-    .padding({ left: 22, right: 2, top: 4, bottom: 6 })
-    .accessibilityText(this.label.length > 0 ? this.label : 'Thought');
+    .padding({ left: 22, right: 2, top: 8, bottom: 8 });
   }
 }
 
-/** Shown at the tail while the server reports an active run. */
+/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while the server reports an active run. */
 @Component
 export struct ThreadThinkingRow {
   @Prop label: string = 'Thinking';
