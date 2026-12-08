@@ -2044,18 +2044,22 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
       providerInstanceId: '',
     },
   ];
+  // Always pin builtins first (even if provider also advertised the same name).
   const commandRows: ProviderSlashMenuItem[] = [];
   for (let b: number = 0; b < builtins.length; b++) {
     const builtin: ProviderSlashMenuItem = builtins[b];
     const key: string = `cmd:${builtin.name.toLowerCase()}`;
-    if (seen[key] === true) {
-      continue;
-    }
     seen[key] = true;
     commandRows.push(builtin);
   }
   for (let c: number = 0; c < commandsOut.length; c++) {
-    commandRows.push(commandsOut[c]);
+    const row: ProviderSlashMenuItem = commandsOut[c];
+    const key: string = `cmd:${row.name.toLowerCase()}`;
+    if (seen[key] === true) {
+      continue;
+    }
+    seen[key] = true;
+    commandRows.push(row);
   }
   // Commands section first so /cmd is always above long $skill catalogs.
   return commandRows.concat(skillsOut);
