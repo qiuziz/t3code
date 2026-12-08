@@ -90,31 +90,120 @@ export function getCachedPushRegistrationSnapshot(): PushRegistrationSnapshot {
   return cachedSnapshot;
 }
 
+export interface NotificationPermissionResult {
+  /** True when the app may post notifications after this call. */
+  enabled: boolean;
+  /** True when requestEnableNotification was invoked (system sheet may have shown). */
+  prompted: boolean;
+  /**
+   * already-enabled | accepted | denied | failed
+   * already-enabled means no system sheet (QA must turn off permission first).
+   */
+  outcome: string;
+  message: string;
+}
+
+/**
+ * Reads current notification authorization without prompting.
+ */
+export async function isNotificationPermissionEnabled(): Promise<boolean> {
+  try {
+    return await notificationManager.isNotificationEnabled();
+  } catch (caught) {
+    hilog.warn(DOMAIN, TAG, 'isNotificationEnabled failed %{public}s', JSON.stringify(caught));
+    return false;
+  }
+}
+
+/**
+ * Explicit QA / Settings path for requestEnableNotification().
+ * - If already enabled: no system sheet; returns outcome=already-enabled with guidance.
+ * - If disabled: calls notificationManager.requestEnableNotification(uiContext).
+ * Never throws to callers.
+ */
+export async function promptEnableNotification(context: common.Context): Promise<NotificationPermissionResult> {
+  let enabledBefore: boolean = false;
+  try {
+    enabledBefore = await notificationManager.isNotificationEnabled();
+  } catch (caught) {
+    hilog.warn(DOMAIN, TAG, 'isNotificationEnabled failed %{public}s', JSON.stringify(caught));
+  }
+  if (enabledBefore) {
+    hilog.info(DOMAIN, TAG, 'requestEnableNotification skipped; already enabled');
+    return {
+      enabled: true,
+      prompted: false,
+      outcome: 'already-enabled',
+      message: 'Notifications already enabled. Turn off in Settings → Notifications → T3 Code Harmony, then tap again to show the system sheet.',
+    };
+  }
+  try {
+    const uiContext: common.UIAbilityContext = context as common.UIAbilityContext;
+    await notificationManager.requestEnableNotification(uiContext);
+    hilog.info(DOMAIN, TAG, 'requestEnableNotification resolved');
+    let enabledAfter: boolean = false;
+    try {
+      enabledAfter = await notificationManager.isNotificationEnabled();
+    } catch (_caught) {
+      enabledAfter = false;
+    }
+    if (enabledAfter) {
+      return {
+        enabled: true,
+        prompted: true,
+        outcome: 'accepted',
+        message: 'Notification permission granted.',
+      };
+    }
+    return {
+      enabled: false,
+      prompted: true,
+      outcome: 'denied',
+      message: 'System sheet closed without enabling notifications. Open Settings → Notifications → T3 Code Harmony and turn Allow on.',
+    };
+  } catch (caught) {
+    const code: number = (caught as BusinessError).code ?? 0;
+    // 1600004 = user refused / still disabled; 1600013 = sheet already visible.
+    hilog.warn(DOMAIN, TAG, 'requestEnableNotification failed code=%{public}d', code);
+    let enabledAfter: boolean = false;
+    try {
+      enabledAfter = await notificationManager.isNotificationEnabled();
+    } catch (_caught) {
+      enabledAfter = false;
+    }
+    if (enabledAfter) {
+      return {
+        enabled: true,
+        prompted: true,
+        outcome: 'accepted',
+        message: 'Notification permission granted.',
+      };
+    }
+    if (code === 1600004) {
+      return {
+        enabled: false,
+        prompted: true,
+        outcome: 'denied',
+        message: 'Notification permission denied. Open Settings → Notifications → T3 Code Harmony and turn Allow on.',
+      };
+    }
+    return {
+      enabled: false,
+      prompted: true,
+      outcome: 'failed',
+      message: `requestEnableNotification failed (code ${code}).`,
+    };
+  }
+}
+
 /**
  * Prompts the system notification authorization sheet when the app is not yet
  * allowed to post notifications. Safe to call repeatedly; already-enabled is a
  * no-op. Never throws to callers.
  */
 export async function ensureNotificationPermission(context: common.Context): Promise<boolean> {
-  try {
-    const enabled: boolean = await notificationManager.isNotificationEnabled();
-    if (enabled) {
-      return true;
-    }
-  } catch (caught) {
-    hilog.warn(DOMAIN, TAG, 'isNotificationEnabled failed %{public}s', JSON.stringify(caught));
-  }
-  try {
-    const uiContext: common.UIAbilityContext = context as common.UIAbilityContext;
-    await notificationManager.requestEnableNotification(uiContext);
-    hilog.info(DOMAIN, TAG, 'requestEnableNotification resolved');
-    return true;
-  } catch (caught) {
-    const code: number = (caught as BusinessError).code ?? 0;
-    // 1600004 = user refused the prompt; keep going so token registration still runs.
-    hilog.warn(DOMAIN, TAG, 'requestEnableNotification failed code=%{public}d', code);
-    return false;
-  }
+  const result: NotificationPermissionResult = await promptEnableNotification(context);
+  return result.enabled;
 }
 
 /**

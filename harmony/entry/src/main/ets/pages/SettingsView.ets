@@ -35,7 +35,11 @@ import { ProjectSummary } from '../state/ThreadStore';
 import { ServerSettingsPatch, SettingsStore } from '../state/SettingsStore';
 import { formatErrorMessage } from '../model/ViewModels';
 import { VOICE_RECORDING_LIMIT_SECONDS } from '../voice/VoiceInputTypes';
-import { getCachedPushRegistrationSnapshot } from '../push/PushRegistration';
+import {
+  getCachedPushRegistrationSnapshot,
+  promptEnableNotification,
+  NotificationPermissionResult,
+} from '../push/PushRegistration';
 import { publishLocalPushNotification } from '../push/PushLocalNotifier';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { IosTheme } from './components/IosTheme';
@@ -1381,7 +1385,31 @@ export struct SettingsView {
   }
 
 
+  private async requestNotificationPermission(): Promise<void> {
+    try {
+      const ability: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const result: NotificationPermissionResult = await promptEnableNotification(ability);
+      this.getUIContext().getPromptAction().showToast({ message: result.message });
+    } catch (_caught) {
+      try {
+        this.getUIContext().getPromptAction().showToast({
+          message: 'Could not request notification permission.',
+        });
+      } catch (__caught) {
+      }
+    }
+  }
+
   private async smokeLocalLockNotification(): Promise<void> {
+    try {
+      const ability: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const permission: NotificationPermissionResult = await promptEnableNotification(ability);
+      if (!permission.enabled) {
+        this.getUIContext().getPromptAction().showToast({ message: permission.message });
+        return;
+      }
+    } catch (_permCaught) {
+    }
     const now: Date = new Date();
     const hh: string = `${now.getHours()}`.padStart(2, '0');
     const mm: string = `${now.getMinutes()}`.padStart(2, '0');
@@ -1408,6 +1436,12 @@ export struct SettingsView {
             title: 'Copy AGC Push token',
             onTap: (): void => {
               void this.copyPushToken();
+            },
+          });
+          SettingsActionRow({
+            title: 'Request notification permission',
+            onTap: (): void => {
+              void this.requestNotificationPermission();
             },
           });
           SettingsActionRow({

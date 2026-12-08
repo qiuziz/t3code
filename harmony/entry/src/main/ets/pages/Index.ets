@@ -1198,6 +1198,9 @@ struct Index {
     this.stopPending = false;
     this.hasMoreHistory = false;
     this.messages = [];
+    this.selectedThreadTitle = 'Thread';
+    this.selectedThreadProjectTitle = '';
+    this.selectedThreadStatus = 'idle';
     this.threadStore?.closeThread();
     this.scheduleRecentThreadsSave();
   }
@@ -2773,6 +2776,11 @@ struct Index {
                   .fontSize(18)
                   .fontWeight(FontWeight.Medium)
                   .fontColor('#374151');
+                Text('Pick one from the list, or compose a new task.')
+                  .fontSize(14)
+                  .fontColor('#6B7280')
+                  .textAlign(TextAlign.Center)
+                  .padding({ left: 24, right: 24 });
               }
               .width('100%')
               .height('100%')
@@ -2867,11 +2875,9 @@ struct Index {
                   this.threadViewBackHandler = handler;
                 },
                 onBack: (): void => {
-                  if (this.sidebarDrawerOpen) {
-                    this.leaveThread();
-                  } else {
-                    this.sidebarDrawerOpen = true;
-                  }
+                  // One-shot pop back to the list (iOS-style). Avoid leaving the
+                  // thread pane visible under the sidebar drawer dual-pane peek.
+                  this.leaveThread();
                 },
                 onPickMedia: (): Promise<void> => this.handlePickAttachments('thread', 'media'),
                 onPickFiles: (): Promise<void> => this.handlePickAttachments('thread', 'files'),
