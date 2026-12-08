@@ -27,12 +27,12 @@ export struct Connect {
         Text('T3 Code Harmony')
           .fontSize(26)
           .fontWeight(FontWeight.Bold)
-          .fontColor('#111827')
+          .fontColor(IosTheme.FOREGROUND)
           .width('100%');
 
         Text('Native HarmonyOS client — pair once, then connect automatically')
           .fontSize(13)
-          .fontColor('#6B7280')
+          .fontColor(IosTheme.FOREGROUND_MUTED)
           .width('100%');
 
         Divider();
@@ -56,7 +56,7 @@ export struct Connect {
           Text('Pairing URL')
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
-            .fontColor('#374151')
+            .fontColor(IosTheme.FOREGROUND_MUTED)
             .width('100%');
           // Uncontrolled on purpose: re-applying `text` on every keystroke drops the
           // first characters of a pasted URL because the @Prop lags the input event.
@@ -91,7 +91,7 @@ export struct Connect {
         if (this.statusMessage.length > 0) {
           Text(this.statusMessage)
             .fontSize(13)
-            .fontColor('#374151')
+            .fontColor(IosTheme.FOREGROUND_MUTED)
             .width('100%');
         }
 

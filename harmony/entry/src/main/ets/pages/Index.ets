@@ -62,6 +62,7 @@ import {
   ProviderOptionSelection,
 } from './components/ComposerModelControl';
 import { ComposerSlashItem } from './components/ComposerSlashSheet';
+import { isClearComposerCommand, parseSideChatCommand } from './components/ComposerTriggers';
 import { Connect } from './Connect';
 import { ThreadList } from './ThreadList';
 import { ThreadView } from './ThreadView';
@@ -399,6 +400,8 @@ struct Index {
   @State draftAttachments: UploadedChatAttachment[] = [];
   @State draftInitialWorkspace: DraftWorkspaceSelection | null = null;
   @State threadInitialDraftText: string = '';
+  /** Armed by /clear; next send starts a fresh provider session. */
+  @State threadFreshSessionPending: boolean = false;
   @State threadAttachments: UploadedChatAttachment[] = [];
 
   // Model catalog and the open thread's own selection, fed to ThreadView's composer.
@@ -1279,6 +1282,7 @@ struct Index {
     this.queueCount = 0;
     this.terminalCommandItems = [];
     this.threadAttachments = [];
+    this.threadFreshSessionPending = false;
     this.threadInitialDraftText = this.unsentDraftsStore?.getThreadDraft(threadId) ?? '';
     this.threadLoading = true;
     this.hasMoreHistory = false;
@@ -2004,17 +2008,60 @@ struct Index {
     const sentAttachments: UploadedChatAttachment[] = this.threadAttachments.slice();
     const attachments: object[] = toChatAttachmentPayloads(sentAttachments);
     const dispatchMode: SendMessageMode = mode !== undefined ? mode : 'default';
+
+    // /side|/btw: fork a side chat then send the prompt there (iOS composerTrigger).
+    const sidePrompt: string | null = attachments.length === 0 ? parseSideChatCommand(text) : null;
+    if (sidePrompt !== null) {
+      if (store.activeThreadIsSideChatThread()) {
+        throw new Error('Side chats cannot start side chats.');
+      }
+      if (!store.supportsSideChats()) {
+        throw new Error("Update this environment's T3 server to use side chats.");
+      }
+      if (sidePrompt.length === 0) {
+        throw new Error('Type the question after /side, then send it.');
+      }
+      this.setThreadDraftFor(threadId, '');
+      if (isSameThreadTarget(threadId, store, this.selectedThreadId, this.threadStore)) {
+        this.threadAttachments = [];
+        this.threadInitialDraftText = '';
+      }
+      const sideId: string = await store.forkSideChat(threadId, 'Side chat');
+      await this.handleSelectThread(sideId);
+      await store.sendMessage(sidePrompt, 'default', []);
+      return;
+    }
+
+    // /clear alone arms a fresh session instead of sending (iOS composerTrigger).
+    if (attachments.length === 0 && isClearComposerCommand(text)) {
+      if (!store.supportsFreshContext()) {
+        throw new Error("Update this environment's T3 server to use /clear.");
+      }
+      if (this.selectedThreadTurnCount <= 0 && this.messages.length === 0) {
+        throw new Error('Send a message before you clear the session.');
+      }
+      this.threadFreshSessionPending = true;
+      this.setThreadDraftFor(threadId, '');
+      if (isSameThreadTarget(threadId, store, this.selectedThreadId, this.threadStore)) {
+        this.threadAttachments = [];
+        this.threadInitialDraftText = '';
+      }
+      return;
+    }
+
+    const useFreshContext: boolean = this.threadFreshSessionPending === true;
     const wasCurrentThread: boolean = isSameThreadTarget(threadId, store, this.selectedThreadId, this.threadStore);
     if (wasCurrentThread) {
       // iOS clears the composer at dispatch; a text typed while the request is in
       // flight arrives through onDraftTextChange and must not be wiped by the reply.
       this.threadAttachments = [];
+      this.threadFreshSessionPending = false;
     }
     this.setThreadDraftFor(threadId, '');
     this.threadSendInFlight += 1;
     this.threadSendThreadId = threadId;
     try {
-      await store.sendMessage(text, dispatchMode, attachments);
+      await store.sendMessage(text, dispatchMode, attachments, useFreshContext);
       if (wasCurrentThread && isSameThreadTarget(threadId, store, this.selectedThreadId, this.threadStore)) {
         // Only the thread that sent may own the next draft; a switched-to thread's
         // draft and attachments are left untouched.
@@ -2797,6 +2844,10 @@ struct Index {
                 onRemoveContextChip: (chip: ComposerContextChipItem): void => {
                   this.handleRemoveAttachment('thread', chip);
                 },
+                freshSessionPending: this.threadFreshSessionPending,
+                onDismissFreshSession: (): void => {
+                  this.threadFreshSessionPending = false;
+                },
                 onSendMessage: async (text: string): Promise<void> => {
                   await this.handleSendThreadMessage(text);
                 },
@@ -3019,6 +3070,10 @@ struct Index {
                 onPickFiles: (): Promise<void> => this.handlePickAttachments('thread', 'files'),
                 onRemoveContextChip: (chip: ComposerContextChipItem): void => {
                   this.handleRemoveAttachment('thread', chip);
+                },
+                freshSessionPending: this.threadFreshSessionPending,
+                onDismissFreshSession: (): void => {
+                  this.threadFreshSessionPending = false;
                 },
                 onSendMessage: async (text: string): Promise<void> => {
                   await this.handleSendThreadMessage(text);

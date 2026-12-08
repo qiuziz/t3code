@@ -1912,7 +1912,7 @@ export struct ThreadThoughtGroup {
       Text(this.pending ? 'Thinking' : 'Thought')
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#3F3F46')
+        .fontColor(IosTheme.FOREGROUND_MUTED)
         .height(24)
         .width('100%')
         .maxLines(1)

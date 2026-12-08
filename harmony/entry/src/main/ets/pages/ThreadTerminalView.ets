@@ -28,7 +28,9 @@ const TERMINAL_FG: string = '#E4E4E7';
 const TERMINAL_MUTED: string = '#A1A1AA';
 const TERMINAL_BORDER: string = '#3F3F46';
 const TERMINAL_PANEL_BG: string = '#27272A';
-const SEGMENT_TRACK_BG: string = '#EFEFF1';
+function segmentTrackBg(): string {
+  return IosTheme.isDark ? '#1A1B1B' : '#EFEFF1';
+}
 const CTRL_C: string = '\u0003';
 const TAB: string = '\t';
 const CARRIAGE_RETURN: string = '\r';
@@ -880,7 +882,7 @@ export struct ThreadTerminalView {
     .height(32)
     .padding(2)
     .borderRadius(9)
-    .backgroundColor(SEGMENT_TRACK_BG)
+    .backgroundColor(segmentTrackBg())
     .margin({ left: 16, right: 16, bottom: 8 });
   }
 

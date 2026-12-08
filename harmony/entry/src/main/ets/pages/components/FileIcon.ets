@@ -5,9 +5,12 @@ import {
   VIDEO_FILE_EXTENSIONS,
 } from './FileIconAssets';
 import { NativeIcon, NativeIcons } from './NativeIcons';
+import { IosTheme } from './IosTheme';
 
 /** Directory rows keep the system folder glyph, tinted like the iOS tree. */
-const DIRECTORY_ICON_COLOR: string = '#64748B';
+function directoryIconColor(): string {
+  return IosTheme.isDark ? '#94A3B8' : '#64748B';
+}
 /** `a/b.ts:12:3` links point at a position; the icon follows the file name. */
 const POSITION_SUFFIX_PATTERN: RegExp = /:\d+(?::\d+)?$/;
 
@@ -65,7 +68,7 @@ export struct FileIcon {
       NativeIcon({
         name: NativeIcons.FOLDER,
         glyphSize: this.iconSize,
-        color: DIRECTORY_ICON_COLOR,
+        color: directoryIconColor(),
       })
     } else {
       Image(fileIconResource(resolveFileIconKey(this.path)))

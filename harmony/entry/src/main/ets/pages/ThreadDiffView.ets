@@ -22,13 +22,23 @@ const FILE_ROW_HEIGHT: number = 30;
 const DIFF_ROW_HEIGHT: number = 20;
 const LINE_NUMBER_WIDTH: number = 34;
 
-const DIFF_ADD_BG: string = '#ECFDF5';
-const DIFF_ADD_FG: string = '#047857';
-const DIFF_DEL_BG: string = '#FEF2F2';
-const DIFF_DEL_FG: string = '#C10007';
+function diffAddBg(): string {
+  return IosTheme.isDark ? '#052E1C' : '#ECFDF5';
+}
+function diffAddFg(): string {
+  return IosTheme.isDark ? '#34D399' : '#047857';
+}
+function diffDelBg(): string {
+  return IosTheme.isDark ? '#3F0A0A' : '#FEF2F2';
+}
+function diffDelFg(): string {
+  return IosTheme.isDark ? '#FF6467' : '#C10007';
+}
 const DIFF_HUNK_BG: string = '#EFF6FF';
 const DIFF_HUNK_FG: string = '#1B4ED8';
-const SEGMENT_TRACK_BG: string = '#EFEFF1';
+function segmentTrackBg(): string {
+  return IosTheme.isDark ? '#1A1B1B' : '#EFEFF1';
+}
 
 /** Review sections the sheet can show; `thread` needs at least one completed turn. */
 export type ReviewMode = 'working-tree' | 'branch' | 'thread';
@@ -156,9 +166,9 @@ function buildDiffRows(files: ParsedDiffFile[], filterPath: string, revision: nu
 function rowBackground(kind: string): string {
   switch (kind) {
     case 'add':
-      return DIFF_ADD_BG;
+      return diffAddBg();
     case 'del':
-      return DIFF_DEL_BG;
+      return diffDelBg();
     case 'hunk':
       return DIFF_HUNK_BG;
     case 'file':
@@ -171,9 +181,9 @@ function rowBackground(kind: string): string {
 function rowForeground(kind: string): string {
   switch (kind) {
     case 'add':
-      return DIFF_ADD_FG;
+      return diffAddFg();
     case 'del':
-      return DIFF_DEL_FG;
+      return diffDelFg();
     case 'hunk':
       return DIFF_HUNK_FG;
     case 'file':
@@ -517,7 +527,7 @@ export struct ThreadDiffView {
     .height(32)
     .padding(2)
     .borderRadius(9)
-    .backgroundColor(SEGMENT_TRACK_BG)
+    .backgroundColor(segmentTrackBg())
     .margin({ left: 16, right: 16, bottom: 8 });
   }
 

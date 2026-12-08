@@ -89,6 +89,8 @@ export interface MessageDispatchInput {
   attachments?: object[];
   dispatchMode?: MessageDispatchMode;
   modelSelection?: object;
+  /** Starts a fresh provider session; needs environment.capabilities.freshContext. */
+  freshContext?: boolean;
 }
 
 interface MessageDispatchCommand {
@@ -102,6 +104,7 @@ interface MessageDispatchCommand {
   attachments: object[];
   dispatchMode: MessageDispatchMode;
   modelSelection?: object;
+  freshContext?: boolean;
 }
 
 export function decodeEnvironmentDescriptor(raw: object): ExecutionEnvironmentDescriptor {
@@ -178,6 +181,9 @@ export function buildMessageDispatchCommand(input: MessageDispatchInput): object
   };
   if (input.modelSelection !== undefined) {
     command.modelSelection = input.modelSelection;
+  }
+  if (input.freshContext === true) {
+    command.freshContext = true;
   }
   return command;
 }

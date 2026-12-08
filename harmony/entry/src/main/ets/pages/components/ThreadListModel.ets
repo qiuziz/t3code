@@ -834,14 +834,23 @@ export function formatProjectInitial(thread: ThreadSummary, metadata: ThreadMeta
 }
 
 export function resolveAvatarBgColor(seed: string): string {
-  const palette: string[] = [
-    '#EEF2FF',
-    '#ECFEFF',
-    '#F0FDF4',
-    '#FFFBEB',
-    '#FDF2F8',
-    '#F4F4F5',
-  ];
+  const palette: string[] = IosTheme.isDark
+    ? [
+      '#1E1B4B',
+      '#083344',
+      '#052E16',
+      '#422006',
+      '#500724',
+      '#1A1B1B',
+    ]
+    : [
+      '#EEF2FF',
+      '#ECFEFF',
+      '#F0FDF4',
+      '#FFFBEB',
+      '#FDF2F8',
+      '#F4F4F5',
+    ];
   let hash: number = 0;
   for (let i: number = 0; i < seed.length; i++) {
     hash = (hash * 31 + seed.charCodeAt(i)) % 100000;
@@ -850,14 +859,23 @@ export function resolveAvatarBgColor(seed: string): string {
 }
 
 export function resolveAvatarTextColor(seed: string): string {
-  const palette: string[] = [
-    '#3730A3',
-    '#155E75',
-    '#166534',
-    '#92400E',
-    '#9D174D',
-    '#3F3F46',
-  ];
+  const palette: string[] = IosTheme.isDark
+    ? [
+      '#A5B4FC',
+      '#67E8F9',
+      '#86EFAC',
+      '#FCD34D',
+      '#F9A8D4',
+      '#D4D4D8',
+    ]
+    : [
+      '#3730A3',
+      '#155E75',
+      '#166534',
+      '#92400E',
+      '#9D174D',
+      '#3F3F46',
+    ];
   let hash: number = 0;
   for (let i: number = 0; i < seed.length; i++) {
     hash = (hash * 31 + seed.charCodeAt(i)) % 100000;

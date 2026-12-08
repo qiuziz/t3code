@@ -355,6 +355,8 @@ interface ThreadForkCommand {
   sourceThreadId: string;
   targetThreadId: string;
   sourcePoint: ThreadForkSourcePoint;
+  sideChat?: boolean;
+  title?: string;
 }
 
 interface QueuedMessagePromoteCommand {
@@ -646,6 +648,8 @@ interface RawStopEnvironment {
 
 interface RawStopCapabilities {
   threadStop?: boolean;
+  freshContext?: boolean;
+  sideChats?: boolean;
 }
 
 interface RawShellStreamItem {
@@ -2321,6 +2325,10 @@ export class ThreadStore {
   private threadLoadingValue: boolean = false;
   private threadSnapshotReceived: boolean = false;
   private threadStopSupported: boolean = false;
+  private freshContextSupported: boolean = false;
+  private sideChatsSupported: boolean = false;
+  /** Thread ids created via forkSideChat on this connection. */
+  private sideChatThreadIds: string[] = [];
   /** A stop was dispatched and the server has not settled the run yet. */
   private stopPendingValue: boolean = false;
   /** The run the pending stop targeted; empty for a thread-level stop. */
@@ -2954,6 +2962,8 @@ export class ThreadStore {
       prevSettings !== undefined ? prevSettings.projectScriptOverrides : undefined;
     const prevFolded: boolean = prevSettings !== undefined && prevSettings.projectSettingsFolded === true;
     this.threadStopSupported = config.environment?.capabilities?.threadStop === true;
+    this.freshContextSupported = config.environment?.capabilities?.freshContext === true;
+    this.sideChatsSupported = config.environment?.capabilities?.sideChats === true;
     const envLabel: string = config.environment !== undefined ? trimmedText(config.environment.label) : '';
     this.serverEnvironmentLabel = envLabel;
     this.slashMenuCache = buildSlashMenuItems(config);
@@ -3183,6 +3193,22 @@ export class ThreadStore {
    * Resume, and a waiting run is answered rather than stopped. The thread-level stop stays
    * as the fallback for a projection that omitted the run record.
    */
+  supportsFreshContext(): boolean {
+    return this.freshContextSupported;
+  }
+
+  supportsSideChats(): boolean {
+    return this.sideChatsSupported;
+  }
+
+  activeThreadIsSideChatThread(): boolean {
+    const id: string | null = this.activeThreadId;
+    if (id === null || id.length === 0) {
+      return false;
+    }
+    return this.sideChatThreadIds.indexOf(id) >= 0;
+  }
+
   canStopCurrentThread(): boolean {
     return this.activeRunId !== null ||
       (this.threadStopSupported && isInterruptibleRunStatus(this.activeThreadStatusValue));
@@ -3408,6 +3434,7 @@ export class ThreadStore {
     text: string,
     mode?: SendMessageMode,
     attachments?: object[],
+    freshContext?: boolean,
   ): Promise<void> {
     if (this.closed) {
       throw new Error('The thread store is closed');
@@ -3431,6 +3458,9 @@ export class ThreadStore {
       createdAt: new Date().toISOString(),
       pending: true,
     };
+    if (freshContext === true) {
+      optimistic.freshContext = true;
+    }
     const optimisticAttachments: ThreadAttachment[] = toThreadAttachments(attachmentList);
     if (optimisticAttachments.length > 0) {
       optimistic.attachments = optimisticAttachments;
@@ -3455,6 +3485,7 @@ export class ThreadStore {
       messageId: messageId,
       attachments: attachments !== undefined ? attachments : [],
       dispatchMode: dispatchMode,
+      freshContext: freshContext === true,
     });
     try {
       await this.client.request(METHOD_DISPATCH_COMMAND, command);
@@ -3573,6 +3604,41 @@ export class ThreadStore {
       sourcePoint: sourcePoint,
     };
     await this.client.request(METHOD_DISPATCH_COMMAND, command);
+    return targetThreadId;
+  }
+
+  /**
+   * Forks the current thread's latest stable point into a hidden side chat.
+   * Returns the new thread id; caller should openThread + send the prompt.
+   */
+  async forkSideChat(sourceThreadId: string, title?: string): Promise<string> {
+    const source: string = sourceThreadId.trim();
+    if (source.length === 0) {
+      throw new Error('The source thread is missing');
+    }
+    if (!this.sideChatsSupported) {
+      throw new Error("Update this environment's T3 server to use side chats.");
+    }
+    const targetThreadId: string = randomUuidV4();
+    const command: ThreadForkCommand = {
+      type: 'thread.fork',
+      commandId: randomUuidV4(),
+      createdBy: 'user',
+      creationSource: 'mobile',
+      sourceThreadId: source,
+      targetThreadId: targetThreadId,
+      sourcePoint: { type: 'latest_stable' },
+      sideChat: true,
+    };
+    if (title !== undefined && title.trim().length > 0) {
+      command.title = title.trim();
+    } else {
+      command.title = 'Side chat';
+    }
+    await this.client.request(METHOD_DISPATCH_COMMAND, command);
+    if (this.sideChatThreadIds.indexOf(targetThreadId) < 0) {
+      this.sideChatThreadIds.push(targetThreadId);
+    }
     return targetThreadId;
   }
 

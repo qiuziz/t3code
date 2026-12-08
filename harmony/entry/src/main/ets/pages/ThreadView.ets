@@ -170,6 +170,8 @@ export struct ThreadView {
   @Prop isSettled: boolean = false;
   @Prop isSnoozed: boolean = false;
   @Prop @Watch('onInitialDraftTextChanged') initialDraftText: string = '';
+  /** Armed by /clear; next send starts a fresh provider session. */
+  @Prop freshSessionPending: boolean = false;
 
   @State draftText: string = '';
   @State sending: boolean = false;
@@ -227,6 +229,7 @@ export struct ThreadView {
   onArchiveThread: () => void = (): void => {};
   onRegenerateTitle: () => void = (): void => {};
   onDraftTextChange: (text: string) => void = (_text: string): void => {};
+  onDismissFreshSession: () => void = (): void => {};
   onLoadOlderHistory: () => Promise<void> = async (): Promise<void> => {};
   onLoadTurnItemDetail: (
     displayThreadId: string,
@@ -1971,6 +1974,26 @@ export struct ThreadView {
           .scrollBar(BarState.Off)
           .backgroundColor(IosTheme.SCREEN_BG);
         }
+
+      if (this.freshSessionPending) {
+        Row({ space: 10 }) {
+          Text("Your next message starts a fresh session. The agent won't see earlier messages in this thread.")
+            .fontSize(13)
+            .fontColor(IosTheme.WARNING_FG)
+            .layoutWeight(1);
+          Button('Keep')
+            .fontSize(13)
+            .height(32)
+            .backgroundColor(IosTheme.ROW_HOVER_BG)
+            .fontColor(IosTheme.FOREGROUND)
+            .onClick((): void => {
+              this.onDismissFreshSession();
+            });
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+        .backgroundColor(IosTheme.WARNING_BG);
+      }
 
       ComposerSurface({
         usesLargeControls: this.usesLargeControls,
