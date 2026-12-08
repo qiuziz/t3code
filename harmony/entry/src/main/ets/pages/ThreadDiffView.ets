@@ -472,7 +472,7 @@ export struct ThreadDiffView {
       this.loadingDeadlinePulse = 0;
       this.loadSpell++;
       this.errorText = '';
-    } else if (!this.loadTimedOut && !this.loading) {
+    } else if (!this.loadTimedOut && !this.loading && !keepContent) {
       // Unresolved spell whose request died (e.g. socket drop): show Loading again, same clock.
       this.loading = true;
     }
