@@ -244,7 +244,7 @@ function withTimeoutObject(promise: Promise<object>, ms: number, message: string
  * when the connection identity changes under an unchanged thread.
  */
 @Component
-struct ThreadDiffView {
+export struct ThreadDiffView {
   @Prop @Watch('onContextChanged') cwd: string = '';
   @Prop @Watch('onContextChanged') threadId: string = '';
   @Prop @Watch('onContextChanged') contextKey: string = '';
