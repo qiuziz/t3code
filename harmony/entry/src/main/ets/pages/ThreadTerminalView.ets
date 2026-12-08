@@ -783,15 +783,15 @@ export struct ThreadTerminalView {
       return this.shellError;
     }
     if (this.shellStatus.startsWith('Exited')) {
-      return 'The shell exited. Restart starts a new one.';
+      return 'Shell exited. Tap Restart for a fresh session.';
     }
     if (this.shellStatus === 'Closed') {
-      return 'The shell is closed.';
+      return 'Shell closed. Open a new terminal from the header menu.';
     }
     if (this.shellStatus === 'Error') {
-      return 'The shell failed to start.';
+      return 'Shell failed to start. Check the workspace path, then retry.';
     }
-    return 'Starting shell…';
+    return 'Shell is ready — type a command below.';
   }
 
   private selectedItemStatus(): string {

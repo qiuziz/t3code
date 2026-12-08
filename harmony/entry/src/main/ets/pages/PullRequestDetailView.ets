@@ -1626,7 +1626,7 @@ export struct PullRequestDetailView {
   @Builder
   private ErrorState() {
     Column({ space: 8 }) {
-      Text("Couldn't load pull request")
+      Text("Pull request unavailable")
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
         .fontColor(IosTheme.DANGER_FG);

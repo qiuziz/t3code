@@ -725,9 +725,9 @@ export struct ThreadDiffView {
         this.StateBlock(
           'No changes',
           this.mode === 'thread'
-            ? 'This thread has no recorded turn diff yet.'
-            : 'This diff is empty.',
-          false,
+            ? 'No file changes in this thread turn yet. Pull to refresh after the agent edits files.'
+            : 'Working tree is clean — nothing to review.',
+          true,
         );
       } else {
         this.SummaryBar();

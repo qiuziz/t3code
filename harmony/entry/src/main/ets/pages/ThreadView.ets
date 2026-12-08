@@ -64,8 +64,6 @@ import {
   ThreadDetailFetchState,
   ThreadRunFoldRow,
   ThreadThinkingRow,
-  ThreadHtmlRenderFallback,
-  ThreadMcpAppFallback,
   ThreadThoughtGroup,
   ThreadTimelineDataSource,
   ThreadTimelineItem,
@@ -77,6 +75,7 @@ import {
   UserMessageBubble,
   buildThreadTimeline,
 } from './components/ThreadViewComponents';
+import { ThreadHtmlWebPreview } from './components/ThreadHtmlWebPreview';
 import {
   ThreadScrollAnchor,
   ThreadScrollTarget,
@@ -143,6 +142,12 @@ export struct ThreadView {
   @Prop modelOptions: ModelOptionItem[] = [];
   @Prop slashItems: ComposerSlashItem[] = [];
   @Prop @Watch('onModelSelectionPropChanged') currentModelSelection: ModelSelectionPayload | null = null;
+  /** iOS reportedSelection from providerThreads nativeMetadata. */
+  @Prop reportedModelSelection: ModelSelectionPayload | null = null;
+  /** Absolute http base for minting html_render attachment URLs. */
+  @Prop htmlPreviewHttpBaseUrl: string = '';
+  resolveHtmlAttachmentUrl: (attachmentId: string, fileName: string) => Promise<string | null> =
+    async (_attachmentId: string, _fileName: string): Promise<string | null> => null;
   @Prop @Watch('onRuntimeModePropChanged') runtimeMode: string = 'approval-required';
   @Prop usesLargeControls: boolean = false;
   @Prop canOperateThread: boolean = true;
@@ -1422,6 +1427,7 @@ export struct ThreadView {
           ComposerModelControl({
             modelOption: this.activeModelOption(),
             selection: this.localModelSelection,
+            reportedSelection: this.reportedModelSelection,
             disabled: this.disconnected,
             usesLargeControls: this.usesLargeControls,
             compactMode: true,
@@ -1502,6 +1508,7 @@ export struct ThreadView {
             ComposerModelControl({
               modelOption: this.activeModelOption(),
               selection: this.localModelSelection,
+              reportedSelection: this.reportedModelSelection,
               disabled: this.disconnected,
               usesLargeControls: this.usesLargeControls,
               compactMode: false,
@@ -1895,14 +1902,22 @@ export struct ThreadView {
                           onOpenCommandTerminal: this.commandTerminalHandler(),
                         });
                       } else if (row.kind === 'html-render') {
-                        ThreadHtmlRenderFallback({
+                        ThreadHtmlWebPreview({
                           title: row.label,
                           pending: row.pending,
+                          detail: row.detail,
+                          mode: 'html-render',
+                          httpBaseUrl: this.htmlPreviewHttpBaseUrl,
+                          resolveAttachmentUrl: this.resolveHtmlAttachmentUrl,
                         });
                       } else if (row.kind === 'mcp-app') {
-                        ThreadMcpAppFallback({
+                        ThreadHtmlWebPreview({
                           title: row.label,
                           pending: row.pending,
+                          detail: row.detail,
+                          mode: 'mcp-app',
+                          httpBaseUrl: this.htmlPreviewHttpBaseUrl,
+                          resolveAttachmentUrl: this.resolveHtmlAttachmentUrl,
                         });
                       } else if (row.kind === 'thought-group') {
                         ThreadThoughtGroup({

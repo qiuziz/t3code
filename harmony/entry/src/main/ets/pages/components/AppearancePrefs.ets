@@ -17,21 +17,72 @@ export const APPEARANCE_DARK_KEY: string = 't3AppearanceDark';
 export const THEME_ACCENT_KEY: string = 't3ThemeAccent';
 
 /** Accent palettes — incremental multi-theme until full uniwind theme packs land. */
-export type ThemeAccentId = 't3-code' | 'indigo' | 'emerald' | 'amber' | 'rose';
+export type ThemeAccentId = 't3-code' | 'indigo' | 'emerald' | 'amber' | 'rose' | 'violet' | 'slate';
 
 export interface ThemeAccentOption {
   id: ThemeAccentId;
   label: string;
   lightPrimary: string;
   darkPrimary: string;
+  /** Optional surface remints for multi-theme packs (beyond primary actions). */
+  lightSubtleBg?: string;
+  darkSubtleBg?: string;
+  lightBorder?: string;
+  darkBorder?: string;
+  lightSky?: string;
+  darkSky?: string;
 }
 
 export const THEME_ACCENT_OPTIONS: ThemeAccentOption[] = [
-  { id: 't3-code', label: 'T3 Code', lightPrimary: '#1B4ED8', darkPrimary: '#346BF1' },
-  { id: 'indigo', label: 'Indigo', lightPrimary: '#4F46E5', darkPrimary: '#818CF8' },
-  { id: 'emerald', label: 'Emerald', lightPrimary: '#047857', darkPrimary: '#34D399' },
-  { id: 'amber', label: 'Amber', lightPrimary: '#B45309', darkPrimary: '#FBBF24' },
-  { id: 'rose', label: 'Rose', lightPrimary: '#E11D48', darkPrimary: '#FB7185' },
+  {
+    id: 't3-code', label: 'T3 Code',
+    lightPrimary: '#1B4ED8', darkPrimary: '#346BF1',
+    lightSubtleBg: '#F4F6FB', darkSubtleBg: '#12141A',
+    lightBorder: '#E4E7EF', darkBorder: '#1C1F27',
+    lightSky: '#2563EB', darkSky: '#60A5FA',
+  },
+  {
+    id: 'indigo', label: 'Indigo',
+    lightPrimary: '#4F46E5', darkPrimary: '#818CF8',
+    lightSubtleBg: '#F5F3FF', darkSubtleBg: '#14121C',
+    lightBorder: '#E7E5F5', darkBorder: '#221F2E',
+    lightSky: '#6366F1', darkSky: '#A5B4FC',
+  },
+  {
+    id: 'emerald', label: 'Emerald',
+    lightPrimary: '#047857', darkPrimary: '#34D399',
+    lightSubtleBg: '#F1F8F4', darkSubtleBg: '#101814',
+    lightBorder: '#D9EBE1', darkBorder: '#1A2420',
+    lightSky: '#059669', darkSky: '#6EE7B7',
+  },
+  {
+    id: 'amber', label: 'Amber',
+    lightPrimary: '#B45309', darkPrimary: '#FBBF24',
+    lightSubtleBg: '#FFF8EF', darkSubtleBg: '#18140E',
+    lightBorder: '#F0E2CC', darkBorder: '#2A2216',
+    lightSky: '#D97706', darkSky: '#FCD34D',
+  },
+  {
+    id: 'rose', label: 'Rose',
+    lightPrimary: '#E11D48', darkPrimary: '#FB7185',
+    lightSubtleBg: '#FFF1F3', darkSubtleBg: '#1A1214',
+    lightBorder: '#F4D7DD', darkBorder: '#2A1B20',
+    lightSky: '#F43F5E', darkSky: '#FDA4AF',
+  },
+  {
+    id: 'violet', label: 'Violet',
+    lightPrimary: '#7C3AED', darkPrimary: '#A78BFA',
+    lightSubtleBg: '#F7F2FF', darkSubtleBg: '#15121C',
+    lightBorder: '#E8DDF8', darkBorder: '#241E2E',
+    lightSky: '#8B5CF6', darkSky: '#C4B5FD',
+  },
+  {
+    id: 'slate', label: 'Slate',
+    lightPrimary: '#334155', darkPrimary: '#94A3B8',
+    lightSubtleBg: '#F5F7FA', darkSubtleBg: '#111316',
+    lightBorder: '#E2E8F0', darkBorder: '#1E232B',
+    lightSky: '#475569', darkSky: '#CBD5E1',
+  },
 ];
 
 export function readStoredThemeAccent(): ThemeAccentId {
@@ -106,6 +157,35 @@ export function applyAppearanceTokens(scheme: IosColorScheme): void {
   const accent: ThemeAccentOption = themeAccentOption(readStoredThemeAccent());
   IosTheme.PRIMARY = dark ? accent.darkPrimary : accent.lightPrimary;
   IosTheme.PRIMARY_FOREGROUND = '#FFFFFF';
+  if (dark) {
+    if (accent.darkSubtleBg !== undefined) {
+      IosTheme.SUBTLE_BG = accent.darkSubtleBg;
+      IosTheme.ROW_HOVER_BG = accent.darkSubtleBg;
+      IosTheme.ROW_HOVER = accent.darkSubtleBg;
+    }
+    if (accent.darkBorder !== undefined) {
+      IosTheme.BORDER = accent.darkBorder;
+      IosTheme.COMPOSER_BORDER = accent.darkBorder;
+    }
+    if (accent.darkSky !== undefined) {
+      IosTheme.SKY = accent.darkSky;
+      IosTheme.STATUS_SKY = accent.darkSky;
+    }
+  } else {
+    if (accent.lightSubtleBg !== undefined) {
+      IosTheme.SUBTLE_BG = accent.lightSubtleBg;
+      IosTheme.ROW_HOVER_BG = accent.lightSubtleBg;
+      IosTheme.ROW_HOVER = accent.lightSubtleBg;
+    }
+    if (accent.lightBorder !== undefined) {
+      IosTheme.BORDER = accent.lightBorder;
+      IosTheme.COMPOSER_BORDER = accent.lightBorder;
+    }
+    if (accent.lightSky !== undefined) {
+      IosTheme.SKY = accent.lightSky;
+      IosTheme.STATUS_SKY = accent.lightSky;
+    }
+  }
   AppStorage.setOrCreate<boolean>(APPEARANCE_DARK_KEY, dark);
 }
 

@@ -572,6 +572,22 @@ interface RawModelSelection {
   provider?: string;
   instanceId?: string;
   model?: string;
+  options?: RawProviderOptionSelection[];
+}
+
+interface RawProviderOptionSelection {
+  id?: string;
+  value?: string | boolean;
+}
+
+interface RawProviderThreadNativeMetadata {
+  modelSelection?: object | null;
+}
+
+interface RawProviderThread {
+  id?: string;
+  providerInstanceId?: string;
+  nativeMetadata?: RawProviderThreadNativeMetadata | null;
 }
 
 interface RawProviderModelEntry {
@@ -898,6 +914,8 @@ interface RawAppThread {
   branch?: string | null;
   archivedAt?: string | null;
   deletedAt?: string | null;
+  modelSelection?: object | null;
+  activeProviderThreadId?: string | null;
 }
 
 interface RawThreadProjection {
@@ -909,6 +927,7 @@ interface RawThreadProjection {
   runtimeRequests?: RawRuntimeRequest[];
   plans?: RawPlanArtifact[];
   checkpoints?: RawCheckpoint[];
+  providerThreads?: RawProviderThread[];
   /** The queue waits for the user; the composer offers Resume instead of sending. */
   queuePaused?: boolean;
   projection?: RawThreadProjection;
@@ -1762,6 +1781,33 @@ function extractTurnItemAsMessage(
   return null;
 }
 
+function toProviderOptionSelections(
+  rawOptions: RawProviderOptionSelection[] | undefined,
+): ProviderOptionSelection[] | undefined {
+  if (!Array.isArray(rawOptions) || rawOptions.length === 0) {
+    return undefined;
+  }
+  const out: ProviderOptionSelection[] = [];
+  for (let i: number = 0; i < rawOptions.length; i++) {
+    const item: RawProviderOptionSelection = rawOptions[i];
+    if (item === undefined || item === null) {
+      continue;
+    }
+    const id: string = typeof item.id === 'string' ? item.id.trim() : '';
+    if (id.length === 0) {
+      continue;
+    }
+    if (typeof item.value === 'boolean') {
+      out.push({ id: id, value: item.value });
+      continue;
+    }
+    if (typeof item.value === 'string') {
+      out.push({ id: id, value: item.value });
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function toModelSelection(raw: object | null | undefined): ModelSelection | null {
   if (raw === undefined || raw === null) {
     return null;
@@ -1775,7 +1821,51 @@ function toModelSelection(raw: object | null | undefined): ModelSelection | null
   if (instanceId.length === 0 || model.length === 0) {
     return null;
   }
+  const options: ProviderOptionSelection[] | undefined = toProviderOptionSelections(wire.options);
+  if (options !== undefined) {
+    return { instanceId: instanceId, model: model, options: options };
+  }
   return { instanceId: instanceId, model: model };
+}
+
+/** iOS deriveReportedModelSelection: active provider thread's nativeMetadata.modelSelection. */
+function deriveReportedModelSelection(
+  projection: RawThreadProjection,
+): ModelSelection | null {
+  const thread: RawAppThread | undefined = projection.thread;
+  if (thread === undefined || thread === null) {
+    return null;
+  }
+  const activeId: string = typeof thread.activeProviderThreadId === 'string'
+    ? thread.activeProviderThreadId.trim()
+    : '';
+  const threadSelection: ModelSelection | null = toModelSelection(thread.modelSelection);
+  const instanceId: string = threadSelection !== null ? threadSelection.instanceId : '';
+  if (activeId.length === 0 || instanceId.length === 0) {
+    return null;
+  }
+  if (!Array.isArray(projection.providerThreads)) {
+    return null;
+  }
+  for (let i: number = 0; i < projection.providerThreads.length; i++) {
+    const candidate: RawProviderThread = projection.providerThreads[i];
+    if (candidate === undefined || candidate === null) {
+      continue;
+    }
+    const id: string = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+    const providerInstanceId: string = typeof candidate.providerInstanceId === 'string'
+      ? candidate.providerInstanceId.trim()
+      : '';
+    if (id !== activeId || providerInstanceId !== instanceId) {
+      continue;
+    }
+    const meta: RawProviderThreadNativeMetadata | null | undefined = candidate.nativeMetadata;
+    if (meta === undefined || meta === null) {
+      return null;
+    }
+    return toModelSelection(meta.modelSelection);
+  }
+  return null;
 }
 
 function normalizeThreadEnvMode(raw: string | null | undefined): string {
@@ -2460,6 +2550,8 @@ export class ThreadStore {
   private optimisticUserIds: string[] = [];
   /** The branch the thread works on, read from the thread projection. */
   private activeThreadBranchValue: string = '';
+  /** Session-reported model options from providerThreads nativeMetadata (iOS reportedSelection). */
+  private activeReportedModelSelection: ModelSelection | null = null;
   /** The number of runs this thread has run. */
   private activeThreadTurnCountValue: number = 0;
   /** True while an older history page is loading, so the UI can show it. */
@@ -2910,6 +3002,7 @@ export class ThreadStore {
     this.checkpointMap.clear();
     this.queuePausedValue = false;
     this.activeThreadBranchValue = '';
+    this.activeReportedModelSelection = null;
     this.activeThreadTurnCountValue = 0;
     this.historyLoadingValue = false;
   }
@@ -3092,6 +3185,14 @@ export class ThreadStore {
       return null;
     }
     return toModelSelection(hint.modelSelection);
+  }
+
+  /**
+   * iOS reportedModelSelection: options the active provider thread last reported.
+   * Composer uses these to fill trait gaps the picker left unset.
+   */
+  reportedModelSelectionForActiveThread(): ModelSelection | null {
+    return this.activeReportedModelSelection;
   }
 
   /** The runtime mode a fresh thread starts with; the last thread's mode or the default. */
@@ -4841,6 +4942,7 @@ export class ThreadStore {
     this.activeThreadBranchValue = typeof projection.thread?.branch === 'string'
       ? projection.thread.branch
       : '';
+    this.activeReportedModelSelection = deriveReportedModelSelection(projection);
     this.activeRunId = null;
     this.activeTurnRunId = null;
     this.runMap.clear();

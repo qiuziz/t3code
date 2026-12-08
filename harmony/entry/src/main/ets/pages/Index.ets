@@ -411,6 +411,7 @@ struct Index {
   // Model catalog and the open thread's own selection, fed to ThreadView's composer.
   @State threadModelOptions: ModelOptionItem[] = [];
   @State threadModelSelection: ModelSelectionPayload | null = null;
+  @State threadReportedModelSelection: ModelSelectionPayload | null = null;
   @State threadRuntimeMode: string = 'full-access';
 
   @State currentBreakpoint: string = 'sm';
@@ -845,6 +846,7 @@ struct Index {
       this.archiveVisible = false;
       this.workspacePage = '';
       this.threadModelSelection = null;
+    this.threadReportedModelSelection = null;
       if (this.recentThreads !== null) {
         this.recentThreads.clear();
       }
@@ -1172,6 +1174,7 @@ struct Index {
     this.canResumeQueue = store.canResumeQueue();
     this.queueCount = store.queueCount();
     this.terminalCommandItems = toTerminalCommandChoices(store.currentThreadCommandItems());
+    this.threadReportedModelSelection = toSelectionPayload(store.reportedModelSelectionForActiveThread());
     if (store.hasCurrentThreadSnapshot()) {
       const messages: ThreadMessage[] = store.messages();
       this.messages = messages;
@@ -1312,6 +1315,7 @@ struct Index {
     this.threadLoading = true;
     this.hasMoreHistory = false;
     this.threadModelSelection = null;
+    this.threadReportedModelSelection = null;
     this.selectedThreadTitle = 'Thread';
     this.selectedThreadProjectId = '';
     this.selectedThreadProjectTitle = '';
@@ -1386,6 +1390,7 @@ struct Index {
       return;
     }
     this.threadModelSelection = toSelectionPayload(store.modelSelectionForThread(threadId));
+    this.threadReportedModelSelection = toSelectionPayload(store.reportedModelSelectionForActiveThread());
     this.threadRuntimeMode = store.runtimeModeForThread(threadId);
     try {
       const options: ModelOption[] = await store.modelOptions();
@@ -2246,6 +2251,17 @@ struct Index {
     this.selectedThreadActiveTerminalId = activeId;
   }
 
+  private async resolveHtmlRenderAttachmentUrl(attachmentId: string, fileName: string): Promise<string | null> {
+    const attachment: ThreadAttachment = {
+      type: 'file',
+      id: attachmentId,
+      name: fileName,
+      mimeType: 'text/html',
+      sizeBytes: 0,
+    };
+    return this.resolveAttachmentUrl(attachment);
+  }
+
   private async resolveAttachmentUrl(attachment: ThreadAttachment): Promise<string | null> {
     const store: FilesStore | null = this.filesStore;
     const baseUrl: string = this.activeEnv?.httpBaseUrl ?? this.serverUrl;
@@ -2883,6 +2899,10 @@ struct Index {
                 modelOptions: this.threadModelOptions,
                 slashItems: this.threadSlashItems,
                 currentModelSelection: this.threadModelSelection,
+                reportedModelSelection: this.threadReportedModelSelection,
+                htmlPreviewHttpBaseUrl: this.activeEnv?.httpBaseUrl ?? this.serverUrl,
+                resolveHtmlAttachmentUrl: (attachmentId: string, fileName: string): Promise<string | null> =>
+                  this.resolveHtmlRenderAttachmentUrl(attachmentId, fileName),
                 runtimeMode: this.threadRuntimeMode,
                 usesLargeControls: this.usesLargeControlsPref,
                 canSteerActiveTurn: this.canSteerActiveTurn,
@@ -3111,6 +3131,10 @@ struct Index {
                 modelOptions: this.threadModelOptions,
                 slashItems: this.threadSlashItems,
                 currentModelSelection: this.threadModelSelection,
+                reportedModelSelection: this.threadReportedModelSelection,
+                htmlPreviewHttpBaseUrl: this.activeEnv?.httpBaseUrl ?? this.serverUrl,
+                resolveHtmlAttachmentUrl: (attachmentId: string, fileName: string): Promise<string | null> =>
+                  this.resolveHtmlRenderAttachmentUrl(attachmentId, fileName),
                 runtimeMode: this.threadRuntimeMode,
                 usesLargeControls: this.usesLargeControlsPref,
                 canSteerActiveTurn: this.canSteerActiveTurn,

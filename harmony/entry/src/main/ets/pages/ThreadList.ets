@@ -703,7 +703,7 @@ export struct ThreadList {
         .fontSize(17)
         .fontWeight(FontWeight.Bold)
         .fontColor(IosTheme.FOREGROUND);
-      Text('Use the compose button to create a thread. Add projects on desktop first if none exist.')
+      Text('Tap compose to start a thread. Create projects on desktop first if the list is empty.')
         .fontSize(13)
         .fontColor(IosTheme.FOREGROUND_MUTED)
         .textAlign(TextAlign.Center);

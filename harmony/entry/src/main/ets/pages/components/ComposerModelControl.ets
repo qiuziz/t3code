@@ -362,7 +362,7 @@ export struct ComposerModelControl {
   @Prop modelOption: ModelOptionItem | null = null;
   @Prop selection: ModelSelectionPayload | null = null;
   /** iOS reportedSelection — session-reported options fill gaps the picker left unset. */
-  @Prop reportedSelection: ModelSelectionPayload | null;
+  @Prop reportedSelection: ModelSelectionPayload | null = null;
   @Prop disabled: boolean = false;
   @Prop usesLargeControls: boolean = false;
   @Prop compactMode: boolean = false;
