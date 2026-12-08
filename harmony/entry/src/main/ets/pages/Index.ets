@@ -354,6 +354,7 @@ struct Index {
   @State terminalCommandItems: TerminalCommandChoice[] = [];
   @State shellSynchronized: boolean = false;
   @State shellHasMore: boolean = false;
+  @State shellOlderSettledCount: number = 0;
   @State threadLoading: boolean = false;
   @State canStopThread: boolean = false;
   @State stopPending: boolean = false;
@@ -813,6 +814,7 @@ struct Index {
       this.hasMoreHistory = false;
       this.shellSynchronized = false;
       this.shellHasMore = false;
+      this.shellOlderSettledCount = 0;
       this.draftVisible = false;
       this.projectPickerVisible = false;
       this.filesVisible = false;
@@ -1081,6 +1083,7 @@ struct Index {
     this.filesWorkspaceRoot = store.currentThreadWorkspaceRoot();
     this.shellSynchronized = synchronized;
     this.shellHasMore = store.hasMoreThreads();
+    this.shellOlderSettledCount = store.olderSettledCount();
     if (this.selectedThreadId.length > 0) {
       const selected: ThreadSummary | null =
         this.findThreadSummary(nextThreads, this.selectedThreadId) ??
@@ -2692,6 +2695,7 @@ struct Index {
           GridCol({ span: { xs: 12, sm: 12, md: 4, lg: 4 } }) {
             ThreadList({
               hasMore: this.shellHasMore,
+                  unloadedSettledCount: this.shellOlderSettledCount,
               pane: 'sidebar',
               onLoadMore: (): void => {
                 this.handleLoadMoreThreads();
@@ -3190,6 +3194,7 @@ struct Index {
             } else {
               ThreadList({
                 hasMore: this.shellHasMore,
+                  unloadedSettledCount: this.shellOlderSettledCount,
                 pane: 'screen',
                 bottomInset: 12,
                 onLoadMore: (): void => {
@@ -3269,6 +3274,7 @@ struct Index {
               Column() {
                 ThreadList({
                   hasMore: this.shellHasMore,
+                  unloadedSettledCount: this.shellOlderSettledCount,
                   pane: 'sidebar',
                   bottomInset: 12,
                   onLoadMore: (): void => {

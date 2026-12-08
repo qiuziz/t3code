@@ -2483,6 +2483,11 @@ export class ThreadStore {
     return this.olderSettledRemaining > 0 && this.olderSettledCursor !== null;
   }
 
+  /** Count of trimmed older settled rows (drives iOS-style Settled (N) when none are loaded yet). */
+  olderSettledCount(): number {
+    return this.olderSettledRemaining;
+  }
+
   /**
    * Reads the next page of older settled threads. The seed snapshot trims them
    * (`omitOlderSettled`), so this is how the list grows past its first page.

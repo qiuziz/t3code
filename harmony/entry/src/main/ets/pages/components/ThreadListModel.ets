@@ -130,6 +130,8 @@ export interface ThreadListBuildInput {
   unsentDrafts?: UnsentTaskDraft[];
   unsentExpanded?: boolean;
   nowMs?: number;
+  /** Older settled rows trimmed from the shell snapshot (iOS Settled (N) count). */
+  unloadedSettledCount?: number;
 }
 
 export interface ThreadListBuildResult {
@@ -1270,10 +1272,16 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
   });
   settled.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
 
+  const unloadedSettledCount: number =
+    input.unloadedSettledCount !== undefined && input.unloadedSettledCount > 0
+      ? input.unloadedSettledCount
+      : 0;
+  // iOS Settled (N) includes trimmed older settled rows still on the server.
+  const settledTotal: number = settled.length + unloadedSettledCount;
   const limitedSettled: ThreadWithMeta[] = settled.length > input.settledLimit
     ? settled.slice(0, input.settledLimit)
     : settled;
-  const hiddenSettledCount: number = Math.max(0, settled.length - limitedSettled.length);
+  const hiddenSettledCount: number = Math.max(0, settledTotal - limitedSettled.length);
 
   const entries: ThreadListEntry[] = [];
 
@@ -1285,7 +1293,7 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
   appendEntries(entries, buildPinnedAndActiveEntries('active', active, input.pane, input.selectedThreadId, nowMs));
   appendEntries(entries, buildShelfEntries('working', working, working.length, input.workingExpanded, 'card', input.pane, input.selectedThreadId, nowMs));
   appendEntries(entries, buildShelfEntries('snoozed', snoozed, snoozed.length, input.snoozedExpanded, 'slim', input.pane, input.selectedThreadId, nowMs));
-  appendEntries(entries, buildShelfEntries('settled', limitedSettled, settled.length, input.settledExpanded, 'slim', input.pane, input.selectedThreadId, nowMs));
+  appendEntries(entries, buildShelfEntries('settled', limitedSettled, settledTotal, input.settledExpanded, 'slim', input.pane, input.selectedThreadId, nowMs));
 
   if (input.settledExpanded && hiddenSettledCount > 0) {
     entries.push({
@@ -1293,7 +1301,7 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
       renderKey: `show-more:${hiddenSettledCount}:${input.settledLimit}`,
       sectionKind: 'settled',
       sectionLabel: 'Settled',
-      sectionCount: settled.length,
+      sectionCount: settledTotal,
       sectionExpanded: true,
       thread: null,
       metadata: null,
@@ -1312,7 +1320,7 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
     totalVisibleThreads: filtered.length,
     totalVisibleUnsent: filteredDrafts.length,
     totalNonArchivedThreads: nonArchivedCount,
-    totalSettled: settled.length,
+    totalSettled: settledTotal,
     hiddenSettledCount: hiddenSettledCount,
   };
 }

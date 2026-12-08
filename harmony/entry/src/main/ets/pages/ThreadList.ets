@@ -59,6 +59,8 @@ struct ThreadSwipeActionTile {
 export struct ThreadList {
   @Prop @Watch('onPropsChanged') threads: ThreadSummary[] = [];
   @Prop hasMore: boolean = false;
+  /** Trimmed older settled count from the shell snapshot (iOS Settled (N)). */
+  @Prop @Watch('onPropsChanged') unloadedSettledCount: number = 0;
   onLoadMore: () => void = (): void => {};
   @Prop @Watch('onPropsChanged') selectedThreadId: string = '';
   @Prop isSynchronized: boolean = false;
@@ -81,7 +83,7 @@ export struct ThreadList {
   @State settledLimit: number = SETTLED_INITIAL_COUNT;
 
   @State unsentExpanded: boolean = true;
-  @State workingExpanded: boolean = true;
+  @State workingExpanded: boolean = false;
   @State snoozedExpanded: boolean = false;
   @State settledExpanded: boolean = false;
 
@@ -149,6 +151,7 @@ export struct ThreadList {
       fallbackHostLabel: this.fallbackHostLabel,
       unsentDrafts: this.unsentDrafts,
       unsentExpanded: this.unsentExpanded,
+      unloadedSettledCount: this.unloadedSettledCount,
     });
     this.totalVisibleThreads = result.totalVisibleThreads;
     this.totalVisibleUnsent = result.totalVisibleUnsent;
@@ -165,6 +168,10 @@ export struct ThreadList {
       this.snoozedExpanded = !this.snoozedExpanded;
     } else if (sectionKind === 'settled') {
       this.settledExpanded = !this.settledExpanded;
+      // Expanding Settled with only trimmed rows must page them in (iOS olderSettledShelf).
+      if (this.settledExpanded && this.hasMore) {
+        this.onLoadMore();
+      }
     }
     this.rebuildListData();
   }
@@ -319,7 +326,7 @@ export struct ThreadList {
     .backgroundColor(this.paneBg());
   }
 
-  /** Brand row: T3 Code BETA on the left, the round search button on the right. */
+  /** Brand row: T3 Code NIGHTLY on the left (iOS Preview stage), the round search button on the right. */
   @Builder
   private BrandHeader() {
     Row({ space: 10 }) {
@@ -333,7 +340,7 @@ export struct ThreadList {
           .fontSize(22)
           .fontWeight(FontWeight.Normal)
           .fontColor(IosTheme.FOREGROUND_MUTED);
-        Text('BETA')
+        Text('NIGHTLY')
           .fontSize(10)
           .fontWeight(FontWeight.Bold)
           .fontColor(IosTheme.FOREGROUND_MUTED)
