@@ -84,6 +84,7 @@ const main = Effect.gen(function* () {
         title,
         body,
         alert: true,
+        // 待 AGC 生效：category 由 AgcPushClient 固定为 IM（获批后可用 WORK/IM，勿 MARKETING）
         testMessage: true,
         data: {
           t3_kind: "smoke",

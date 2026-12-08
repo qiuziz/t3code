@@ -99,6 +99,8 @@ const make = Effect.gen(function* () {
       const notification =
         input.alert
           ? {
+              // 待 AGC 生效：控制台已申请 IM+WORK 自分类（约 3 个工作日）。获批前仍发 IM，
+              // 系统可能降为 MARKETING（无锁屏明文）；获批后保持 IM/WORK，勿用 MARKETING。
               category: "IM",
               title: input.title ?? "T3 Code",
               body: input.body ?? "",
