@@ -1,3 +1,5 @@
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { curves } from '@kit.ArkUI';
 import { formatErrorMessage } from '../model/ViewModels';
 import {
   DiffStore,
@@ -208,6 +210,8 @@ function rowMarker(kind: string): string {
 }
 
 const DIFF_LOAD_TIMEOUT_MS: number = 20000;
+const DIFF_LOG_DOMAIN: number = 0x7A42;
+const DIFF_LOG_TAG: string = 'T3DiffDeadline';
 /** Watchdog tick; keeps UI honest even when reload() re-enters under @Watch storms. */
 const DIFF_LOAD_WATCHDOG_MS: number = 1000;
 const DIFF_TIMEOUT_WORKING: string =
@@ -295,6 +299,25 @@ export struct ThreadDiffView {
   private loadTimeoutMessage: string = DIFF_TIMEOUT_WORKING;
   /** setInterval watchdog id; -1 when idle. Survives reload() churn. */
   private loadWatchdogTimer: number = -1;
+  /**
+   * UI backstop: the Loading StateBlock runs a 20s linear property animation and its onFinish
+   * flips the view to Timed out + Retry. This path does not depend on setTimeout/setInterval,
+   * so it still fires if the JS timer queue is starved or a timer callback fails to repaint.
+   */
+  @State loadingDeadlinePulse: number = 0;
+  /** True once the visible Loading spell passed 20s (watchdog or animation backstop). */
+  @State loadTimedOut: boolean = false;
+  /** Bumped for every new Loading spell; keys the Loading block so its 20s animation restarts. */
+  @State loadSpell: number = 0;
+  /** Spell whose render-side deadline animation was already started (onAppear may repeat). */
+  private animatedSpell: number = -1;
+  /**
+   * True from a user-started load (open / segment / Retry) until that spell shows content.
+   * Device hilog 02:33: the WebSocket drops ("link is down") about every 10s; the pending diff
+   * RPC fails (loading=false) and the reconnect bumps contextKey → reload(false). Keying the
+   * spell on `loading` therefore restarted the 20s clock every ~10s. Key it on this flag instead.
+   */
+  private spellUnresolved: boolean = false;
   /** Last context signature applied — skips no-op @Watch storms from parent rebuilds. */
   private lastContextSignature: string = '';
 
@@ -360,6 +383,19 @@ export struct ThreadDiffView {
     this.reload(true);
   }
 
+  /** Switches the visible Loading spell to Timed out + Retry. Late RPC replies are invalidated. */
+  private markLoadTimedOut(source: string): void {
+    this.clearLoadWatchdog();
+    this.loadStartedAtMs = -1;
+    // Invalidate in-flight RPC so a late reply cannot clear the timeout UI.
+    this.generation++;
+    this.loading = false;
+    this.loadTimedOut = true;
+    this.errorText = reviewErrorText(this.loadTimeoutMessage);
+    this.applyParsedFiles([], false, '', '');
+    hilog.info(DIFF_LOG_DOMAIN, DIFF_LOG_TAG, 'timed out via %{public}s mode=%{public}s', source, this.mode);
+  }
+
   private clearLoadWatchdog(): void {
     if (this.loadWatchdogTimer >= 0) {
       clearInterval(this.loadWatchdogTimer);
@@ -381,20 +417,18 @@ export struct ThreadDiffView {
       return;
     }
     this.loadWatchdogTimer = setInterval((): void => {
+      const elapsed: number = this.loadStartedAtMs < 0 ? -1 : Date.now() - this.loadStartedAtMs;
+      hilog.info(DIFF_LOG_DOMAIN, DIFF_LOG_TAG,
+        'watchdog tick mode=%{public}s loading=%{public}s elapsedMs=%{public}d',
+        this.mode, `${this.loading}`, elapsed);
       if (!this.loading || this.loadStartedAtMs < 0) {
         this.clearLoadWatchdog();
         return;
       }
-      if (Date.now() - this.loadStartedAtMs < DIFF_LOAD_TIMEOUT_MS) {
+      if (elapsed < DIFF_LOAD_TIMEOUT_MS) {
         return;
       }
-      this.clearLoadWatchdog();
-      this.loadStartedAtMs = -1;
-      // Invalidate in-flight RPC so a late reply cannot clear the timeout UI.
-      this.generation++;
-      this.loading = false;
-      this.errorText = reviewErrorText(this.loadTimeoutMessage);
-      this.applyParsedFiles([], false, '', '');
+      this.markLoadTimedOut('watchdog');
     }, DIFF_LOAD_WATCHDOG_MS);
   }
 
@@ -414,12 +448,28 @@ export struct ThreadDiffView {
       return;
     }
 
-    // Drop stale Working Tree rows so Branch always shows Loading/Error StateBlock.
-    this.applyParsedFiles([], false, '', '');
-    this.incomplete = false;
-    this.loading = true;
-    this.errorText = '';
+    // A context-driven reload (@Watch) while this spell is already Loading or Timed out must not
+    // restart the visible 20s clock or flip Timed out back to Loading.
+    const keepSpell: boolean = !resetDeadline && (this.spellUnresolved || this.loading || this.loadTimedOut);
+    if (!keepSpell) {
+      this.spellUnresolved = true;
+      // Drop stale Working Tree rows so Branch always shows Loading/Error StateBlock.
+      this.applyParsedFiles([], false, '', '');
+      this.incomplete = false;
+      this.loading = true;
+      this.loadTimedOut = false;
+      this.loadingDeadlinePulse = 0;
+      this.loadSpell++;
+      this.errorText = '';
+    } else if (!this.loadTimedOut && !this.loading) {
+      // Unresolved spell whose request died (e.g. socket drop): show Loading again, same clock.
+      this.loading = true;
+    }
+    hilog.info(DIFF_LOG_DOMAIN, DIFF_LOG_TAG,
+      'reload resetDeadline=%{public}s keepSpell=%{public}s spell=%{public}d mode=%{public}s',
+      `${resetDeadline}`, `${keepSpell}`, this.loadSpell, this.mode);
     const mode: ReviewMode = this.mode;
+    let requestFailed: boolean = false;
     this.armLoadWatchdog(
       mode === 'thread' ? DIFF_TIMEOUT_THREAD : DIFF_TIMEOUT_WORKING,
       resetDeadline,
@@ -485,17 +535,30 @@ export struct ThreadDiffView {
       this.loadStartedAtMs = -1;
       this.applyParsedFiles(files, truncated, headRef, baseRef);
       this.incomplete = incomplete;
+      this.loadTimedOut = false;
+      this.errorText = '';
+      this.spellUnresolved = false;
+      requestFailed = false;
     } catch (caught) {
       if (generation !== this.generation) {
         return;
       }
-      this.clearLoadWatchdog();
-      this.loadStartedAtMs = -1;
+      requestFailed = true;
       this.errorText = reviewErrorText(formatErrorMessage(caught as Object));
       this.applyParsedFiles([], false, '', '');
+      // Keep the wall clock while this visible spell is unresolved (reconnect failures).
+      if (!this.spellUnresolved) {
+        this.clearLoadWatchdog();
+        this.loadStartedAtMs = -1;
+      }
+      hilog.info(DIFF_LOG_DOMAIN, DIFF_LOG_TAG,
+        'request failed spellUnresolved=%{public}s mode=%{public}s error=%{public}s',
+        `${this.spellUnresolved}`, this.mode, this.errorText);
     } finally {
       if (generation === this.generation) {
-        this.loading = false;
+        // A failed request inside an unresolved spell keeps the Loading block mounted so the
+        // render-side 20s deadline is not restarted by a remount; watchdog/animation flip it.
+        this.loading = requestFailed && this.spellUnresolved && !this.loadTimedOut;
       }
     }
   }
@@ -621,45 +684,6 @@ export struct ThreadDiffView {
   }
 
   @Builder
-  private Segment(label: string, value: string, selected: boolean, enabled: boolean) {
-    Text(label)
-      .fontSize(12)
-      .fontWeight(selected ? FontWeight.Bold : FontWeight.Medium)
-      .fontColor(enabled
-        ? (selected ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
-        : IosTheme.FOREGROUND_TERTIARY)
-      .opacity(enabled ? 1 : 0.45)
-      .layoutWeight(1)
-      .height(28)
-      .textAlign(TextAlign.Center)
-      .borderRadius(7)
-      .backgroundColor(selected ? IosTheme.CARD_BG : Color.Transparent)
-      .maxLines(1)
-      .accessibilityText(label)
-      .onClick((): void => {
-        if (!enabled) {
-          return;
-        }
-        this.switchMode(normalizeMode(value));
-      });
-  }
-
-  @Builder
-  private SegmentBar() {
-    Row({ space: 2 }) {
-      this.Segment('Working Tree', 'working-tree', this.mode === 'working-tree', true);
-      this.Segment('Branch', 'branch', this.mode === 'branch', true);
-      this.Segment('Thread', 'thread', this.mode === 'thread', this.canUseThreadMode());
-    }
-    .width('100%')
-    .height(32)
-    .padding(2)
-    .borderRadius(9)
-    .backgroundColor(segmentTrackBg())
-    .margin({ left: 16, right: 16, bottom: 8 });
-  }
-
-  @Builder
   private FileChipBar() {
     if (this.fileCount <= 1) {
       // Single-file diffs do not need a jump strip.
@@ -733,6 +757,106 @@ export struct ThreadDiffView {
       .fontColor(tone)
       .width('100%')
       .padding({ left: 16, right: 16, top: 8, bottom: 8 });
+  }
+
+  /**
+   * Loading StateBlock whose deadline is drawn by the render pipeline, not by JS timers.
+   * Both copies (Loading / Timed out) are stacked in fixed-height slots. A 20s explicit
+   * animation with a one-step end curve keeps the Timed out copy transparent until 20s and
+   * then flips it on; the frame is committed by the render service, so no setTimeout,
+   * setInterval or animation onFinish callback has to run on the JS thread for the text to
+   * change. Retry is always visible underneath.
+   */
+  @Builder
+  private LoadingDeadlineBlock() {
+    Column({ space: 8 }) {
+      Stack() {
+        Column({ space: 8 }) {
+          LoadingProgress()
+            .width(24)
+            .height(24)
+            .color(IosTheme.FOREGROUND_MUTED);
+          Text('Loading diff')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(IosTheme.FOREGROUND)
+            .textAlign(TextAlign.Center);
+          Text('Fetching changes from the host…')
+            .fontSize(12)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .textAlign(TextAlign.Center);
+        }
+        .justifyContent(FlexAlign.Center)
+        .opacity(1 - this.loadingDeadlinePulse);
+
+        Column({ space: 8 }) {
+          Text('Timed out loading diff')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(IosTheme.DANGER_FG)
+            .textAlign(TextAlign.Center);
+          Text(DIFF_TIMEOUT_WORKING)
+            .fontSize(12)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .textAlign(TextAlign.Center);
+        }
+        .justifyContent(FlexAlign.Center)
+        .opacity(this.loadingDeadlinePulse);
+      }
+      .width('100%')
+      .height(96);
+
+      Button('Retry')
+        .height(32)
+        .fontSize(12)
+        .backgroundColor(IosTheme.ROW_HOVER_BG)
+        .fontColor(IosTheme.FOREGROUND)
+        .accessibilityText('Retry loading diff')
+        .onClick((): void => {
+          this.reload();
+        });
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .justifyContent(FlexAlign.Center)
+    .padding(24)
+    .onAppear((): void => {
+      this.runLoadingDeadlineAnimation(this.loadSpell);
+    });
+  }
+
+  /**
+   * Explicit render-side deadline. Target value 1 is set inside the animation closure; the
+   * step-end curve holds the displayed opacity at 0 for the whole 20s and jumps at the end.
+   * onFinish only syncs @State for the error branch / hilog; the visible flip does not need it.
+   */
+  private runLoadingDeadlineAnimation(spell: number): void {
+    if (spell !== this.loadSpell || this.animatedSpell === spell) {
+      return;
+    }
+    this.animatedSpell = spell;
+    const elapsed: number = this.loadStartedAtMs < 0 ? 0 : Date.now() - this.loadStartedAtMs;
+    const remaining: number = Math.max(0, DIFF_LOAD_TIMEOUT_MS - elapsed);
+    hilog.info(DIFF_LOG_DOMAIN, DIFF_LOG_TAG,
+      'animation deadline armed spell=%{public}d remainingMs=%{public}d mode=%{public}s',
+      spell, remaining, this.mode);
+    this.getUIContext().animateTo({
+      duration: remaining,
+      curve: curves.stepsCurve(1, true),
+      onFinish: (): void => {
+        hilog.info(DIFF_LOG_DOMAIN, DIFF_LOG_TAG,
+          'animation deadline finished spell=%{public}d current=%{public}d loading=%{public}s timedOut=%{public}s mode=%{public}s',
+          spell, this.loadSpell, `${this.loading}`, `${this.loadTimedOut}`, this.mode);
+        if (spell !== this.loadSpell) {
+          return;
+        }
+        if (this.loading && !this.loadTimedOut) {
+          this.markLoadTimedOut('animation');
+        }
+      },
+    }, (): void => {
+      this.loadingDeadlinePulse = 1;
+    });
   }
 
   @Builder
@@ -873,16 +997,81 @@ export struct ThreadDiffView {
   build() {
     Column() {
       this.HeaderBar();
-      this.SegmentBar();
+      // QA 0.1.19: subtitle turned `main` (mode = branch) while the Working Tree segment stayed
+      // highlighted. The old `Segment(...)` @Builder took four by-value params; ArkUI does not
+      // refresh a by-value @Builder when the state behind its params changes. Inline + direct
+      // `this.mode` reads, keyed by mode so the highlight is rebuilt on every switch.
+      Row({ space: 2 }) {
+        Text('Working Tree')
+          .fontSize(12)
+          .fontWeight(this.mode === 'working-tree' ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(this.mode === 'working-tree' ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
+          .layoutWeight(1)
+          .height(28)
+          .textAlign(TextAlign.Center)
+          .borderRadius(7)
+          .backgroundColor(this.mode === 'working-tree' ? IosTheme.CARD_BG : Color.Transparent)
+          .maxLines(1)
+          .accessibilityText(this.mode === 'working-tree' ? 'Working Tree, selected' : 'Working Tree')
+          .key(`diff-seg-working-tree-${this.mode}`)
+          .onClick((): void => {
+            this.switchMode('working-tree');
+          });
+        Text('Branch')
+          .fontSize(12)
+          .fontWeight(this.mode === 'branch' ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(this.mode === 'branch' ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
+          .layoutWeight(1)
+          .height(28)
+          .textAlign(TextAlign.Center)
+          .borderRadius(7)
+          .backgroundColor(this.mode === 'branch' ? IosTheme.CARD_BG : Color.Transparent)
+          .maxLines(1)
+          .accessibilityText(this.mode === 'branch' ? 'Branch, selected' : 'Branch')
+          .key(`diff-seg-branch-${this.mode}`)
+          .onClick((): void => {
+            this.switchMode('branch');
+          });
+        Text('Thread')
+          .fontSize(12)
+          .fontWeight(this.mode === 'thread' ? FontWeight.Bold : FontWeight.Medium)
+          .fontColor(!this.canUseThreadMode()
+            ? IosTheme.FOREGROUND_TERTIARY
+            : (this.mode === 'thread' ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED))
+          .opacity(this.canUseThreadMode() ? 1 : 0.45)
+          .layoutWeight(1)
+          .height(28)
+          .textAlign(TextAlign.Center)
+          .borderRadius(7)
+          .backgroundColor(this.mode === 'thread' ? IosTheme.CARD_BG : Color.Transparent)
+          .maxLines(1)
+          .accessibilityText(this.mode === 'thread' ? 'Thread, selected' : 'Thread')
+          .key(`diff-seg-thread-${this.mode}`)
+          .onClick((): void => {
+            if (this.canUseThreadMode()) {
+              this.switchMode('thread');
+            }
+          });
+      }
+      .width('100%')
+      .height(32)
+      .padding(2)
+      .borderRadius(9)
+      .backgroundColor(segmentTrackBg())
+      .margin({ left: 16, right: 16, bottom: 8 });
       Divider()
         .strokeWidth('1px')
         .color(IosTheme.BORDER_SUBTLE);
 
       // Error wins over leftover rows; Loading wins while in-flight (rows cleared on reload).
       if (!this.loading && this.errorText.length > 0) {
-        this.StateBlock('Review unavailable', this.errorText, true);
+        if (this.loadTimedOut) {
+          this.StateBlock('Timed out loading diff', this.errorText, true);
+        } else {
+          this.StateBlock('Review unavailable', this.errorText, true);
+        }
       } else if (this.loading) {
-        this.StateBlock('Loading diff', 'Fetching changes from the host…', false);
+        this.LoadingDeadlineBlock();
       } else if (this.rowCount === 0) {
         this.StateBlock(
           'No changes',
