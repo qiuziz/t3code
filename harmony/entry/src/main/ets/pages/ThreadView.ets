@@ -1374,8 +1374,9 @@ export struct ThreadView {
           });
         }
 
-        // Always mounted: dictation keeps its engine and the draft owner stable.
-        if (!this.isComposerExpanded() || this.voiceActive) {
+        // Duo compact composer has no idle mic; keep the control only while dictation is active
+        // (also covers expanded→voice so the draft owner stays mounted).
+        if (this.voiceActive) {
           Row() {
             VoiceInputButton({
               ownerKey: this.voiceOwnerKey(),
@@ -1396,7 +1397,7 @@ export struct ThreadView {
               },
             });
           }
-          .layoutWeight(this.voiceActive ? 1 : 0);
+          .layoutWeight(1);
         }
 
         if ((!this.voiceActive || this.computeActionState().kind === 'stop') &&

@@ -375,7 +375,7 @@ export struct ModelPickerSheet {
 
   build() {
     Column() {
-      // Top navigation bar: Close + Title + Filters + Save/Done
+      // Duo/iOS AppBar: Close + Title + filter icon menu + Save/Done (check when idle)
       Row({ space: 8 }) {
         Row() {
           Text('✕')
@@ -401,60 +401,46 @@ export struct ModelPickerSheet {
           .maxLines(1);
 
         Row() {
-          Text('Filter')
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.hasCustomFilter() ? IosTheme.PRIMARY : IosTheme.FOREGROUND);
+          SymbolGlyph($r('sys.symbol.line_3_horizontal'))
+            .fontSize(16)
+            .fontColor([this.hasCustomFilter() ? IosTheme.PRIMARY : IosTheme.FOREGROUND]);
         }
+        .width(34)
         .height(34)
-        .padding({ left: 10, right: 10 })
         .borderRadius(17)
         .backgroundColor(this.hasCustomFilter() ? '#E0E6F7' : IosTheme.ROW_HOVER_BG)
         .justifyContent(FlexAlign.Center)
         .bindMenu(this.buildFiltersMenu());
 
-        Button(this.hasPendingChanges() ? 'Save' : 'Done')
+        if (this.hasPendingChanges()) {
+          Button('Save')
+            .height(34)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .backgroundColor(IosTheme.PRIMARY)
+            .fontColor(IosTheme.PRIMARY_FOREGROUND)
+            .borderRadius(17)
+            .onClick(() => {
+              this.commitAndClose();
+            });
+        } else {
+          Row() {
+            SymbolGlyph($r('sys.symbol.checkmark_circle'))
+              .fontSize(16)
+              .fontColor([IosTheme.FOREGROUND]);
+          }
+          .width(34)
           .height(34)
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .backgroundColor(this.hasPendingChanges() ? IosTheme.PRIMARY : IosTheme.ROW_HOVER_BG)
-          .fontColor(this.hasPendingChanges() ? IosTheme.PRIMARY_FOREGROUND : IosTheme.FOREGROUND)
           .borderRadius(17)
+          .backgroundColor(IosTheme.ROW_HOVER_BG)
+          .justifyContent(FlexAlign.Center)
           .onClick(() => {
             this.commitAndClose();
           });
-      }
-      .width('100%')
-      .padding({ left: 16, right: 16, top: 12, bottom: 8 });
-
-      // Search input: Find a model
-      Row({ space: 8 }) {
-        TextInput({ placeholder: 'Find a model', text: $$this.searchQuery })
-          .layoutWeight(1)
-          .height(38)
-          .fontSize(14)
-          .fontColor(IosTheme.FOREGROUND)
-          .placeholderColor(IosTheme.FOREGROUND_MUTED)
-          .backgroundColor(Color.Transparent)
-          .onChange((value: string) => {
-            this.searchQuery = value;
-          });
-
-        if (this.searchQuery.length > 0) {
-          Text('✕')
-            .fontSize(12)
-            .fontColor(IosTheme.FOREGROUND_MUTED)
-            .padding(6)
-            .onClick(() => {
-              this.searchQuery = '';
-            });
         }
       }
       .width('100%')
-      .padding({ left: 12, right: 8 })
-      .margin({ left: 16, right: 16, bottom: 8 })
-      .borderRadius(12)
-      .backgroundColor(ComposerTokens.GROUPED_CARD_BG);
+      .padding({ left: 16, right: 16, top: 12, bottom: 8 });
 
       Scroll() {
         Column({ space: 12 }) {
@@ -717,6 +703,39 @@ export struct ModelPickerSheet {
       .layoutWeight(1)
       .width('100%')
       .scrollBar(BarState.Off);
+
+      // Duo AppBar search (inline) sits under the list — Find a model
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.magnifyingglass'))
+          .fontSize(14)
+          .fontColor([IosTheme.FOREGROUND_MUTED])
+          .margin({ left: 4 });
+        TextInput({ placeholder: 'Find a model', text: $$this.searchQuery })
+          .layoutWeight(1)
+          .height(38)
+          .fontSize(14)
+          .fontColor(IosTheme.FOREGROUND)
+          .placeholderColor(IosTheme.FOREGROUND_MUTED)
+          .backgroundColor(Color.Transparent)
+          .onChange((value: string) => {
+            this.searchQuery = value;
+          });
+
+        if (this.searchQuery.length > 0) {
+          Text('✕')
+            .fontSize(12)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .padding(6)
+            .onClick(() => {
+              this.searchQuery = '';
+            });
+        }
+      }
+      .width('100%')
+      .padding({ left: 12, right: 8 })
+      .margin({ left: 16, right: 16, top: 4, bottom: 12 })
+      .borderRadius(12)
+      .backgroundColor(ComposerTokens.GROUPED_CARD_BG);
     }
     .width('100%')
     .height('100%')

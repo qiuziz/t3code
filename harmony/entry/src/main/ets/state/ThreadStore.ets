@@ -11,6 +11,7 @@ import {
 import { randomUuidV4 } from '../net/Crypto';
 import { formatErrorMessage } from '../model/ViewModels';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { notifyRunCompletedIfBackgrounded } from '../push/CompletionNotifier';
 
 const METHOD_SUBSCRIBE_SHELL: string = 'orchestration.subscribeShell';
 const METHOD_SUBSCRIBE_THREAD: string = 'orchestration.subscribeThread';
@@ -1241,6 +1242,24 @@ const INTERRUPTIBLE_RUN_STATUSES: string[] = ['preparing', 'starting', 'running'
 function isWorkingRunStatus(status: string): boolean {
   return WORKING_RUN_STATUSES.indexOf(status) >= 0;
 }
+
+/** List-row working states used for background completion alerts. */
+const COMPLETION_WORKING_STATUSES: string[] = ['preparing', 'queued', 'starting', 'running', 'waiting'];
+
+function threadSummaryLooksWorking(summary: ThreadSummary): boolean {
+  if (COMPLETION_WORKING_STATUSES.indexOf(summary.runtimeStatus) >= 0) {
+    return true;
+  }
+  if (COMPLETION_WORKING_STATUSES.indexOf(summary.latestRunStatus) >= 0) {
+    return true;
+  }
+  if (COMPLETION_WORKING_STATUSES.indexOf(summary.status) >= 0) {
+    return true;
+  }
+  return false;
+}
+
+
 
 /** The run a Stop may target; a queued seat never is one, and neither is a waiting run. */
 function isInterruptibleRunStatus(status: string): boolean {
@@ -4500,11 +4519,18 @@ export class ThreadStore {
       this.archivedThreadMap.set(summary.id, summary);
       return removed;
     }
+    const previous: ThreadSummary | undefined = this.threadMap.get(summary.id);
+    const wasWorking: boolean = previous !== undefined && threadSummaryLooksWorking(previous);
     this.archivedThreadMap.delete(summary.id);
     this.threadMap.set(summary.id, summary);
     if (this.activeThreadId === summary.id && this.activeRunId === null) {
       // The live run owns the status while it works; the list row only fills the gaps.
       this.activeThreadStatusValue = normalizeThreadDisplayStatus(summary.status);
+    }
+    if (wasWorking && !threadSummaryLooksWorking(summary)) {
+      notifyRunCompletedIfBackgrounded(summary.id, summary.title, summary.latestRunStatus.length > 0
+        ? summary.latestRunStatus
+        : summary.status);
     }
     return true;
   }
@@ -5050,6 +5076,10 @@ export class ThreadStore {
           this.activeThreadStatusValue = normalizeThreadDisplayStatus(run.status);
           this.stopPendingValue = false;
           this.stopPendingRunId = '';
+          if (this.activeThreadId !== null && this.activeThreadId.length > 0) {
+            const activeTitle: string = this.resolveActiveThreadTitle();
+            notifyRunCompletedIfBackgrounded(this.activeThreadId, activeTitle, run.status);
+          }
         } else if (this.activeRunId === null) {
           this.stopPendingValue = false;
           this.stopPendingRunId = '';
