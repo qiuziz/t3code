@@ -9,12 +9,53 @@ export const SYSTEM_DARK_KEY: string = 't3SystemDark';
 export const APPEARANCE_EPOCH_KEY: string = 't3AppearanceEpoch';
 export const APPEARANCE_DARK_KEY: string = 't3AppearanceDark';
 
+export const THEME_ACCENT_KEY: string = 't3ThemeAccent';
+
+/** Accent palettes — incremental multi-theme until full uniwind theme packs land. */
+export type ThemeAccentId = 't3-code' | 'indigo' | 'emerald' | 'amber' | 'rose';
+
+export interface ThemeAccentOption {
+  id: ThemeAccentId;
+  label: string;
+  lightPrimary: string;
+  darkPrimary: string;
+}
+
+export const THEME_ACCENT_OPTIONS: ThemeAccentOption[] = [
+  { id: 't3-code', label: 'T3 Code', lightPrimary: '#1B4ED8', darkPrimary: '#346BF1' },
+  { id: 'indigo', label: 'Indigo', lightPrimary: '#4F46E5', darkPrimary: '#818CF8' },
+  { id: 'emerald', label: 'Emerald', lightPrimary: '#047857', darkPrimary: '#34D399' },
+  { id: 'amber', label: 'Amber', lightPrimary: '#B45309', darkPrimary: '#FBBF24' },
+  { id: 'rose', label: 'Rose', lightPrimary: '#E11D48', darkPrimary: '#FB7185' },
+];
+
+export function readStoredThemeAccent(): ThemeAccentId {
+  const stored: string | undefined = AppStorage.get<string>(THEME_ACCENT_KEY);
+  for (let i: number = 0; i < THEME_ACCENT_OPTIONS.length; i++) {
+    if (THEME_ACCENT_OPTIONS[i].id === stored) {
+      return THEME_ACCENT_OPTIONS[i].id;
+    }
+  }
+  return 't3-code';
+}
+
+export function themeAccentOption(id: ThemeAccentId): ThemeAccentOption {
+  for (let i: number = 0; i < THEME_ACCENT_OPTIONS.length; i++) {
+    if (THEME_ACCENT_OPTIONS[i].id === id) {
+      return THEME_ACCENT_OPTIONS[i];
+    }
+  }
+  return THEME_ACCENT_OPTIONS[0];
+}
+
+
 /**
  * Must run before the first readStoredColorScheme() so AppStorage survives process death.
  * Mirrors mobile preferences persistence for appearance.
  */
 export function installAppearancePreferencePersistence(): void {
   PersistentStorage.persistProp(COLOR_SCHEME_KEY, 'system');
+  PersistentStorage.persistProp(THEME_ACCENT_KEY, 't3-code');
 }
 
 export function readStoredColorScheme(): IosColorScheme {
@@ -50,6 +91,9 @@ export function applyAppearanceTokens(scheme: IosColorScheme): void {
   IosTheme.applyScheme(dark);
   SettingsTheme.applyScheme(dark);
   ComposerTokens.applyScheme(dark);
+  const accent: ThemeAccentOption = themeAccentOption(readStoredThemeAccent());
+  IosTheme.PRIMARY = dark ? accent.darkPrimary : accent.lightPrimary;
+  IosTheme.PRIMARY_FOREGROUND = '#FFFFFF';
   AppStorage.setOrCreate<boolean>(APPEARANCE_DARK_KEY, dark);
 }
 
@@ -71,6 +115,12 @@ export function applyApplicationColorMode(
 export function persistColorScheme(scheme: IosColorScheme): void {
   AppStorage.setOrCreate<string>(COLOR_SCHEME_KEY, scheme);
   applyAppearanceTokens(scheme);
+}
+
+export function persistThemeAccent(accentId: ThemeAccentId): void {
+  AppStorage.setOrCreate<string>(THEME_ACCENT_KEY, accentId);
+  applyAppearanceTokens(readStoredColorScheme());
+  bumpAppearanceEpoch();
 }
 
 export function bumpAppearanceEpoch(): void {

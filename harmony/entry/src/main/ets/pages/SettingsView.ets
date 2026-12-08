@@ -58,7 +58,12 @@ import {
   applyApplicationColorMode,
   bumpAppearanceEpoch,
   persistColorScheme,
+  persistThemeAccent,
   readStoredColorScheme,
+  readStoredThemeAccent,
+  THEME_ACCENT_OPTIONS,
+  ThemeAccentId,
+  ThemeAccentOption,
 } from './components/AppearancePrefs';
 import { common } from '@kit.AbilityKit';
 import { IosColorScheme } from './components/IosTheme';
@@ -185,6 +190,7 @@ export struct SettingsView {
   @State prQaFixture: boolean = false;
   @State pushTokenQaExport: string = '';
   @StorageLink('t3AppearanceDark') appearanceDark: boolean = false;
+  @StorageLink('t3ThemeAccent') themeAccentId: string = 't3-code';
 
   onSwitchConnection: () => void = (): void => {};
   onSelectSavedEnvironment: (environmentId: string) => void =
@@ -1223,6 +1229,27 @@ export struct SettingsView {
       });
   }
 
+  private setThemeAccentPreference(accentId: ThemeAccentId): void {
+    this.themeAccentId = accentId;
+    persistThemeAccent(accentId);
+  }
+
+  @Builder
+  AccentChip(opt: ThemeAccentOption) {
+    Button(opt.label)
+      .fontSize(13)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.themeAccentId === opt.id ? IosTheme.PRIMARY_FOREGROUND : IosTheme.FOREGROUND)
+      .backgroundColor(this.themeAccentId === opt.id ? IosTheme.PRIMARY : SettingsTheme.GROUPED_CARD_BG)
+      .borderRadius(10)
+      .height(36)
+      .padding({ left: 12, right: 12 })
+      .margin({ right: 8, bottom: 8 })
+      .onClick((): void => {
+        this.setThemeAccentPreference(opt.id);
+      });
+  }
+
   @Builder
   private AppearanceBody() {
     Scroll() {
@@ -1236,6 +1263,23 @@ export struct SettingsView {
           }
           .width('100%')
           .padding({ left: 4, right: 4, bottom: 8 });
+        }
+        .width('100%');
+
+        Column({ space: 0 }) {
+          SettingsSectionTitle({ title: 'Accent' });
+          Row({ space: 0 }) {
+            ForEach(THEME_ACCENT_OPTIONS, (opt: ThemeAccentOption) => {
+              this.AccentChip(opt);
+            }, (opt: ThemeAccentOption): string => opt.id);
+          }
+          .width('100%')
+          .padding({ left: 4, right: 4, bottom: 8 });
+          Text('Accent remints primary actions. Full multi-theme packs (per-surface tokens) still pending.')
+            .fontSize(12)
+            .fontColor(IosTheme.FOREGROUND_TERTIARY)
+            .width('100%')
+            .padding({ left: 4, right: 4, bottom: 8 });
         }
         .width('100%');
 
