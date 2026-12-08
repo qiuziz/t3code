@@ -1010,7 +1010,7 @@ struct Index {
       ptyStore.onChange(ptyHandler);
       this.attachmentUploadStore = api !== undefined ? AttachmentUploadStore.create(socket.client, api) : null;
       this.usageStore = new UsageStore(socket.client);
-      this.pullRequestsStore = new PullRequestsStore(socket.client);
+      this.pullRequestsStore = new PullRequestsStore(socket.client, api !== undefined ? api : null);
       this.connectionEpoch += 1;
       this.bindThreadStore(store);
 
@@ -3578,8 +3578,9 @@ struct Index {
               .backgroundColor(IosTheme.DRAWER_BG)
               .shadow({ radius: 18, color: '#33000000', offsetX: 2, offsetY: 0 })
               .zIndex(20)
-              // priorityGesture beats List swipeAction so left-dismiss still works over rows
-              // (QA 0.1.13: plain .gesture was swallowed; overlay tap still closed).
+              // Left-pan dismiss on the drawer chrome. Row swipeAction is omitted while
+              // pane==='sidebar' (see ThreadList.swipeActionsEnabled) — priorityGesture alone
+              // lost to List swipeAction on device (QA 0.1.16).
               .priorityGesture(
                 PanGesture({ direction: PanDirection.Left, distance: 12 })
                   .onActionEnd((event: GestureEvent) => {

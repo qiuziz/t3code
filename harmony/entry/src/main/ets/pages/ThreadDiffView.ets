@@ -208,8 +208,19 @@ function rowMarker(kind: string): string {
 }
 
 const DIFF_LOAD_TIMEOUT_MS: number = 20000;
+const DIFF_TIMEOUT_WORKING: string =
+  'Timed out loading diff. If the host is reconnecting, wait and tap Retry.';
+const DIFF_TIMEOUT_THREAD: string =
+  'Timed out loading thread diff. Check the connection and tap Retry.';
 
-/** Same settle pattern as ThreadStore.requestWithTimeout — avoid infinite Loading diff. */
+/**
+ * Promise race kept as a secondary cancel signal for the await path.
+ * QA 0.1.16: Loading stayed ≥55s with no Retry — root cause was the timeout only
+ * rejected a Promise; if `reload()` generation churned (segment taps / @Watch) the
+ * reject was swallowed by `if (generation !== this.generation) return` while a new
+ * load reset `loading=true`. The component now also arms a wall-clock timer that
+ * writes error/loading @State directly (see `armLoadDeadline`).
+ */
 function withTimeoutObject(promise: Promise<object>, ms: number, message: string): Promise<object> {
   return new Promise<object>((resolve: (value: object) => void, reject: (reason: Object) => void) => {
     let settled: boolean = false;
@@ -278,6 +289,10 @@ export struct ThreadDiffView {
   private parsedFiles: ParsedDiffFile[] = [];
   private revision: number = 0;
   private generation: number = 0;
+  /** Wall-clock deadline for the in-flight reload; -1 when idle. */
+  private loadDeadlineTimer: number = -1;
+  /** Last context signature applied — skips no-op @Watch storms from parent rebuilds. */
+  private lastContextSignature: string = '';
 
   aboutToAppear(): void {
     this.registerBackHandler((): boolean => this.handleInnerBack());
@@ -285,11 +300,14 @@ export struct ThreadDiffView {
     if (this.mode === 'thread' && this.turnCount <= 0) {
       this.mode = 'working-tree';
     }
+    this.lastContextSignature =
+      `${this.cwd}|${this.threadId}|${this.contextKey}|${this.branchName}|${this.turnCount}`;
     this.reload();
   }
 
   aboutToDisappear(): void {
     this.registerBackHandler(null);
+    this.clearLoadDeadline();
     this.generation++;
   }
 
@@ -302,6 +320,12 @@ export struct ThreadDiffView {
   }
 
   onContextChanged(): void {
+    const signature: string =
+      `${this.cwd}|${this.threadId}|${this.contextKey}|${this.branchName}|${this.turnCount}`;
+    if (signature === this.lastContextSignature) {
+      return;
+    }
+    this.lastContextSignature = signature;
     this.selectedFile = '';
     this.headRef = '';
     this.baseRef = '';
@@ -329,6 +353,32 @@ export struct ThreadDiffView {
     this.reload();
   }
 
+  private clearLoadDeadline(): void {
+    if (this.loadDeadlineTimer >= 0) {
+      clearTimeout(this.loadDeadlineTimer);
+      this.loadDeadlineTimer = -1;
+    }
+  }
+
+  /**
+   * Forces the error+Retry UI even when an in-flight Promise reject is swallowed by a
+   * newer `generation` (segment switches / prop watches). Bumps generation so a late
+   * RPC reply cannot clear the timeout error.
+   */
+  private armLoadDeadline(generation: number, message: string): void {
+    this.clearLoadDeadline();
+    this.loadDeadlineTimer = setTimeout((): void => {
+      this.loadDeadlineTimer = -1;
+      if (generation !== this.generation) {
+        return;
+      }
+      this.generation++;
+      this.loading = false;
+      this.errorText = reviewErrorText(message);
+      this.applyParsedFiles([], false, '', '');
+    }, DIFF_LOAD_TIMEOUT_MS);
+  }
+
   private async reload(): Promise<void> {
     this.generation++;
     const generation: number = this.generation;
@@ -337,6 +387,7 @@ export struct ThreadDiffView {
     const normalizedThreadId: string = this.threadId.trim();
 
     if (store === null || normalizedCwd.length === 0) {
+      this.clearLoadDeadline();
       this.loading = false;
       this.errorText = 'This thread does not have a workspace folder to review.';
       this.applyParsedFiles([], false, '', '');
@@ -346,6 +397,10 @@ export struct ThreadDiffView {
     this.loading = true;
     this.errorText = '';
     const mode: ReviewMode = this.mode;
+    this.armLoadDeadline(
+      generation,
+      mode === 'thread' ? DIFF_TIMEOUT_THREAD : DIFF_TIMEOUT_WORKING,
+    );
     try {
       let files: ParsedDiffFile[] = [];
       let truncated: boolean = false;
@@ -403,12 +458,14 @@ export struct ThreadDiffView {
       if (generation !== this.generation) {
         return;
       }
+      this.clearLoadDeadline();
       this.applyParsedFiles(files, truncated, headRef, baseRef);
       this.incomplete = incomplete;
     } catch (caught) {
       if (generation !== this.generation) {
         return;
       }
+      this.clearLoadDeadline();
       this.errorText = reviewErrorText(formatErrorMessage(caught as Object));
       this.applyParsedFiles([], false, '', '');
     } finally {

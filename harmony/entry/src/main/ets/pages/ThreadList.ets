@@ -130,6 +130,12 @@ export struct ThreadList {
   onDeleteThread: (threadId: string) => void = (_threadId: string): void => {};
 
   aboutToAppear(): void {
+    if (!this.swipeActionsEnabled()) {
+      try {
+        this.listScroller.closeAllSwipeActions();
+      } catch (_caught) {
+      }
+    }
     this.rebuildListData();
   }
 
@@ -217,6 +223,17 @@ export struct ThreadList {
 
   private swipeActionWidth(): number {
     return this.pane === 'sidebar' ? 56 : 64;
+  }
+
+  /**
+   * Drawer sidebar shares left-pan dismiss with row swipe actions. On device,
+   * ListItem swipeAction wins the gesture arena even under an ancestor
+   * priorityGesture (QA 0.1.13/0.1.16: row left-swipe still revealed
+   * Settle/Snooze/Archive). Omit swipeAction entirely when `pane === 'sidebar'`
+   * so left-pan closes the drawer; keep swipe on the full-screen list.
+   */
+  private swipeActionsEnabled(): boolean {
+    return this.pane !== 'sidebar';
   }
 
   private openSnoozeSheet(thread: ThreadSummary): void {
@@ -830,33 +847,54 @@ export struct ThreadList {
                   });
                 };
               } else if (entry.kind === 'unsent') {
-                ListItem() {
-                  UnsentDraftRowCard({
-                    draft: entry.draft,
-                    fallbackHostLabel: entry.draftHostLabel,
-                    pane: entry.pane,
-                    showTrailingDivider: entry.showTrailingDivider,
-                    onSelect: (): void => {
-                      if (entry.draft !== null) {
-                        this.onResumeUnsentDraft(entry.draft);
-                      }
+                if (this.swipeActionsEnabled()) {
+                  ListItem() {
+                    UnsentDraftRowCard({
+                      draft: entry.draft,
+                      fallbackHostLabel: entry.draftHostLabel,
+                      pane: entry.pane,
+                      showTrailingDivider: entry.showTrailingDivider,
+                      onSelect: (): void => {
+                        if (entry.draft !== null) {
+                          this.onResumeUnsentDraft(entry.draft);
+                        }
+                      },
+                      onDiscard: (): void => {
+                        if (entry.draft !== null) {
+                          this.onDiscardUnsentDraft(entry.draft.id);
+                        }
+                      },
+                    });
+                  }
+                  .swipeAction({
+                    end: {
+                      builder: () => {
+                        this.UnsentEndSwipeActions(entry);
+                      },
                     },
-                    onDiscard: (): void => {
-                      if (entry.draft !== null) {
-                        this.onDiscardUnsentDraft(entry.draft.id);
-                      }
-                    },
+                    edgeEffect: SwipeEdgeEffect.Spring,
                   });
+                } else {
+                  ListItem() {
+                    UnsentDraftRowCard({
+                      draft: entry.draft,
+                      fallbackHostLabel: entry.draftHostLabel,
+                      pane: entry.pane,
+                      showTrailingDivider: entry.showTrailingDivider,
+                      onSelect: (): void => {
+                        if (entry.draft !== null) {
+                          this.onResumeUnsentDraft(entry.draft);
+                        }
+                      },
+                      onDiscard: (): void => {
+                        if (entry.draft !== null) {
+                          this.onDiscardUnsentDraft(entry.draft.id);
+                        }
+                      },
+                    });
+                  }
                 }
-                .swipeAction({
-                  end: {
-                    builder: () => {
-                      this.UnsentEndSwipeActions(entry);
-                    },
-                  },
-                  edgeEffect: SwipeEdgeEffect.Spring,
-                });
-              } else {
+              } else if (this.swipeActionsEnabled()) {
                 ListItem() {
                   ThreadListRowCard({
                     thread: entry.thread,
@@ -941,6 +979,78 @@ export struct ThreadList {
                   },
                   edgeEffect: SwipeEdgeEffect.Spring,
                 });
+              } else {
+                ListItem() {
+                  ThreadListRowCard({
+                    thread: entry.thread,
+                    metadata: entry.metadata,
+                    fallbackHostLabel: this.fallbackHostLabel,
+                    variant: entry.variant,
+                    pane: entry.pane,
+                    selected: entry.selected,
+                    showTrailingDivider: entry.showTrailingDivider,
+                    onSelect: (): void => {
+                      if (entry.thread !== null) {
+                        this.onSelectThread(entry.thread.id);
+                      }
+                    },
+                    onPin: (): void => {
+                      if (entry.thread !== null) {
+                        this.onPinThread(entry.thread.id);
+                      }
+                    },
+                    onUnpin: (): void => {
+                      if (entry.thread !== null) {
+                        this.onUnpinThread(entry.thread.id);
+                      }
+                    },
+                    onSettle: (): void => {
+                      if (entry.thread !== null) {
+                        this.onSettleThread(entry.thread.id);
+                      }
+                    },
+                    onUnsettle: (): void => {
+                      if (entry.thread !== null) {
+                        this.onUnsettleThread(entry.thread.id);
+                      }
+                    },
+                    onOpenSnooze: (): void => {
+                      if (entry.thread !== null) {
+                        this.openSnoozeSheet(entry.thread);
+                      }
+                    },
+                    onUnsnooze: (): void => {
+                      if (entry.thread !== null) {
+                        this.onUnsnoozeThread(entry.thread.id);
+                      }
+                    },
+                    onMarkUnread: (): void => {
+                      if (entry.thread !== null) {
+                        this.onMarkUnread(entry.thread.id);
+                      }
+                    },
+                    onOpenRename: (): void => {
+                      if (entry.thread !== null) {
+                        this.openRenameSheet(entry.thread);
+                      }
+                    },
+                    onRegenerateTitle: (): void => {
+                      if (entry.thread !== null) {
+                        this.onRegenerateTitle(entry.thread.id);
+                      }
+                    },
+                    onArchive: (): void => {
+                      if (entry.thread !== null) {
+                        this.onArchiveThread(entry.thread.id);
+                      }
+                    },
+                    onRequestDelete: (): void => {
+                      if (entry.thread !== null) {
+                        this.confirmDeleteThread(entry.thread);
+                      }
+                    },
+                  });
+                }
               }
             },
             (entry: ThreadListEntry): string => entry.renderKey,

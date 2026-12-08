@@ -1,5 +1,7 @@
 import { RpcClient } from '../rpc/RpcClient';
 import { EMPTY_PAYLOAD } from '../rpc/RpcFrame';
+import { EnvironmentApi } from '../net/EnvironmentApi';
+import { parseUnifiedDiff, ParsedDiffFile, ParsedDiffLine } from './DiffStore';
 
 /**
  * Pull request list store: `pullRequests.list` answers with entries the server has already
@@ -1752,6 +1754,57 @@ function makePrQaFixtureDetail(entry: PullRequestEntryView): PullRequestDetailDa
   };
 }
 
+
+/** Maps git letter badges from parseUnifiedDiff onto the Files-tab status labels. */
+function diffChangeStatus(changeType: string): string {
+  if (changeType === 'A') {
+    return 'added';
+  }
+  if (changeType === 'D') {
+    return 'removed';
+  }
+  if (changeType === 'R' || changeType === 'C') {
+    return 'renamed';
+  }
+  return 'modified';
+}
+
+/** Rebuilds a short unified-diff body the Files sheet can show for one parsed file. */
+function rebuildFilePatch(file: ParsedDiffFile): string {
+  const parts: string[] = [];
+  parts.push(`diff --git a/${file.oldPath.length > 0 ? file.oldPath : file.path} b/${file.path}`);
+  for (let i: number = 0; i < file.lines.length; i++) {
+    const line: ParsedDiffLine = file.lines[i];
+    if (line.kind === 'hunk') {
+      parts.push(line.text);
+    } else if (line.kind === 'add') {
+      parts.push(`+${line.text}`);
+    } else if (line.kind === 'del') {
+      parts.push(`-${line.text}`);
+    } else {
+      parts.push(` ${line.text}`);
+    }
+  }
+  return parts.join('\n');
+}
+
+interface RawPullRequestDiffPage {
+  patch?: string;
+  truncated?: boolean;
+  nextCursor?: string | null;
+}
+
+const PR_DIFF_MAX_PAGES: number = 5;
+
+interface PullRequestDiffRequestBody {
+  projectId: string;
+  repository: string;
+  number: number;
+  host?: string;
+  cursor?: string;
+}
+
+
 function isPrQaFixtureRef(ref: PullRequestRefInput): boolean {
   return ref.projectId === PR_QA_FIXTURE_PROJECT &&
     ref.repository === PR_QA_FIXTURE_REPO &&
@@ -1760,6 +1813,8 @@ function isPrQaFixtureRef(ref: PullRequestRefInput): boolean {
 
 export class PullRequestsStore {
   private readonly client: RpcClient;
+  /** Optional HTTP env API; when present, Files tab can load real changed-file lists via /api/pull-requests/diff. */
+  private readonly environmentApi: EnvironmentApi | null;
   private entries: PullRequestEntryView[] = [];
   private viewers: Record<string, string> = {};
   private providers: PullRequestProviderView[] = [];
@@ -1775,8 +1830,9 @@ export class PullRequestsStore {
   private requestGeneration: number = 0;
   private changeHandlers: Array<() => void> = [];
 
-  constructor(client: RpcClient) {
+  constructor(client: RpcClient, environmentApi: EnvironmentApi | null = null) {
     this.client = client;
+    this.environmentApi = environmentApi;
   }
 
   onChange(handler: () => void): void {
@@ -2076,11 +2132,128 @@ export class PullRequestsStore {
     const activityPromise: Promise<object | null> = this.loadActivity(payload);
     const detailRaw: object = await detailPromise;
     const activityRaw: object | null = await activityPromise;
-    const detail: PullRequestDetailData = parsePullRequestDetail(detailRaw);
-    if (activityRaw === null) {
+    let detail: PullRequestDetailData = parsePullRequestDetail(detailRaw);
+    if (activityRaw !== null) {
+      detail = applyPullRequestActivity(detail, activityRaw);
+    }
+    if (detail.changedFileEntries.length === 0) {
+      detail = await this.enrichChangedFilesFromHostDiff(detail, ref);
+    }
+    return detail;
+  }
+
+  /**
+   * Hosts rarely embed the changed-file list on `pullRequests.detail`. iOS fills Files from
+   * `POST /api/pull-requests/diff`; Harmony mirrors that when EnvironmentApi is wired.
+   * Failures leave the empty list and the Files tab's honest empty copy.
+   */
+  private async enrichChangedFilesFromHostDiff(
+    detail: PullRequestDetailData,
+    ref: PullRequestRefInput,
+  ): Promise<PullRequestDetailData> {
+    const api: EnvironmentApi | null = this.environmentApi;
+    if (api === null) {
       return detail;
     }
-    return applyPullRequestActivity(detail, activityRaw);
+    try {
+      const patches: string[] = [];
+      let cursor: string = '';
+      for (let page: number = 0; page < PR_DIFF_MAX_PAGES; page++) {
+        const body: PullRequestDiffRequestBody = {
+          projectId: ref.projectId,
+          repository: ref.repository,
+          number: ref.number,
+        };
+        if (ref.host.length > 0) {
+          body.host = ref.host;
+        }
+        if (cursor.length > 0) {
+          body.cursor = cursor;
+        }
+        const raw: object = await api.pullRequestDiff(body);
+        const wire: RawPullRequestDiffPage = raw as RawPullRequestDiffPage;
+        const patch: string = typeof wire.patch === 'string' ? wire.patch : '';
+        if (patch.length > 0) {
+          patches.push(patch);
+        }
+        const next: string =
+          typeof wire.nextCursor === 'string' ? wire.nextCursor.trim() : '';
+        if (next.length === 0) {
+          break;
+        }
+        cursor = next;
+      }
+      if (patches.length === 0) {
+        return detail;
+      }
+      const parsed: ParsedDiffFile[] = parseUnifiedDiff(patches.join('\n'));
+      if (parsed.length === 0) {
+        return detail;
+      }
+      const entries: PullRequestChangedFileView[] = [];
+      for (let i: number = 0; i < parsed.length; i++) {
+        const file: ParsedDiffFile = parsed[i];
+        const path: string = file.path.length > 0 ? file.path : file.oldPath;
+        if (path.length === 0) {
+          continue;
+        }
+        entries.push({
+          path: path,
+          status: diffChangeStatus(file.changeType),
+          additions: file.additions,
+          deletions: file.deletions,
+          patch: rebuildFilePatch(file),
+        });
+      }
+      if (entries.length === 0) {
+        return detail;
+      }
+      return {
+        provider: detail.provider,
+        projectId: detail.projectId,
+        projectTitle: detail.projectTitle,
+        workspaceRoot: detail.workspaceRoot,
+        repository: detail.repository,
+        number: detail.number,
+        title: detail.title,
+        body: detail.body,
+        url: detail.url,
+        author: detail.author,
+        state: detail.state,
+        isDraft: detail.isDraft,
+        mergeability: detail.mergeability,
+        baseComparison: detail.baseComparison,
+        behindBy: detail.behindBy,
+        additions: detail.additions,
+        deletions: detail.deletions,
+        changedFiles: detail.changedFiles > 0 ? detail.changedFiles : entries.length,
+        headBranch: detail.headBranch,
+        baseBranch: detail.baseBranch,
+        headSha: detail.headSha,
+        createdAt: detail.createdAt,
+        updatedAt: detail.updatedAt,
+        mergedAt: detail.mergedAt,
+        closedAt: detail.closedAt,
+        autoMergeEnabled: detail.autoMergeEnabled,
+        autoMergeMethod: detail.autoMergeMethod,
+        workflowApprovalsRequired: detail.workflowApprovalsRequired,
+        visibility: detail.visibility,
+        reviewers: detail.reviewers,
+        labels: detail.labels,
+        checks: detail.checks,
+        capabilities: detail.capabilities,
+        viewerPermissions: detail.viewerPermissions,
+        mergeCapabilities: detail.mergeCapabilities,
+        comments: detail.comments,
+        commentCount: detail.commentCount,
+        commentsTruncated: detail.commentsTruncated,
+        reviewThreads: detail.reviewThreads,
+        commits: detail.commits,
+        changedFileEntries: entries,
+      };
+    } catch (_caught) {
+      return detail;
+    }
   }
 
   /** Posts a conversation comment on the change request. */

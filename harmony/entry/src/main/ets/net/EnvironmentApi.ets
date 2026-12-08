@@ -271,7 +271,10 @@ export class EnvironmentApi {
     return await this.http.getJson(url, this.authGetHeaders());
   }
 
-  /** Bound for a later milestone; no caller reaches it yet. */
+  /**
+   * First-page (and caller-paged) unified diff for a change request.
+   * Harmony PR Files tab uses this when `pullRequests.detail` omits file entries.
+   */
   async pullRequestDiff(body: object): Promise<object> {
     const url: string = endpointUrl(this.env.httpBaseUrl, '/api/pull-requests/diff');
     return await this.http.postJson(url, this.authHeaders(), body);

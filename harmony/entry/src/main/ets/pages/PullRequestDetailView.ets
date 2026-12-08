@@ -1279,7 +1279,7 @@ export struct PullRequestDetailView {
     Column({ space: 10 }) {
       if (detail.changedFileEntries.length === 0) {
         Text(detail.changedFiles > 0
-          ? `${detail.changedFiles} files changed — open Diff from the thread Git sheet for a live review when the host has one.`
+          ? `${detail.changedFiles} files changed — host did not return a browsable file list for this PR (diff unavailable or empty). Open Diff from the thread Git sheet when present.`
           : 'No changed files reported.')
           .fontSize(13)
           .fontColor(IosTheme.FOREGROUND_MUTED)
