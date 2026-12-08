@@ -663,10 +663,8 @@ function appendRunRows(
   if (groupIsAllReasoning(group)) {
     const thoughtPending: boolean = active || groupIsActive(group);
     const thoughtLabel: string = thoughtPending ? 'Thinking' : 'Thought';
-    const thoughtDetailRaw: string = joinReasoningDetail(group);
-    const thoughtDetail: string = thoughtDetailRaw.length > 0
-      ? `${thoughtLabel}\n${thoughtDetailRaw}`
-      : thoughtLabel;
+    // Body only — label is chrome in ThreadThoughtGroup (iOS ThreadReasoningGroup).
+    const thoughtDetail: string = joinReasoningDetail(group);
     rows.push({
       id: `thought:${segmentKey}`,
       kind: 'thought-group',
@@ -703,10 +701,7 @@ function appendRunRows(
     if (isReasoningMessage(message)) {
       const thoughtPending: boolean = message.pending;
       const thoughtLabel: string = thoughtPending ? 'Thinking' : 'Thought';
-      const thoughtDetailRaw: string = message.text;
-      const thoughtDetail: string = thoughtDetailRaw.length > 0
-        ? `${thoughtLabel}\n${thoughtDetailRaw}`
-        : thoughtLabel;
+      const thoughtDetail: string = message.text;
       rows.push({
         id: `thought:${message.id}`,
         kind: 'thought-group',
@@ -1935,50 +1930,74 @@ export struct ThreadThoughtGroup {
   @Prop detail: string = '';
   @Prop pending: boolean = false;
 
+  private chromeLabel(): string {
+    if (this.pending || this.label === 'Thinking') {
+      return 'Thinking';
+    }
+    if (this.label.length > 0) {
+      return this.label;
+    }
+    return 'Thought';
+  }
+
+  private hasDetail(): boolean {
+    return this.detail.length > 0;
+  }
+
   build() {
-    // ArkUI drops a leading Text when another Text follows in this Column.
-    // Keep body first, then a dedicated Thought/Thinking Text node (QA hard-verify).
-    // Detail is also prefixed with the label at emit time as a dump belt-and-suspenders.
+    // iOS ThreadReasoningGroup / work-toggle thought: brain icon + label, then body.
+    // Body uses the same markdown renderer as assistant answers.
     Column({ space: 6 }) {
-      if (this.detail.length > 0) {
-        Text(this.detail)
-          .fontSize(13)
-          .lineHeight(20)
-          .fontColor(IosTheme.FOREGROUND_TERTIARY)
-          .copyOption(CopyOptions.LocalDevice)
-          .width('100%')
-          .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT });
+      Row({ space: 6 }) {
+        NativeIcon({
+          name: NativeIcons.WORK_THINKING,
+          glyphSize: 14,
+          color: IosTheme.FOREGROUND_MUTED,
+        });
+        Text(this.chromeLabel())
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(1)
+          .layoutWeight(1)
+          .accessibilityText(this.chromeLabel());
       }
-      Text(this.pending ? 'Thinking' : 'Thought')
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(IosTheme.FOREGROUND_MUTED)
-        .height(24)
+      .width('100%')
+      .height(24)
+      .alignItems(VerticalAlign.Center);
+
+      if (this.hasDetail()) {
+        Column() {
+          MarkdownMessageContent({ text: this.detail });
+        }
         .width('100%')
-        .maxLines(1)
-        .accessibilityText(this.pending ? 'Thinking' : 'Thought');
+        .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT })
+        .clip(true);
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
-    .padding({ left: 22, right: 2, top: 8, bottom: 8 });
+    .padding({ left: 2, right: 2, top: 8, bottom: 8 });
   }
 }
 
-/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while the server reports an active run. */
+/** Shown at the tail while the server reports an active run (iOS ThreadThinkingRow). */
 @Component
 export struct ThreadThinkingRow {
   @Prop label: string = 'Thinking';
 
   build() {
     Row({ space: 6 }) {
-      SymbolGlyph($r('sys.symbol.lightbulb'))
-        .fontSize(14)
-        .fontColor([IosTheme.FOREGROUND_MUTED])
-        .accessibilityLevel('no');
+      NativeIcon({
+        name: NativeIcons.WORK_THINKING,
+        glyphSize: 14,
+        color: IosTheme.FOREGROUND_MUTED,
+      });
       Text(this.label)
         .fontSize(13)
         .fontColor(IosTheme.FOREGROUND_MUTED)
-        .maxLines(1);
+        .maxLines(1)
+        .accessibilityText(this.label);
     }
     .width('100%')
     .height(30)

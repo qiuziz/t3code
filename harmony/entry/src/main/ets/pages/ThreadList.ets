@@ -10,6 +10,12 @@ import {
   UnsentDraftRowCard,
 } from './components/ThreadListComponents';
 import {
+import {
+  SHELF_SETTLED_KEY,
+  SHELF_SNOOZED_KEY,
+  SHELF_UNSENT_KEY,
+  SHELF_WORKING_KEY,
+} from './components/ShelfPrefs';
   FilterOption,
   SETTLED_INITIAL_COUNT,
   SETTLED_PAGE_COUNT,
@@ -82,10 +88,11 @@ export struct ThreadList {
   @State selectedProjectKey: string = '';
   @State settledLimit: number = SETTLED_INITIAL_COUNT;
 
-  @State unsentExpanded: boolean = true;
-  @State workingExpanded: boolean = false;
-  @State snoozedExpanded: boolean = false;
-  @State settledExpanded: boolean = false;
+  // Backed by PersistentStorage (see ShelfPrefs) so returning from a thread keeps shelves.
+  @StorageLink(SHELF_UNSENT_KEY) unsentExpanded: boolean = true;
+  @StorageLink(SHELF_WORKING_KEY) workingExpanded: boolean = false;
+  @StorageLink(SHELF_SNOOZED_KEY) snoozedExpanded: boolean = false;
+  @StorageLink(SHELF_SETTLED_KEY) settledExpanded: boolean = false;
 
   @State filterEnvironments: FilterOption[] = [];
   @State filterProjects: FilterOption[] = [];

@@ -2,8 +2,10 @@ import { IosTheme } from './components/IosTheme';
 import {
   applyAppearanceTokens,
   applyApplicationColorMode,
+  installAppearancePreferencePersistence,
   readStoredColorScheme,
 } from './components/AppearancePrefs';
+import { installShelfPreferencePersistence } from './components/ShelfPrefs';
 import { display, KeyboardAvoidMode } from '@kit.ArkUI';
 import { EnvironmentApi } from '../net/EnvironmentApi';
 import { randomUuidV4 } from '../net/Crypto';
@@ -529,6 +531,9 @@ struct Index {
   }
 
   aboutToAppear(): void {
+    // Idempotent with EntryAbility; keeps prefs wired if Index remounts alone.
+    installAppearancePreferencePersistence();
+    installShelfPreferencePersistence();
     applyAppearanceTokens(readStoredColorScheme());
     try {
       const ability: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
@@ -3384,6 +3389,6 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(IosTheme.SCREEN_BG);
+    .backgroundColor(this.appearanceDark || this.appearanceEpoch >= 0 ? IosTheme.SCREEN_BG : IosTheme.SCREEN_BG);
   }
 }

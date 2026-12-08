@@ -1,9 +1,13 @@
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import {
   applyAppearanceTokens,
   applyApplicationColorMode,
+  installAppearancePreferencePersistence,
   readStoredColorScheme,
+  refreshAppearanceAfterSystemChange,
+  syncSystemDarkFromColorMode,
 } from '../pages/components/AppearancePrefs';
+import { installShelfPreferencePersistence } from '../pages/components/ShelfPrefs';
 import { refreshPushRegistration } from '../push/PushRegistration';
 import {
   localPushContentFromReceiveData,
@@ -60,6 +64,14 @@ function routePairingWant(want: Want): void {
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    // Persist keys before any AppStorage read so shelves / appearance survive relaunch.
+    installAppearancePreferencePersistence();
+    installShelfPreferencePersistence();
+    try {
+      syncSystemDarkFromColorMode(this.context.config.colorMode);
+    } catch (_caught) {
+      AppStorage.setOrCreate<boolean>('t3SystemDark', false);
+    }
     const scheme = readStoredColorScheme();
     applyAppearanceTokens(scheme);
     applyApplicationColorMode(scheme, this.context.getApplicationContext());
@@ -68,6 +80,12 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate(APP_FOREGROUND_KEY, true);
     routePairingWant(want);
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
+  }
+
+  onConfigurationUpdate(newConfig: Configuration): void {
+    syncSystemDarkFromColorMode(newConfig.colorMode);
+    refreshAppearanceAfterSystemChange();
+    hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onConfigurationUpdate colorMode');
   }
 
   /**

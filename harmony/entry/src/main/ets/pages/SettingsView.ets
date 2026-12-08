@@ -56,6 +56,7 @@ import {
 } from './components/SettingsComponents';
 import {
   applyApplicationColorMode,
+  bumpAppearanceEpoch,
   persistColorScheme,
   readStoredColorScheme,
 } from './components/AppearancePrefs';
@@ -1203,7 +1204,7 @@ export struct SettingsView {
     } catch (_caught) {
       // Tokens already applied; system chrome updates on next launch if this fails.
     }
-    AppStorage.setOrCreate<number>('t3AppearanceEpoch', Date.now());
+    bumpAppearanceEpoch();
   }
 
   @Builder
