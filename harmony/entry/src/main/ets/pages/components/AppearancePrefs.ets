@@ -37,7 +37,9 @@ export function resolveDark(scheme: IosColorScheme): boolean {
 }
 
 /** Record OS color mode for scheme === 'system'. */
-export function syncSystemDarkFromColorMode(colorMode: number): void {
+export function syncSystemDarkFromColorMode(
+  colorMode: ConfigurationConstant.ColorMode | undefined,
+): void {
   const dark: boolean = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
   AppStorage.setOrCreate<boolean>(SYSTEM_DARK_KEY, dark);
 }

@@ -10,12 +10,12 @@ import {
   UnsentDraftRowCard,
 } from './components/ThreadListComponents';
 import {
-import {
   SHELF_SETTLED_KEY,
   SHELF_SNOOZED_KEY,
   SHELF_UNSENT_KEY,
   SHELF_WORKING_KEY,
 } from './components/ShelfPrefs';
+import {
   FilterOption,
   SETTLED_INITIAL_COUNT,
   SETTLED_PAGE_COUNT,
