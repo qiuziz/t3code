@@ -61,6 +61,7 @@ import {
   ModelSelectionPayload,
   ProviderOptionSelection,
 } from './components/ComposerModelControl';
+import { ComposerSlashItem } from './components/ComposerSlashSheet';
 import { Connect } from './Connect';
 import { ThreadList } from './ThreadList';
 import { ThreadView } from './ThreadView';
@@ -122,6 +123,49 @@ function toTerminalSessionViews(sessions: PtyTerminalSessionInfo[]): TerminalSes
   return out;
 }
 
+/** True when a label is just host:port (or a raw URL host) — not a friendly server name. */
+function looksLikeHostPort(label: string): boolean {
+  const trimmed: string = label.trim();
+  if (trimmed.length === 0) {
+    return true;
+  }
+  if (trimmed.indexOf(' ') >= 0) {
+    return false;
+  }
+  const colon: number = trimmed.lastIndexOf(':');
+  if (colon <= 0 || colon >= trimmed.length - 1) {
+    return false;
+  }
+  const port: string = trimmed.substring(colon + 1);
+  for (let i: number = 0; i < port.length; i++) {
+    const code: number = port.charCodeAt(i);
+    if (code < 48 || code > 57) {
+      return false;
+    }
+  }
+  const host: string = trimmed.substring(0, colon);
+  // IPv4 or hostname-like tokens without spaces already guaranteed.
+  let hasDigit: boolean = false;
+  let hasDot: boolean = false;
+  for (let i: number = 0; i < host.length; i++) {
+    const ch: string = host.substring(i, i + 1);
+    const code: number = host.charCodeAt(i);
+    if (ch === '.') {
+      hasDot = true;
+      continue;
+    }
+    if (code >= 48 && code <= 57) {
+      hasDigit = true;
+      continue;
+    }
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || ch === '-' || ch === '_') {
+      continue;
+    }
+    return false;
+  }
+  return hasDigit || hasDot || host.length > 0;
+}
+
 /** ThreadStore's option shape is a superset of the composer's; copy the fields it reads. */
 function toModelOptionItems(options: ModelOption[]): ModelOptionItem[] {
   const out: ModelOptionItem[] = [];
@@ -131,9 +175,12 @@ function toModelOptionItems(options: ModelOption[]): ModelOptionItem[] {
       instanceId: option.selection.instanceId,
       model: option.selection.model,
     };
+    const slug: string = option.selection.model.trim();
     const item: ModelOptionItem = {
       key: option.key,
       label: option.label,
+      // Compact chips prefer the model slug when the display name is long / noisy.
+      shortName: slug.length > 0 && slug.length <= 28 ? slug : option.label,
       subtitle: option.subtitle,
       providerKey: option.providerKey,
       providerLabel: option.providerLabel,
@@ -336,6 +383,9 @@ struct Index {
   @State draftProjectTitle: string = '';
   @State draftProjectRoot: string = '';
   @State draftModelOptions: ModelOptionItem[] = [];
+  @State draftSlashItems: ComposerSlashItem[] = [];
+  @State threadSlashItems: ComposerSlashItem[] = [];
+  @State serverEnvironmentLabel: string = '';
   @State draftModelInstanceId: string = '';
   @State draftModelName: string = '';
   @State draftModelLabel: string = '';
@@ -1313,6 +1363,7 @@ struct Index {
       if (store === this.threadStore && threadId === this.selectedThreadId &&
         generation === this.threadSelectionGeneration) {
         this.threadModelOptions = toModelOptionItems(options);
+        this.syncCatalogFromStore(store, this.threadModelSelection !== null ? this.threadModelSelection.instanceId : '');
       }
     } catch (_caught) {
       // Keep the last known model catalog during connection recovery.
@@ -1425,6 +1476,7 @@ struct Index {
       options = [];
     }
     this.draftModelOptions = toModelOptionItems(options);
+    this.syncCatalogFromStore(store);
     const projectChanged: boolean = this.draftProjectId !== projectId;
     this.draftProjectId = projectId;
     this.draftProjectTitle = project !== null ? project.title : '';
@@ -1489,6 +1541,7 @@ struct Index {
         options = [];
       }
       this.draftModelOptions = toModelOptionItems(options);
+    this.syncCatalogFromStore(store);
       const resolved: ModelSelection | null =
         store.resolveNewTaskModelSelection(draft.projectId, options);
       this.applyDraftModel(resolved);
@@ -1591,11 +1644,91 @@ struct Index {
     this.draftRuntimeMode = mode;
   }
 
+
+
+  private async persistEnvironmentLabel(label: string): Promise<void> {
+    const env: PairedEnvironment | null = this.activeEnv;
+    const auth = this.pairingAuth;
+    if (env === null || auth === null || label.trim().length === 0) {
+      return;
+    }
+    if (looksLikeHostPort(label)) {
+      return;
+    }
+    try {
+      const creds = await auth.listSavedCredentials();
+      for (let i: number = 0; i < creds.length; i++) {
+        const c = creds[i];
+        if (c.environmentId !== env.environmentId) {
+          continue;
+        }
+        const existing: string = c.label !== undefined ? c.label.trim() : '';
+        if (existing === label.trim()) {
+          return;
+        }
+        c.label = label.trim();
+        const store = this.credentialStore;
+        if (store === null) {
+          return;
+        }
+        await store.save(c);
+        await this.refreshSavedEnvironments();
+        return;
+      }
+    } catch (_caught) {
+    }
+  }
+
+  private syncCatalogFromStore(store: ThreadStore, providerInstanceId: string = ''): void {
+    const label: string = store.environmentLabel().trim();
+    if (label.length > 0) {
+      this.serverEnvironmentLabel = label;
+      void this.persistEnvironmentLabel(label);
+    }
+    const items = store.slashMenuItems(providerInstanceId);
+    const mapped: ComposerSlashItem[] = [];
+    for (let i: number = 0; i < items.length; i++) {
+      const row = items[i];
+      const mappedItem: ComposerSlashItem = {
+        id: row.id,
+        kind: row.kind,
+        name: row.name,
+        label: row.label,
+        description: row.description,
+      };
+      mapped.push(mappedItem);
+    }
+    if (providerInstanceId.length > 0) {
+      this.threadSlashItems = mapped;
+    } else {
+      this.draftSlashItems = mapped;
+      this.threadSlashItems = mapped;
+    }
+  }
+
   /** The environment chip names the host the draft will start on. */
   private environmentLabel(): string {
     const env: PairedEnvironment | null = this.activeEnv;
     if (env === null) {
       return 'This device';
+    }
+    // Prefer server-reported friendly name, then saved credential label, then host:port.
+    const serverLabel: string = this.serverEnvironmentLabel.trim();
+    if (serverLabel.length > 0 && !looksLikeHostPort(serverLabel)) {
+      return serverLabel;
+    }
+    for (let i: number = 0; i < this.savedEnvironments.length; i++) {
+      const row = this.savedEnvironments[i];
+      if (row.environmentId === env.environmentId) {
+        const saved: string = row.label.trim();
+        if (saved.length > 0 && !looksLikeHostPort(saved)) {
+          return saved;
+        }
+        break;
+      }
+    }
+    if (serverLabel.length > 0) {
+      return serverLabel;
     }
     const url: string = env.httpBaseUrl;
     const withoutScheme: string = url.replace(/^https?:\/\//, '');
@@ -2434,6 +2567,7 @@ struct Index {
                   modelOptions: this.draftModelOptions,
                   selectedModel: this.draftSelectionPayload(),
                   selectedModelLabel: this.draftModelLabel,
+                  slashItems: this.draftSlashItems,
                   selectedModelProvider: this.draftModelProvider,
                   runtimeMode: this.draftRuntimeMode,
                   submitting: this.draftSubmitting,
@@ -2593,6 +2727,7 @@ struct Index {
                 errorMessage: this.errorMessage,
                 showBackButton: false,
                 modelOptions: this.threadModelOptions,
+                slashItems: this.threadSlashItems,
                 currentModelSelection: this.threadModelSelection,
                 runtimeMode: this.threadRuntimeMode,
                 usesLargeControls: this.usesLargeControlsPref,
@@ -2810,6 +2945,7 @@ struct Index {
                 errorMessage: this.errorMessage,
                 showBackButton: true,
                 modelOptions: this.threadModelOptions,
+                slashItems: this.threadSlashItems,
                 currentModelSelection: this.threadModelSelection,
                 runtimeMode: this.threadRuntimeMode,
                 usesLargeControls: this.usesLargeControlsPref,

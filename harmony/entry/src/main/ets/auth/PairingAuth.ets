@@ -117,6 +117,7 @@ export class PairingAuth {
         tokenType: token.tokenType,
         expiresAtMs: expiresAtMs,
         dpopPrivateJwk: signer.privateKeyJwkJson,
+        label: descriptor.label,
       };
       await this.store.save(withKey);
     } else {
@@ -126,6 +127,7 @@ export class PairingAuth {
         accessToken: token.accessToken,
         tokenType: token.tokenType,
         expiresAtMs: expiresAtMs,
+        label: descriptor.label,
       };
       await this.store.save(withoutKey);
     }

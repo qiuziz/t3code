@@ -117,6 +117,16 @@ export interface ModelOption {
   isUnavailable: boolean;
 }
 
+/** Slash panel row sourced from server.getConfig providers (commands + skills). */
+export interface ProviderSlashMenuItem {
+  id: string;
+  kind: string;
+  name: string;
+  label: string;
+  description: string;
+  providerInstanceId: string;
+}
+
 export interface LaunchThreadWorkspaceStrategy {
   type: string;
   branch?: string;
@@ -565,6 +575,21 @@ interface RawProviderAuthEntry {
   status?: string;
 }
 
+interface RawProviderSkillEntry {
+  name?: string;
+  description?: string;
+  shortDescription?: string;
+  displayName?: string;
+  path?: string;
+  enabled?: boolean;
+  userInvocable?: boolean;
+}
+
+interface RawProviderSlashCommandEntry {
+  name?: string;
+  description?: string;
+}
+
 interface RawProviderEntry {
   instanceId?: string;
   driver?: string;
@@ -574,6 +599,8 @@ interface RawProviderEntry {
   availability?: string;
   auth?: RawProviderAuthEntry;
   models?: RawProviderModelEntry[];
+  skills?: RawProviderSkillEntry[];
+  slashCommands?: RawProviderSlashCommandEntry[];
 }
 
 interface RawProviderInstanceEntry {
@@ -611,6 +638,9 @@ interface RawServerConfigEntry {
 }
 
 interface RawStopEnvironment {
+  label?: string;
+  serverVersion?: string;
+  platform?: string;
   capabilities?: RawStopCapabilities;
 }
 
@@ -1899,6 +1929,100 @@ function globalProviderOverride(
   return instance.enabled;
 }
 
+function trimmedText(value: string | undefined): string {
+  if (value === undefined) {
+    return '';
+  }
+  return value.trim();
+}
+
+/** Skills + slash commands for the composer Skills panel (iOS command menu parity). */
+function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuItem[] {
+  const out: ProviderSlashMenuItem[] = [];
+  const providers: RawProviderEntry[] | undefined = config.providers;
+  if (!Array.isArray(providers)) {
+    return out;
+  }
+  const seen: Record<string, boolean> = {};
+  for (let i: number = 0; i < providers.length; i++) {
+    const provider: RawProviderEntry = providers[i];
+    const instanceId: string = trimmedText(provider.instanceId);
+    if (instanceId.length === 0) {
+      continue;
+    }
+    if (provider.enabled !== true || provider.installed !== true) {
+      continue;
+    }
+    const skills: RawProviderSkillEntry[] | undefined = provider.skills;
+    if (Array.isArray(skills)) {
+      for (let s: number = 0; s < skills.length; s++) {
+        const skill: RawProviderSkillEntry = skills[s];
+        const name: string = trimmedText(skill.name);
+        if (name.length === 0) {
+          continue;
+        }
+        if (skill.enabled === false) {
+          continue;
+        }
+        if (skill.userInvocable === false) {
+          continue;
+        }
+        const key: string = `skill:${name.toLowerCase()}`;
+        if (seen[key] === true) {
+          continue;
+        }
+        seen[key] = true;
+        const display: string = trimmedText(skill.displayName);
+        const desc: string = trimmedText(skill.shortDescription);
+        const fallbackDesc: string = trimmedText(skill.description);
+        out.push({
+          id: `skill:${instanceId}:${name}`,
+          kind: 'skill',
+          name: name,
+          label: display.length > 0 ? display : `$${name}`,
+          description: desc.length > 0 ? desc : fallbackDesc,
+          providerInstanceId: instanceId,
+        });
+      }
+    }
+    const commands: RawProviderSlashCommandEntry[] | undefined = provider.slashCommands;
+    if (Array.isArray(commands)) {
+      for (let c: number = 0; c < commands.length; c++) {
+        const command: RawProviderSlashCommandEntry = commands[c];
+        const name: string = trimmedText(command.name);
+        if (name.length === 0) {
+          continue;
+        }
+        const key: string = `cmd:${name.toLowerCase()}`;
+        if (seen[key] === true) {
+          continue;
+        }
+        seen[key] = true;
+        out.push({
+          id: `cmd:${instanceId}:${name}`,
+          kind: 'command',
+          name: name,
+          label: `/${name}`,
+          description: trimmedText(command.description),
+          providerInstanceId: instanceId,
+        });
+      }
+    }
+  }
+  // Built-in T3 commands always offered (iOS parity for /model).
+  if (seen['cmd:model'] !== true) {
+    out.unshift({
+      id: 'cmd:builtin:model',
+      kind: 'command',
+      name: 'model',
+      label: '/model',
+      description: 'Switch model',
+      providerInstanceId: '',
+    });
+  }
+  return out;
+}
+
 /** Mirrors the provider filter of apps/mobile/src/lib/modelOptions.ts buildModelOptions. */
 function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
   const out: ModelOption[] = [];
@@ -2180,6 +2304,8 @@ export class ThreadStore {
   private modelOptionsCache: ModelOption[] = [];
   private modelOptionsLoaded: boolean = false;
   private modelOptionsSettings: RawServerSettingsEntry | undefined = undefined;
+  private serverEnvironmentLabel: string = '';
+  private slashMenuCache: ProviderSlashMenuItem[] = [];
   private serverDefaultThreadEnvMode: string = '';
   private serverNewWorktreesStartFromOrigin: boolean = true;
   private shellLaunchThreadHints: Map<string, RawShellThread> = new Map<string, RawShellThread>();
@@ -2786,6 +2912,9 @@ export class ThreadStore {
       prevSettings !== undefined ? prevSettings.projectScriptOverrides : undefined;
     const prevFolded: boolean = prevSettings !== undefined && prevSettings.projectSettingsFolded === true;
     this.threadStopSupported = config.environment?.capabilities?.threadStop === true;
+    const envLabel: string = config.environment !== undefined ? trimmedText(config.environment.label) : '';
+    this.serverEnvironmentLabel = envLabel;
+    this.slashMenuCache = buildSlashMenuItems(config);
     this.modelOptionsSettings = config.settings;
     this.serverDefaultThreadEnvMode = normalizeThreadEnvMode(
       config.settings !== undefined ? config.settings.defaultThreadEnvMode : undefined,
@@ -2816,6 +2945,33 @@ export class ThreadStore {
       this.emitThreadsChanged();
     }
     return this.modelOptionsCache.slice();
+  }
+
+  /** Friendly server label from getConfig.environment.label (empty when unset). */
+  environmentLabel(): string {
+    return this.serverEnvironmentLabel;
+  }
+
+  /**
+   * Skills + slash commands for the composer Skills panel.
+   * When providerInstanceId is set, prefer that provider's rows but keep built-ins.
+   */
+  slashMenuItems(providerInstanceId?: string): ProviderSlashMenuItem[] {
+    if (!this.modelOptionsLoaded) {
+      return [];
+    }
+    const target: string = providerInstanceId !== undefined ? providerInstanceId.trim() : '';
+    if (target.length === 0) {
+      return this.slashMenuCache.slice();
+    }
+    const out: ProviderSlashMenuItem[] = [];
+    for (let i: number = 0; i < this.slashMenuCache.length; i++) {
+      const item: ProviderSlashMenuItem = this.slashMenuCache[i];
+      if (item.providerInstanceId.length === 0 || item.providerInstanceId === target) {
+        out.push(item);
+      }
+    }
+    return out;
   }
 
   /**

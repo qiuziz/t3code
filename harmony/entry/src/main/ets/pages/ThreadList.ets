@@ -263,7 +263,9 @@ export struct ThreadList {
   /** The iOS search field plus its circular close button, replacing the brand row. */
   @Builder
   private SearchBar() {
-    // Search() defaults enterKeyType to EnterKeyType.Search (TextInput defaults to Done).
+    // A6: EnterKeyType.Search is set; some Harmony IMEs still paint the return key as
+    // "Done"/"完成" instead of "搜索". That glyph is owned by the system IME — documented
+    // as a platform limit when the key still says Done after this wiring.
     Row({ space: 10 }) {
       Search({
         value: this.searchQuery,
@@ -277,7 +279,8 @@ export struct ThreadList {
         .fontColor(IosTheme.FOREGROUND)
         .textFont({ size: 16 })
         .searchIcon({ size: 16, color: IosTheme.FOREGROUND_MUTED })
-        .searchButton('')
+        // Hint the IME/search affordance in Chinese when the vendor honors it.
+        .searchButton('搜索')
         .enterKeyType(EnterKeyType.Search)
         .defaultFocus(true)
         .border({ width: 1, color: IosTheme.BORDER, radius: 24 })

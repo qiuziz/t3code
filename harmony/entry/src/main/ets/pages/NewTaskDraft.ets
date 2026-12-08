@@ -11,6 +11,11 @@ import { ComposerAttachmentButton } from './components/ComposerAttachmentButton'
 import { ComposerContextChipItem, ComposerContextChips } from './components/ComposerContextChips';
 import { ComposerSurface, ComposerTokens } from './components/ComposerSurface';
 import { ModelPickerSheet } from './components/ModelPickerSheet';
+import {
+  ComposerSlashItem,
+  ComposerSlashSheet,
+  slashInsertionText,
+} from './components/ComposerSlashSheet';
 import { NativeIcon, NativeIcons } from './components/NativeIcons';
 import { VoiceInputButton } from './components/VoiceInputButton';
 import { VoiceDraftSnapshot } from '../voice/VoiceInputTypes';
@@ -36,6 +41,8 @@ export struct NewTaskDraft {
   @Prop modelOptions: ModelOptionItem[] = [];
   @Prop selectedModel: ModelSelectionPayload | null = null;
   @Prop selectedModelLabel: string = '';
+  /** Skills / slash commands for the Skills panel (from server.getConfig). */
+  @Prop slashItems: ComposerSlashItem[] = [];
   @Prop selectedModelProvider: string = '';
   @Prop runtimeMode: string = 'full-access';
   @Prop submitting: boolean = false;
@@ -463,9 +470,38 @@ export struct NewTaskDraft {
   }
 
   @Builder
+  private SlashSheet() {
+    ComposerSlashSheet({
+      items: this.slashItems,
+      title: 'Skills & commands',
+      onSelect: (item: ComposerSlashItem): void => {
+        const insertion: string = slashInsertionText(item);
+        const current: string = this.draftText;
+        if (current.length === 0 || current === '/') {
+          this.draftText = insertion;
+        } else if (current.startsWith('/') || current.startsWith('$')) {
+          this.draftText = insertion;
+        } else {
+          this.draftText = `${insertion}${current}`;
+        }
+        this.sheetVisible = false;
+        this.activeSheet = '';
+        this.setEditorFocusedAnimated(true);
+        this.draftController.caretPosition(this.draftText.length);
+      },
+      onClose: (): void => {
+        this.sheetVisible = false;
+        this.activeSheet = '';
+      },
+    });
+  }
+
+  @Builder
   private ActiveSheet() {
     if (this.activeSheet === 'branch') {
       this.BranchSheet();
+    } else if (this.activeSheet === 'slash') {
+      this.SlashSheet();
     } else {
       this.ModelSheet();
     }
@@ -670,11 +706,8 @@ export struct NewTaskDraft {
               await this.onPickFiles();
             },
             onInsertSkillSlash: (): void => {
-              if (!this.draftText.startsWith('/')) {
-                this.draftText = `/${this.draftText}`;
-              }
-              this.setEditorFocusedAnimated(true);
-              this.draftController.caretPosition(this.draftText.length);
+              this.activeSheet = 'slash';
+              this.sheetVisible = true;
             },
           });
         }
@@ -766,11 +799,8 @@ export struct NewTaskDraft {
               await this.onPickFiles();
             },
             onInsertSkillSlash: (): void => {
-              if (!this.draftText.startsWith('/')) {
-                this.draftText = `/${this.draftText}`;
-              }
-              this.setEditorFocusedAnimated(true);
-              this.draftController.caretPosition(this.draftText.length);
+              this.activeSheet = 'slash';
+              this.sheetVisible = true;
             },
           });
 
@@ -780,7 +810,8 @@ export struct NewTaskDraft {
               selection: this.effectiveModelSelection(),
               disabled: this.submitting,
               usesLargeControls: this.usesLargeControls,
-              compactMode: false,
+              // Two-row New thread: short model chip (QA R16 note) — not full provider+traits.
+              compactMode: true,
               onPress: (): void => {
                 this.activeSheet = 'model';
                 this.sheetVisible = true;

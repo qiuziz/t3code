@@ -41,6 +41,11 @@ import {
 } from './components/ComposerModelControl';
 import { ComposerSurface, ComposerTokens } from './components/ComposerSurface';
 import { ModelPickerSheet } from './components/ModelPickerSheet';
+import {
+  ComposerSlashItem,
+  ComposerSlashSheet,
+  slashInsertionText,
+} from './components/ComposerSlashSheet';
 import { ThreadHeaderActions } from './components/ThreadHeaderActions';
 import {
   ProjectScriptView,
@@ -132,6 +137,7 @@ export struct ThreadView {
 
   // TODO(W-C): Wire these props from ThreadStore / Index.ets; defaults preserve existing callers.
   @Prop modelOptions: ModelOptionItem[] = [];
+  @Prop slashItems: ComposerSlashItem[] = [];
   @Prop @Watch('onModelSelectionPropChanged') currentModelSelection: ModelSelectionPayload | null = null;
   @Prop @Watch('onRuntimeModePropChanged') runtimeMode: string = 'approval-required';
   @Prop usesLargeControls: boolean = false;
@@ -176,6 +182,7 @@ export struct ThreadView {
   @State scrollRestoring: boolean = false;
   @State editorFocused: boolean = false;
   @State showModelPicker: boolean = false;
+  @State showSlashSheet: boolean = false;
   @State localModelSelection: ModelSelectionPayload | null = null;
   @State localRuntimeMode: string = 'approval-required';
   // Expansion lives here so list updates during streaming do not reset it.
@@ -439,6 +446,10 @@ export struct ThreadView {
   private handleInnerBack(): boolean {
     if (this.previewAttachment !== null) {
       this.previewAttachment = null;
+      return true;
+    }
+    if (this.showSlashSheet) {
+      this.showSlashSheet = false;
       return true;
     }
     if (this.showModelPicker) {
@@ -1144,7 +1155,30 @@ export struct ThreadView {
     this.voiceBusy = busy;
   }
 
-  @Builder
+    @Builder
+  private SlashSheetBuilder() {
+    ComposerSlashSheet({
+      items: this.slashItems,
+      title: 'Skills & commands',
+      onSelect: (item: ComposerSlashItem): void => {
+        const insertion: string = slashInsertionText(item);
+        const current: string = this.draftText;
+        if (current.length === 0 || current === '/' || current.startsWith('/') || current.startsWith('$')) {
+          this.draftText = insertion;
+        } else {
+          this.draftText = `${insertion}${current}`;
+        }
+        this.showSlashSheet = false;
+        this.setEditorFocusedAnimated(true);
+        this.draftController.caretPosition(this.draftText.length);
+      },
+      onClose: (): void => {
+        this.showSlashSheet = false;
+      },
+    });
+  }
+
+@Builder
   private ModelPickerSheetBuilder() {
     ModelPickerSheet({
       modelOptions: this.modelOptions,
@@ -1244,12 +1278,7 @@ export struct ThreadView {
               await this.onPickFiles();
             },
             onInsertSkillSlash: (): void => {
-              // iOS slash menu entry: seed "/" so the user can type a skill name.
-              if (!this.draftText.startsWith('/')) {
-                this.draftText = `/${this.draftText}`;
-              }
-              this.setEditorFocusedAnimated(true);
-              this.draftController.caretPosition(this.draftText.length);
+              this.showSlashSheet = true;
             },
           });
         }
@@ -1361,12 +1390,7 @@ export struct ThreadView {
               await this.onPickFiles();
             },
             onInsertSkillSlash: (): void => {
-              // iOS slash menu entry: seed "/" so the user can type a skill name.
-              if (!this.draftText.startsWith('/')) {
-                this.draftText = `/${this.draftText}`;
-              }
-              this.setEditorFocusedAnimated(true);
-              this.draftController.caretPosition(this.draftText.length);
+              this.showSlashSheet = true;
             },
           });
 
@@ -1677,7 +1701,7 @@ export struct ThreadView {
           .backgroundColor(IosTheme.DANGER_BG);
         }
 
-        Stack({ alignContent: Alignment.Bottom }) {
+        Stack({ alignContent: Alignment.BottomEnd }) {
           Column() {
             if (this.hasMoreHistory) {
               Row() {
@@ -1899,7 +1923,10 @@ export struct ThreadView {
               onPress: (): void => {
                 this.handleScrollToBottomAction();
               },
-            });
+            })
+              .zIndex(20)
+              .margin({ right: 16, bottom: 12 })
+              .hitTestBehavior(HitTestMode.Default);
           }
         }
         .width('100%')
@@ -1974,6 +2001,14 @@ export struct ThreadView {
       backgroundColor: ComposerTokens.SHEET_BG,
       onDisappear: (): void => {
         this.showModelPicker = false;
+      },
+    })
+    .bindSheet($$this.showSlashSheet, this.SlashSheetBuilder(), {
+      height: SheetSize.LARGE,
+      showClose: false,
+      backgroundColor: ComposerTokens.SHEET_BG,
+      onDisappear: (): void => {
+        this.showSlashSheet = false;
       },
     });
   }

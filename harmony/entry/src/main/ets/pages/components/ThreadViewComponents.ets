@@ -2089,20 +2089,28 @@ export struct ScrollToBottomButton {
   onPress: () => void = (): void => {};
 
   build() {
+    // 44pt hit target (iOS HIG); visible disc stays 36 so it doesn't crowd the composer.
     Row() {
-      SymbolGlyph($r('sys.symbol.chevron_down'))
-        .fontSize(16)
-        .fontColor([IosTheme.FOREGROUND]);
+      Row() {
+        SymbolGlyph($r('sys.symbol.chevron_down'))
+          .fontSize(16)
+          .fontColor([IosTheme.FOREGROUND]);
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .backgroundColor(IosTheme.CARD_BG)
+      .border({ width: 1, color: IosTheme.BORDER })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .shadow({ radius: 8, color: '#66000000', offsetX: 0, offsetY: 2 });
     }
-    .width(36)
-    .height(36)
-    .borderRadius(18)
-    .backgroundColor(IosTheme.CARD_BG)
-    .border({ width: 1, color: IosTheme.BORDER })
+    .width(44)
+    .height(44)
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .margin({ bottom: 8 })
     .accessibilityText('Scroll to bottom')
+    .hitTestBehavior(HitTestMode.Default)
     .onClick(() => {
       this.onPress();
     });
