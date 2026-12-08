@@ -15,6 +15,8 @@ import {
   ComposerSlashItem,
   ComposerSlashSheet,
   slashInsertionText,
+  slashPopoverMode,
+  shouldShowSlashPopover,
 } from './components/ComposerSlashSheet';
 import { NativeIcon, NativeIcons } from './components/NativeIcons';
 import { VoiceInputButton } from './components/VoiceInputButton';
@@ -82,6 +84,8 @@ export struct NewTaskDraft {
   /** One sheet host: 'model' or 'branch'; empty while closed. */
   @State activeSheet: string = '';
   @State sheetVisible: boolean = false;
+  /** Glass //$ popover above composer (not bindSheet). */
+  @State showSlashPopover: boolean = false;
   @State branchSheetError: string = '';
   @State workspaceMode: string = 'local';
   @State workspaceLabel: string = 'Current checkout';
@@ -285,15 +289,18 @@ export struct NewTaskDraft {
     }
   }
 
-  /** Open Skills/commands sheet from / or $ (iOS parity); + menu stays Photo/Files only. */
+  /** Open Glass command/skill popover from / or $ (iOS parity); + menu stays Photo/Files only. */
   private syncSlashSheetFromDraft(value: string): void {
-    const open: boolean = value.startsWith('/') || value.startsWith('$');
+    const open: boolean = shouldShowSlashPopover(value);
     if (open) {
-      this.activeSheet = 'slash';
-      this.sheetVisible = true;
-    } else if (this.sheetVisible && this.activeSheet === 'slash') {
-      this.sheetVisible = false;
-      this.activeSheet = '';
+      this.showSlashPopover = true;
+      // Never keep model/branch sheet up while the popover is showing.
+      if (this.sheetVisible && this.activeSheet === 'slash') {
+        this.sheetVisible = false;
+        this.activeSheet = '';
+      }
+    } else if (this.showSlashPopover) {
+      this.showSlashPopover = false;
     }
   }
 
@@ -482,28 +489,23 @@ export struct NewTaskDraft {
   }
 
   @Builder
-  private SlashSheet() {
+  private SlashPopover() {
     ComposerSlashSheet({
       items: this.slashItems,
-      title: 'Skills & commands',
+      mode: slashPopoverMode(this.draftText),
+      draftText: this.draftText,
       onSelect: (item: ComposerSlashItem): void => {
         const insertion: string = slashInsertionText(item);
         const current: string = this.draftText;
-        if (current.length === 0 || current === '/') {
-          this.draftText = insertion;
-        } else if (current.startsWith('/') || current.startsWith('$')) {
+        if (current.length === 0 || current === '/' || current.startsWith('/') || current.startsWith('$')) {
           this.draftText = insertion;
         } else {
           this.draftText = `${insertion}${current}`;
         }
-        this.sheetVisible = false;
-        this.activeSheet = '';
+        this.emitDraftTextIfChanged(this.draftText);
+        this.showSlashPopover = false;
         this.setEditorFocusedAnimated(true);
         this.draftController.caretPosition(this.draftText.length);
-      },
-      onClose: (): void => {
-        this.sheetVisible = false;
-        this.activeSheet = '';
       },
     });
   }
@@ -512,8 +514,6 @@ export struct NewTaskDraft {
   private ActiveSheet() {
     if (this.activeSheet === 'branch') {
       this.BranchSheet();
-    } else if (this.activeSheet === 'slash') {
-      this.SlashSheet();
     } else {
       this.ModelSheet();
     }
@@ -947,6 +947,14 @@ export struct NewTaskDraft {
 
       if (this.projectRoot.length > 0 && (!this.workspaceIsRepoKnown || this.workspaceIsRepo)) {
         this.DraftWorkspaceControls();
+      }
+
+      if (this.showSlashPopover) {
+        Column() {
+          this.SlashPopover();
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, bottom: 8 });
       }
 
       ComposerSurface({ usesLargeControls: this.usesLargeControls }) {

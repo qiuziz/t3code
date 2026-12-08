@@ -1,7 +1,7 @@
 import { IosTheme } from './IosTheme';
 import { ComposerTokens } from './ComposerSurface';
 
-/** One row in the Skills / slash panel (iOS Composer command menu parity). */
+/** One row in the composer command/skill popover (iOS ComposerCommandPopover parity). */
 export interface ComposerSlashItem {
   id: string;
   /** 'command' inserts "/name "; 'skill' inserts "$name ". */
@@ -26,96 +26,111 @@ export function orderSlashItems(items: ComposerSlashItem[]): ComposerSlashItem[]
   return commands.concat(skills);
 }
 
+/**
+ * iOS ComposerCommandPopover: Glass float above the composer.
+ * - max height ≈180, radius 16
+ * - no "Skills & commands" title, no Done, no independent filter field
+ * - mode "command" (/) → Commands group only; mode "skill" ($) → Skills only
+ * - row: icon + label + description
+ */
 @Component
 export struct ComposerSlashSheet {
   @Prop items: ComposerSlashItem[] = [];
-  @Prop title: string = 'Skills & commands';
+  /** 'command' when draft starts with /; 'skill' when draft starts with $. */
+  @Prop mode: string = 'command';
+  /** Full draft text; used only to narrow rows by the query after / or $. */
+  @Prop draftText: string = '';
 
   onSelect: (item: ComposerSlashItem) => void = (_item: ComposerSlashItem): void => {};
-  onClose: () => void = (): void => {};
 
-  @State query: string = '';
+  private groupLabel(): string {
+    return this.mode === 'skill' ? 'Skills' : 'Commands';
+  }
 
-  private filtered(): ComposerSlashItem[] {
+  private queryNeedle(): string {
+    let raw: string = this.draftText;
+    if (raw.startsWith('/') || raw.startsWith('$')) {
+      raw = raw.substring(1);
+    }
+    // Stop at first whitespace — only the token after the trigger filters.
+    const space: number = raw.indexOf(' ');
+    if (space >= 0) {
+      raw = raw.substring(0, space);
+    }
+    return raw.toLowerCase();
+  }
+
+  private visibleItems(): ComposerSlashItem[] {
     const ordered: ComposerSlashItem[] = orderSlashItems(this.items);
-    const raw: string = this.query.trim();
-    if (raw.length === 0) {
-      return ordered;
-    }
-    // Typing "/" (or "/xxx") scopes to command rows so QA can always find /cmd samples.
-    const commandsOnly: boolean = raw === '/' || raw.startsWith('/');
-    let needle: string = raw.toLowerCase();
-    while (needle.startsWith('/')) {
-      needle = needle.substring(1);
-    }
+    const wantSkill: boolean = this.mode === 'skill';
+    const needle: string = this.queryNeedle();
     const out: ComposerSlashItem[] = [];
     for (let i: number = 0; i < ordered.length; i++) {
       const item: ComposerSlashItem = ordered[i];
-      if (commandsOnly && item.kind !== 'command') {
+      const isCommand: boolean = item.kind === 'command';
+      if (wantSkill && isCommand) {
         continue;
       }
-      if (raw === '/') {
-        out.push(item);
+      if (!wantSkill && !isCommand) {
         continue;
       }
-      const hay: string = `${item.label} ${item.name} ${item.description}`.toLowerCase();
-      if (needle.length === 0 || hay.indexOf(needle) >= 0) {
-        out.push(item);
+      if (needle.length > 0) {
+        const hay: string = `${item.label} ${item.name} ${item.description}`.toLowerCase();
+        if (hay.indexOf(needle) < 0) {
+          continue;
+        }
       }
+      out.push(item);
     }
     return out;
   }
 
-  private commandsIn(list: ComposerSlashItem[]): ComposerSlashItem[] {
-    const out: ComposerSlashItem[] = [];
-    for (let i: number = 0; i < list.length; i++) {
-      if (list[i].kind === 'command') {
-        out.push(list[i]);
-      }
+  private emptyText(): string {
+    if (this.items.length === 0) {
+      return this.mode === 'skill' ? 'No skills found.' : 'No matching commands.';
     }
-    return out;
+    return this.mode === 'skill' ? 'No skills found.' : 'No matching commands.';
   }
 
-  private skillsIn(list: ComposerSlashItem[]): ComposerSlashItem[] {
-    const out: ComposerSlashItem[] = [];
-    for (let i: number = 0; i < list.length; i++) {
-      if (list[i].kind !== 'command') {
-        out.push(list[i]);
-      }
+  private rowIcon(item: ComposerSlashItem): Resource {
+    if (item.kind === 'command') {
+      return $r('sys.symbol.code_slash');
     }
-    return out;
+    return $r('sys.symbol.folder');
   }
 
   @Builder
-  SectionHeader(label: string) {
-    Text(label)
-      .fontSize(12)
-      .fontWeight(FontWeight.Medium)
-      .fontColor(IosTheme.FOREGROUND_MUTED)
-      .width('100%')
-      .padding({ left: 16, right: 16, top: 12, bottom: 4 });
-  }
+  ItemRow(item: ComposerSlashItem, isLast: boolean) {
+    Row({ space: 10 }) {
+      SymbolGlyph(this.rowIcon(item))
+        .fontSize(14)
+        .fontColor([IosTheme.FOREGROUND_MUTED])
+        .width(16)
+        .height(16);
 
-  @Builder
-  ItemRow(item: ComposerSlashItem) {
-    Column({ space: 2 }) {
       Text(item.label)
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
         .fontColor(IosTheme.FOREGROUND)
-        .width('100%');
+        .constraintSize({ maxWidth: '45%' })
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis });
+
       if (item.description.length > 0) {
         Text(item.description)
           .fontSize(12)
           .fontColor(IosTheme.FOREGROUND_MUTED)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%');
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
       }
     }
-    .alignItems(HorizontalAlign.Start)
-    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
     .width('100%')
+    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .border({
+      width: { bottom: isLast ? 0 : 0.5 },
+      color: IosTheme.BORDER_SUBTLE,
+    })
     .onClick(() => {
       this.onSelect(item);
     });
@@ -123,88 +138,44 @@ export struct ComposerSlashSheet {
 
   build() {
     Column() {
-      Row() {
-        Text(this.title)
-          .fontSize(17)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(IosTheme.FOREGROUND)
-          .layoutWeight(1);
-        Text('Done')
-          .fontSize(16)
-          .fontColor(IosTheme.PRIMARY)
-          .padding({ left: 12, right: 4, top: 8, bottom: 8 })
-          .onClick(() => {
-            this.onClose();
-          });
-      }
-      .width('100%')
-      .padding({ left: 16, right: 12, top: 14, bottom: 8 })
-      .alignItems(VerticalAlign.Center);
-
-      TextInput({ placeholder: 'Filter — type / for commands', text: this.query })
-        .height(40)
-        .margin({ left: 16, right: 16, bottom: 8 })
-        .backgroundColor(IosTheme.CARD_BG)
-        .placeholderColor(IosTheme.FOREGROUND_MUTED)
-        .fontColor(IosTheme.FOREGROUND)
-        .borderRadius(12)
-        .padding({ left: 12, right: 12 })
-        .onChange((value: string) => {
-          this.query = value;
-        });
-
-      if (this.filtered().length === 0) {
-        Column({ space: 8 }) {
-          Text(this.items.length === 0 ? 'No skills or commands from this provider yet.' : 'No matches.')
-            .fontSize(14)
-            .fontColor(IosTheme.FOREGROUND_MUTED)
-            .textAlign(TextAlign.Center);
-          Text('Built-in /model /side /btw /clear always appear under Commands when the catalog is loaded. Type / in the filter to list only /cmd rows.')
-            .fontSize(12)
-            .fontColor(IosTheme.FOREGROUND_TERTIARY)
-            .textAlign(TextAlign.Center);
-        }
+      Text(this.groupLabel().toUpperCase())
+        .fontSize(10)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .letterSpacing(0.8)
         .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-        .padding(24);
+        .padding({ left: 14, right: 14, top: 10, bottom: 4 });
+
+      if (this.visibleItems().length === 0) {
+        Text(this.emptyText())
+          .fontSize(12)
+          .fontColor(IosTheme.FOREGROUND_TERTIARY)
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 8, bottom: 12 });
       } else {
         List({ space: 0 }) {
-          if (this.commandsIn(this.filtered()).length > 0) {
+          ForEach(this.visibleItems(), (item: ComposerSlashItem, index: number) => {
             ListItem() {
-              this.SectionHeader('Commands');
-            }
-            ForEach(this.commandsIn(this.filtered()), (item: ComposerSlashItem) => {
-              ListItem() {
-                this.ItemRow(item);
-              };
-            }, (item: ComposerSlashItem): string => item.id);
-          }
-          if (this.skillsIn(this.filtered()).length > 0) {
-            ListItem() {
-              this.SectionHeader('Skills');
-            }
-            ForEach(this.skillsIn(this.filtered()), (item: ComposerSlashItem) => {
-              ListItem() {
-                this.ItemRow(item);
-              };
-            }, (item: ComposerSlashItem): string => item.id);
-          }
+              this.ItemRow(item, index === this.visibleItems().length - 1);
+            };
+          }, (item: ComposerSlashItem): string => item.id);
         }
         .width('100%')
-        .layoutWeight(1)
-        .scrollBar(BarState.Auto)
-        .divider({
-          strokeWidth: '1px',
-          color: IosTheme.BORDER_SUBTLE,
-          startMargin: 16,
-          endMargin: 16,
-        });
+        .constraintSize({ maxHeight: 180 })
+        .scrollBar(BarState.Off);
       }
     }
     .width('100%')
-    .height('100%')
-    .backgroundColor(ComposerTokens.SHEET_BG);
+    .borderRadius(16)
+    .clip(true)
+    .backgroundColor(ComposerTokens.SURFACE)
+    .border({ width: 0.5, color: ComposerTokens.BORDER })
+    .shadow({
+      radius: 18,
+      color: ComposerTokens.SHADOW,
+      offsetX: 0,
+      offsetY: 6,
+    });
   }
 }
 
@@ -214,4 +185,17 @@ export function slashInsertionText(item: ComposerSlashItem): string {
     return `$${item.name} `;
   }
   return `/${item.name} `;
+}
+
+/** Infer popover mode from the live draft. */
+export function slashPopoverMode(draft: string): string {
+  if (draft.startsWith('$')) {
+    return 'skill';
+  }
+  return 'command';
+}
+
+/** Whether the draft should show the popover (leading / or $). */
+export function shouldShowSlashPopover(draft: string): boolean {
+  return draft.startsWith('/') || draft.startsWith('$');
 }

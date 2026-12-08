@@ -45,6 +45,8 @@ import {
   ComposerSlashItem,
   ComposerSlashSheet,
   slashInsertionText,
+  slashPopoverMode,
+  shouldShowSlashPopover,
 } from './components/ComposerSlashSheet';
 import { ThreadHeaderActions } from './components/ThreadHeaderActions';
 import {
@@ -495,9 +497,9 @@ export struct ThreadView {
     }
   }
 
-  /** Open Skills/commands sheet from / or $ (iOS ComposerCommandPopover), not from +. */
+  /** Open Glass command/skill popover from / or $ (iOS ComposerCommandPopover), not from +. */
   private syncSlashSheetFromDraft(value: string): void {
-    const open: boolean = value.startsWith('/') || value.startsWith('$');
+    const open: boolean = shouldShowSlashPopover(value);
     if (open) {
       this.showSlashSheet = true;
     } else if (this.showSlashSheet) {
@@ -1168,11 +1170,12 @@ export struct ThreadView {
     this.voiceBusy = busy;
   }
 
-    @Builder
-  private SlashSheetBuilder() {
+  @Builder
+  private SlashPopover() {
     ComposerSlashSheet({
       items: this.slashItems,
-      title: 'Skills & commands',
+      mode: slashPopoverMode(this.draftText),
+      draftText: this.draftText,
       onSelect: (item: ComposerSlashItem): void => {
         const insertion: string = slashInsertionText(item);
         const current: string = this.draftText;
@@ -1181,12 +1184,10 @@ export struct ThreadView {
         } else {
           this.draftText = `${insertion}${current}`;
         }
+        this.emitDraftTextIfChanged(this.draftText);
         this.showSlashSheet = false;
         this.setEditorFocusedAnimated(true);
         this.draftController.caretPosition(this.draftText.length);
-      },
-      onClose: (): void => {
-        this.showSlashSheet = false;
       },
     });
   }
@@ -2000,6 +2001,14 @@ export struct ThreadView {
         .backgroundColor(IosTheme.WARNING_BG);
       }
 
+      if (this.showSlashSheet) {
+        Column() {
+          this.SlashPopover();
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, bottom: 8 });
+      }
+
       ComposerSurface({
         usesLargeControls: this.usesLargeControls,
       }) {
@@ -2029,14 +2038,6 @@ export struct ThreadView {
       backgroundColor: ComposerTokens.SHEET_BG,
       onDisappear: (): void => {
         this.showModelPicker = false;
-      },
-    })
-    .bindSheet($$this.showSlashSheet, this.SlashSheetBuilder(), {
-      height: SheetSize.LARGE,
-      showClose: false,
-      backgroundColor: ComposerTokens.SHEET_BG,
-      onDisappear: (): void => {
-        this.showSlashSheet = false;
       },
     });
   }
