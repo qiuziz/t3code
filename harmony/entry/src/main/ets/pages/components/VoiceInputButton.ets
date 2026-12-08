@@ -162,20 +162,21 @@ export struct VoiceInputButton {
 
   @Builder
   private Waveform() {
-    Row({ space: 2 }) {
+    // Slightly taller bars + tighter gap so levels read while dictating (iOS mic chrome).
+    Row({ space: 1.5 }) {
       ForEach(
         this.levels,
         (level: number) => {
           Column()
-            .width(2)
-            .height(2 + level * 12)
-            .borderRadius(1)
+            .width(2.5)
+            .height(3 + level * 14)
+            .borderRadius(1.25)
             .backgroundColor(IosTheme.FOREGROUND);
         },
         (level: number, index: number): string => `${index}:${Math.round(level * 20)}`,
       );
     }
-    .height(14)
+    .height(18)
     .alignItems(VerticalAlign.Center);
   }
 

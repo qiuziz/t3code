@@ -8,6 +8,7 @@ import { IosTheme } from './components/IosTheme';
 import { ThreadFileAudioPreview } from './components/ThreadFileAudioPreview';
 import { ThreadFileImagePreview } from './components/ThreadFileImagePreview';
 import { ThreadFilePdfPreview } from './components/ThreadFilePdfPreview';
+import { MarkdownMessageContent } from './components/ThreadViewComponents';
 import { ThreadFileVideoPreview } from './components/ThreadFileVideoPreview';
 
 /** Mirrors apps/mobile FilesBrowserHeader / FileTreeBrowser spacing. */
@@ -62,6 +63,8 @@ const AUDIO_PREVIEW_EXTENSIONS: string[] = [
 const PDF_PREVIEW_EXTENSION: string = '.pdf';
 /** Preview overlay modes; empty means no preview is open. */
 const PREVIEW_KIND_TEXT: string = 'text';
+const PREVIEW_KIND_MARKDOWN: string = 'markdown';
+const PREVIEW_KIND_TABLE: string = 'table';
 const PREVIEW_KIND_IMAGE: string = 'image';
 const PREVIEW_KIND_VIDEO: string = 'video';
 const PREVIEW_KIND_AUDIO: string = 'audio';
@@ -451,6 +454,125 @@ export function pdfPreviewErrorText(message: string): string {
   return 'The server could not prepare this PDF.';
 }
 
+interface DelimitedPreviewTable {
+  rows: string[][];
+  truncated: boolean;
+}
+
+export function isMarkdownPreviewPath(path: string): boolean {
+  const lower: string = path.toLowerCase();
+  return lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.mdx');
+}
+
+export function isDelimitedPreviewPath(path: string): boolean {
+  const lower: string = path.toLowerCase();
+  return lower.endsWith('.csv') || lower.endsWith('.tsv');
+}
+
+export function delimitedPreviewDelimiter(path: string): string {
+  return path.toLowerCase().endsWith('.tsv') ? '\t' : ',';
+}
+
+/** Lightweight CSV/TSV preview (apps/mobile DelimitedFilePreview limits). */
+export function parseDelimitedPreviewText(
+  text: string,
+  delimiter: string,
+  maxRows: number = 100,
+  maxColumns: number = 30,
+  maxCellLength: number = 2000,
+): DelimitedPreviewTable {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell: string = '';
+  let quoted: boolean = false;
+  let truncated: boolean = false;
+  let index: number = text.length > 0 && text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const endCell = (): void => {
+    if (cell.length > maxCellLength) {
+      cell = cell.substring(0, maxCellLength);
+      truncated = true;
+    }
+    if (row.length < maxColumns) {
+      row.push(cell);
+    } else {
+      truncated = true;
+    }
+    cell = '';
+  };
+  while (index < text.length) {
+    const ch: string = text.charAt(index);
+    if (ch === '"') {
+      if (quoted && index + 1 < text.length && text.charAt(index + 1) === '"') {
+        if (cell.length <= maxCellLength) {
+          cell += '"';
+        } else {
+          truncated = true;
+        }
+        index += 2;
+        continue;
+      }
+      if (quoted || cell.length === 0) {
+        quoted = !quoted;
+        index += 1;
+        continue;
+      }
+    }
+    if (!quoted && (ch === delimiter || ch === '\n' || ch === '\r')) {
+      endCell();
+      if (ch !== delimiter) {
+        rows.push(row);
+        row = [];
+        if (ch === '\r' && index + 1 < text.length && text.charAt(index + 1) === '\n') {
+          index += 1;
+        }
+        if (rows.length === maxRows) {
+          truncated = truncated || index < text.length - 1;
+          return { rows: rows, truncated: truncated };
+        }
+      }
+      index += 1;
+      continue;
+    }
+    if (cell.length <= maxCellLength) {
+      cell += ch;
+    } else {
+      truncated = true;
+    }
+    index += 1;
+  }
+  if (cell.length > 0 || row.length > 0) {
+    endCell();
+    rows.push(row);
+  }
+  return { rows: rows, truncated: truncated || quoted };
+}
+
+export function isSourcePreviewPath(path: string): boolean {
+  const lower: string = path.toLowerCase();
+  const suffixes: string[] = [
+    '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.json5', '.ets', '.swift',
+    '.kt', '.java', '.go', '.rs', '.py', '.rb', '.php', '.css', '.scss', '.less',
+    '.html', '.xml', '.yml', '.yaml', '.toml', '.sh', '.bash', '.zsh', '.sql',
+  ];
+  for (let i: number = 0; i < suffixes.length; i++) {
+    if (lower.endsWith(suffixes[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildSourcePreviewLines(text: string, maxLines: number = 4000): string[] {
+  const raw: string[] = text.split('\n');
+  if (raw.length <= maxLines) {
+    return raw;
+  }
+  const out: string[] = raw.slice(0, maxLines);
+  out.push(`… truncated after ${maxLines} lines on this device`);
+  return out;
+}
+
+
 class FilesRowDataSource implements IDataSource {
   private items: FilesRowView[] = [];
   private listeners: DataChangeListener[] = [];
@@ -620,6 +742,9 @@ export struct ThreadFiles {
   @State previewName: string = '';
   @State previewKind: string = '';
   @State previewText: string = '';
+  @State previewTableRows: string[][] = [];
+  @State previewTableTruncated: boolean = false;
+  @State previewSourceLines: string[] = [];
   @State previewTruncated: boolean = false;
   @State previewDeviceTruncated: boolean = false;
   @State previewPending: boolean = false;
@@ -990,6 +1115,14 @@ export struct ThreadFiles {
       await this.openPdfPreview(store, row.path, row.name);
       return;
     }
+    if (isMarkdownPreviewPath(row.path)) {
+      await this.openMarkdownPreview(store, row.path, row.name);
+      return;
+    }
+    if (isDelimitedPreviewPath(row.path)) {
+      await this.openDelimitedPreview(store, row.path, row.name);
+      return;
+    }
     await this.openTextPreview(store, row.path, row.name);
   }
 
@@ -999,6 +1132,9 @@ export struct ThreadFiles {
     this.previewName = name;
     this.previewKind = PREVIEW_KIND_TEXT;
     this.previewText = '';
+    this.previewTableRows = [];
+    this.previewTableTruncated = false;
+    this.previewSourceLines = [];
     this.previewTruncated = false;
     this.previewDeviceTruncated = false;
     this.previewError = '';
@@ -1017,6 +1153,100 @@ export struct ThreadFiles {
         this.previewDeviceTruncated = result.contents.length > PREVIEW_RENDER_CHAR_LIMIT;
         this.previewText = result.contents.substring(0, PREVIEW_RENDER_CHAR_LIMIT);
         this.previewTruncated = result.truncated;
+        if (isSourcePreviewPath(path)) {
+          this.previewSourceLines = buildSourcePreviewLines(this.previewText);
+        } else {
+          this.previewSourceLines = [];
+        }
+      }
+    } catch (caught) {
+      if (generation !== this.generation || this.previewPath !== path) {
+        return;
+      }
+      const message: string = formatErrorMessage(caught as Object);
+      this.previewError = previewErrorText(message);
+    } finally {
+      if (generation === this.generation && this.previewPath === path) {
+        this.previewPending = false;
+      }
+    }
+  }
+
+  private async openMarkdownPreview(store: FilesStore, path: string, name: string): Promise<void> {
+    const generation: number = this.generation;
+    this.previewPath = path;
+    this.previewName = name;
+    this.previewKind = PREVIEW_KIND_MARKDOWN;
+    this.previewText = '';
+    this.previewTableRows = [];
+    this.previewTableTruncated = false;
+    this.previewSourceLines = [];
+    this.previewTruncated = false;
+    this.previewDeviceTruncated = false;
+    this.previewError = '';
+    this.previewPending = true;
+    this.resetImageState();
+    this.resetVideoState();
+    this.resetAudioState();
+    try {
+      const result: ReadFileResult = await store.readFile(this.cwd, path);
+      if (generation !== this.generation || this.previewPath !== path) {
+        return;
+      }
+      if (!result.exists) {
+        this.previewError = 'This file no longer exists.';
+      } else {
+        this.previewDeviceTruncated = result.contents.length > PREVIEW_RENDER_CHAR_LIMIT;
+        this.previewText = result.contents.substring(0, PREVIEW_RENDER_CHAR_LIMIT);
+        this.previewTruncated = result.truncated;
+      }
+    } catch (caught) {
+      if (generation !== this.generation || this.previewPath !== path) {
+        return;
+      }
+      const message: string = formatErrorMessage(caught as Object);
+      this.previewError = previewErrorText(message);
+    } finally {
+      if (generation === this.generation && this.previewPath === path) {
+        this.previewPending = false;
+      }
+    }
+  }
+
+  private async openDelimitedPreview(store: FilesStore, path: string, name: string): Promise<void> {
+    const generation: number = this.generation;
+    this.previewPath = path;
+    this.previewName = name;
+    this.previewKind = PREVIEW_KIND_TABLE;
+    this.previewText = '';
+    this.previewTableRows = [];
+    this.previewTableTruncated = false;
+    this.previewSourceLines = [];
+    this.previewTruncated = false;
+    this.previewDeviceTruncated = false;
+    this.previewError = '';
+    this.previewPending = true;
+    this.resetImageState();
+    this.resetVideoState();
+    this.resetAudioState();
+    try {
+      const result: ReadFileResult = await store.readFile(this.cwd, path);
+      if (generation !== this.generation || this.previewPath !== path) {
+        return;
+      }
+      if (!result.exists) {
+        this.previewError = 'This file no longer exists.';
+      } else {
+        this.previewDeviceTruncated = result.contents.length > PREVIEW_RENDER_CHAR_LIMIT;
+        const clipped: string = result.contents.substring(0, PREVIEW_RENDER_CHAR_LIMIT);
+        this.previewText = clipped;
+        this.previewTruncated = result.truncated;
+        const table: DelimitedPreviewTable = parseDelimitedPreviewText(
+          clipped,
+          delimitedPreviewDelimiter(path),
+        );
+        this.previewTableRows = table.rows;
+        this.previewTableTruncated = table.truncated;
       }
     } catch (caught) {
       if (generation !== this.generation || this.previewPath !== path) {
@@ -1981,18 +2211,103 @@ export struct ThreadFiles {
             .padding({ left: 16, right: 16, top: 10 })
             .backgroundColor(IosTheme.SCREEN_BG);
         }
-        Scroll() {
-          Text(this.previewText.length > 0 ? this.previewText : 'This file is empty.')
-            .fontSize(13)
-            .lineHeight(19)
-            .fontColor(IosTheme.FOREGROUND)
+        if (this.previewKind === PREVIEW_KIND_MARKDOWN) {
+          Scroll() {
+            Column() {
+              MarkdownMessageContent({ text: this.previewText.length > 0 ? this.previewText : '_Empty markdown file._' });
+            }
             .width('100%')
             .padding({ left: 16, right: 16, top: 12, bottom: 24 })
-            .copyOption(CopyOptions.LocalDevice);
+            .alignItems(HorizontalAlign.Start);
+          }
+          .layoutWeight(1)
+          .align(Alignment.TopStart)
+          .width('100%');
+        } else if (this.previewKind === PREVIEW_KIND_TABLE) {
+          if (this.previewTableTruncated) {
+            Text('Table limited to the first 100 rows and 30 columns. Source shows the rest.')
+              .fontSize(12)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 8, bottom: 4 });
+          }
+          Scroll() {
+            Scroll() {
+              Column({ space: 0 }) {
+                ForEach(this.previewTableRows, (row: string[], rowIndex: number) => {
+                  Row({ space: 0 }) {
+                    ForEach(row, (cell: string, colIndex: number) => {
+                      Text(cell.length > 0 ? cell : ' ')
+                        .fontSize(12)
+                        .fontFamily('monospace')
+                        .fontColor(IosTheme.FOREGROUND)
+                        .fontWeight(rowIndex === 0 ? FontWeight.Medium : FontWeight.Normal)
+                        .width(140)
+                        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                        .border({
+                          width: { right: 1, bottom: 1 },
+                          color: IosTheme.BORDER,
+                        })
+                        .backgroundColor(rowIndex === 0 ? IosTheme.SUBTLE_BG : IosTheme.CARD_BG);
+                    }, (cell: string, colIndex: number): string => `c${rowIndex}-${colIndex}-${cell.substring(0, 24)}`);
+                  }
+                  .width('auto');
+                }, (row: string[], rowIndex: number): string => `r${rowIndex}-${row.length}`);
+              }
+              .alignItems(HorizontalAlign.Start)
+              .padding({ left: 16, right: 16, top: 8, bottom: 24 });
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Auto)
+            .width('100%');
+          }
+          .layoutWeight(1)
+          .align(Alignment.TopStart)
+          .width('100%');
+        } else if (this.previewSourceLines.length > 0) {
+          Scroll() {
+            Column({ space: 0 }) {
+              ForEach(this.previewSourceLines, (line: string, lineIndex: number) => {
+                Row({ space: 0 }) {
+                  Text(`${lineIndex + 1}`)
+                    .fontSize(11)
+                    .fontFamily('monospace')
+                    .fontColor(IosTheme.FOREGROUND_TERTIARY)
+                    .width(44)
+                    .textAlign(TextAlign.End)
+                    .padding({ right: 10 });
+                  Text(line.length > 0 ? line : ' ')
+                    .fontSize(12)
+                    .fontFamily('monospace')
+                    .fontColor(IosTheme.FOREGROUND)
+                    .layoutWeight(1);
+                }
+                .width('100%')
+                .padding({ left: 8, right: 12, top: 1, bottom: 1 })
+                .alignItems(VerticalAlign.Top);
+              }, (line: string, lineIndex: number): string => `L${lineIndex}:${line.substring(0, 32)}`);
+            }
+            .width('100%')
+            .padding({ top: 8, bottom: 24 })
+            .alignItems(HorizontalAlign.Start);
+          }
+          .layoutWeight(1)
+          .align(Alignment.TopStart)
+          .width('100%');
+        } else {
+          Scroll() {
+            Text(this.previewText.length > 0 ? this.previewText : 'This file is empty.')
+              .fontSize(13)
+              .lineHeight(19)
+              .fontColor(IosTheme.FOREGROUND)
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 12, bottom: 24 })
+              .copyOption(CopyOptions.LocalDevice);
+          }
+          .layoutWeight(1)
+          .align(Alignment.TopStart)
+          .width('100%');
         }
-        .layoutWeight(1)
-        .align(Alignment.TopStart)
-        .width('100%');
       }
     }
     .width('100%')

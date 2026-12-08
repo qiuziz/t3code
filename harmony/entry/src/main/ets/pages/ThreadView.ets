@@ -192,6 +192,8 @@ export struct ThreadView {
   /** iOS keeps the feed invisible until its first position settles; this is that window. */
   @State scrollRestoring: boolean = false;
   @State editorFocused: boolean = false;
+  /** Mirrored expand flag so draft-driven expand can animate like focus. */
+  @State composerChromeExpanded: boolean = false;
   @State showModelPicker: boolean = false;
   @State showSlashSheet: boolean = false;
   @State localModelSelection: ModelSelectionPayload | null = null;
@@ -532,6 +534,7 @@ export struct ThreadView {
     this.lastSyncedInitialDraft = this.initialDraftText;
     this.draftText = this.initialDraftText;
     this.lastEmittedDraftText = this.initialDraftText;
+    this.syncComposerChromeExpanded(false);
     this.draftSelectionStart = this.initialDraftText.length;
     this.draftSelectionEnd = this.initialDraftText.length;
     this.beginScrollSession();
@@ -554,6 +557,7 @@ export struct ThreadView {
         this.lastEmittedDraftText = this.initialDraftText;
         this.draftSelectionStart = this.initialDraftText.length;
         this.draftSelectionEnd = this.initialDraftText.length;
+        this.syncComposerChromeExpanded(false);
       }
     }
   }
@@ -1168,13 +1172,34 @@ export struct ThreadView {
     }
   }
 
-  private isComposerExpanded(): boolean {
+    private desiredComposerExpanded(): boolean {
     // iOS expands from content overflow / focus, not from opening Thread settings.
     // Keeping showModelPicker out avoids the compact row jumping under the sheet.
     return (
       this.editorFocused ||
       this.draftText.includes('\n') ||
       this.draftText.length > 24
+    );
+  }
+
+  private isComposerExpanded(): boolean {
+    return this.composerChromeExpanded;
+  }
+
+  private syncComposerChromeExpanded(animated: boolean = true): void {
+    const next: boolean = this.desiredComposerExpanded();
+    if (next === this.composerChromeExpanded) {
+      return;
+    }
+    if (!animated) {
+      this.composerChromeExpanded = next;
+      return;
+    }
+    this.getUIContext().animateTo(
+      { duration: ComposerTokens.TRANSITION_DURATION_MS, curve: Curve.EaseOut },
+      () => {
+        this.composerChromeExpanded = next;
+      },
     );
   }
 
@@ -1190,6 +1215,7 @@ export struct ThreadView {
       { duration: ComposerTokens.TRANSITION_DURATION_MS, curve: Curve.EaseOut },
       () => {
         this.editorFocused = focused;
+        this.composerChromeExpanded = this.desiredComposerExpanded();
       },
     );
   }
@@ -1412,6 +1438,7 @@ export struct ThreadView {
             this.draftText = value;
             this.emitDraftTextIfChanged(value);
             this.syncSlashSheetFromDraft(value);
+            this.syncComposerChromeExpanded(true);
           })
           .onFocus(() => {
             this.setEditorFocusedAnimated(true);

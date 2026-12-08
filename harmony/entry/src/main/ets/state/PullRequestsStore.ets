@@ -210,6 +210,16 @@ export interface PullRequestMergeCapabilitiesView {
 }
 
 /** The change request itself plus its conversation feed, as one screen consumes it. */
+export interface PullRequestChangedFileView {
+  path: string;
+  /** added | modified | removed | renamed */
+  status: string;
+  additions: number;
+  deletions: number;
+  /** Unified-diff stub for QA fixture / offline preview; empty when host has no patch. */
+  patch: string;
+}
+
 export interface PullRequestDetailData {
   provider: string;
   projectId: string;
@@ -252,6 +262,7 @@ export interface PullRequestDetailData {
   commentsTruncated: boolean;
   reviewThreads: PullRequestReviewThreadView[];
   commits: PullRequestCommitView[];
+  changedFileEntries: PullRequestChangedFileView[];
 }
 
 /** One action to run on a change request; empty fields are left out of the request. */
@@ -967,6 +978,7 @@ export function parsePullRequestDetail(raw: object): PullRequestDetailData {
     commentsTruncated: false,
     reviewThreads: [],
     commits: [],
+    changedFileEntries: [],
   };
 }
 
@@ -1022,6 +1034,7 @@ export function applyPullRequestActivity(
     commentsTruncated: asBoolean(wire.commentsTruncated),
     reviewThreads: threads,
     commits: parsePullRequestCommits(wire.commits),
+    changedFileEntries: detail.changedFileEntries,
   };
 }
 
@@ -1679,8 +1692,8 @@ function makePrQaFixtureDetail(entry: PullRequestEntryView): PullRequestDetailDa
     capabilities: {
       diff: true,
       comment: true,
-      actions: [],
-      mergeMethods: [],
+      actions: ['merge'],
+      mergeMethods: ['squash', 'merge'],
       updateMethods: [],
       deleteBranch: false,
       reviewVerdicts: ['comment', 'approve', 'request-changes'],
@@ -1691,19 +1704,51 @@ function makePrQaFixtureDetail(entry: PullRequestEntryView): PullRequestDetailDa
       canSetLabels: false,
     },
     viewerPermissions: {
-      actions: [],
+      actions: ['merge'],
       comment: true,
       resolve: false,
       verdicts: ['comment', 'approve', 'request-changes'],
       requestReviewers: false,
       updateMethods: [],
     },
-    mergeCapabilities: { merge: false, squash: false, rebase: false, fastForward: false },
+    mergeCapabilities: { merge: true, squash: true, rebase: false, fastForward: false },
     comments: mapPrQaFixtureComments(),
     commentCount: mapPrQaFixtureComments().length,
     commentsTruncated: false,
-    reviewThreads: [],
-    commits: [{ oid: 'fixtureheadsha0001', messageHeadline: 'fixture commit', committedDate: entry.createdAt, author: 'qiuz' }],
+    reviewThreads: [{
+      id: 'qa-thread-1',
+      path: 'harmony/entry/src/main/ets/pages/ThreadFiles.ets',
+      line: 971,
+      side: 'RIGHT',
+      isResolved: false,
+      isOutdated: false,
+      comments: [{
+        id: 'qa-thread-c1',
+        author: { login: 'qiuz', avatarUrl: '', isBot: false },
+        body: 'Fixture inline note: open Files tab to review the stub patch.',
+        createdAt: entry.createdAt,
+      }],
+    }],
+    commits: [
+      { oid: 'fixtureheadsha0001', messageHeadline: 'fixture: deepen PR files path', committedDate: entry.createdAt, author: 'qiuz' },
+      { oid: 'fixtureheadsha0000', messageHeadline: 'fixture: seed QA PR', committedDate: entry.createdAt, author: 'qiuz' },
+    ],
+    changedFileEntries: [
+      {
+        path: 'harmony/entry/src/main/ets/pages/ThreadFiles.ets',
+        status: 'modified',
+        additions: 8,
+        deletions: 2,
+        patch: '@@ -960,6 +960,12 @@\n   private async openPreview(row: FilesRowView): Promise<void> {\n+    if (isMarkdownPreviewPath(row.path)) {\n+      await this.openMarkdownPreview(store, row.path, row.name);\n+      return;\n+    }\n     if (isVideoPreviewPath(row.path)) {\n',
+      },
+      {
+        path: 'docs/qa-fixture-notes.md',
+        status: 'added',
+        additions: 4,
+        deletions: 0,
+        patch: '@@ -0,0 +1,4 @@\n+# QA fixture notes\n+\n+Use Settings → Voice → QA PR fixture, then open PR #9001 → Files.\n',
+      },
+    ],
   };
 }
 
@@ -2108,6 +2153,10 @@ export class PullRequestsStore {
   async runAction(ref: PullRequestRefInput, action: PullRequestActionPayload): Promise<void> {
     if (action.action.length === 0) {
       throw new Error('Pull request action is empty');
+    }
+    if (isPrQaFixtureRef(ref)) {
+      // Device QA only: accept merge/update actions locally so the Merge sheet is clickable.
+      return;
     }
     const payload: PullRequestActionWire = {
       projectId: ref.projectId,
