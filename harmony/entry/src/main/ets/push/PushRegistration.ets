@@ -11,6 +11,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { pushService } from '@kit.PushKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { ensureServiceInformationSlot } from './PushLocalNotifier';
 
 const STORE_NAME: string = 't3.push';
 const TOKEN_KEY: string = 'pushToken';
@@ -276,6 +277,7 @@ export async function ensureNotificationPermission(context: common.Context): Pro
     hilog.warn(DOMAIN, TAG, 'isNotificationEnabled failed %{public}s', JSON.stringify(caught));
   }
   if (enabled) {
+    await ensureServiceInformationSlot();
     return true;
   }
   try {
@@ -287,7 +289,11 @@ export async function ensureNotificationPermission(context: common.Context): Pro
     // 1600004 = already denied / Has popped — leave secondary grant to About.
     hilog.warn(DOMAIN, TAG, 'startup requestEnableNotification failed code=%{public}d', code);
   }
-  return await readNotificationEnabled();
+  const granted: boolean = await readNotificationEnabled();
+  if (granted) {
+    await ensureServiceInformationSlot();
+  }
+  return granted;
 }
 
 /**
@@ -296,6 +302,7 @@ export async function ensureNotificationPermission(context: common.Context): Pro
  */
 export async function refreshPushRegistration(context: common.Context): Promise<PushRegistrationSnapshot> {
   await ensureNotificationPermission(context);
+  await ensureServiceInformationSlot();
   try {
     const token: string = await pushService.getToken();
     const snapshot: PushRegistrationSnapshot = {

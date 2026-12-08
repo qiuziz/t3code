@@ -20,6 +20,7 @@ import { window } from '@kit.ArkUI';
 
 const DOMAIN = 0x0000;
 const PENDING_PAIRING_KEY = 't3PendingPairingUrl';
+const PENDING_THREAD_KEY = 't3PendingOpenThreadId';
 const APP_FOREGROUND_KEY = 't3AppForeground';
 const BACKGROUNDED_AT_KEY = 't3AppBackgroundedAtMs';
 const LAST_BACKGROUND_MS_KEY = 't3LastBackgroundMs';
@@ -59,6 +60,21 @@ function routePairingWant(want: Want): void {
   const pairingUrl: string = pairingUrlFromWant(want);
   if (pairingUrl.length > 0) {
     AppStorage.setOrCreate(PENDING_PAIRING_KEY, pairingUrl);
+  }
+  routeNotificationWant(want);
+}
+
+/** Opens a thread when the user taps a local/remote completion notification. */
+function routeNotificationWant(want: Want): void {
+  try {
+    if (want.parameters === undefined || want.parameters === null) {
+      return;
+    }
+    const threadRaw: Object | undefined = want.parameters['t3_thread_id'] as Object | undefined;
+    if (typeof threadRaw === 'string' && threadRaw.trim().length > 0) {
+      AppStorage.setOrCreate(PENDING_THREAD_KEY, threadRaw.trim());
+    }
+  } catch (_caught) {
   }
 }
 

@@ -459,6 +459,8 @@ struct Index {
 
   @StorageLink('t3PendingPairingUrl') @Watch('onPendingPairingUrlChanged')
   pendingPairingUrl: string = '';
+  @StorageLink('t3PendingOpenThreadId') @Watch('onPendingOpenThreadIdChanged')
+  pendingOpenThreadId: string = '';
   @StorageLink('t3AppForeground') @Watch('onForegroundChanged')
   appForeground: boolean = true;
   @StorageLink('t3FollowUpBehavior')
@@ -572,6 +574,17 @@ struct Index {
     this.pendingPairingUrl = '';
     this.pairingUrl = incomingPairing;
     this.handleConnectAction();
+  }
+
+  /** Tap on a completion notification → open that thread (best-effort). */
+  private onPendingOpenThreadIdChanged(): void {
+    const threadId: string = this.pendingOpenThreadId.trim();
+    if (threadId.length === 0) {
+      return;
+    }
+    this.pendingOpenThreadId = '';
+    AppStorage.setOrCreate('t3PendingOpenThreadId', '');
+    void this.handleSelectThread(threadId);
   }
 
   aboutToDisappear(): void {

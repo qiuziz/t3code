@@ -5,6 +5,11 @@
  * `platform=harmonyos` + AGC Push rights. This module only covers the case
  * where the process is alive, the socket is still receiving, and the UI is
  * not in the foreground — publish a SERVICE_INFORMATION local notification.
+ *
+ * Copy density mirrors apps/mobile + relay agentActivityAlerts:
+ * title = thread title (≤120), body = "Done|Failed: {project}" or
+ * "Agent work completed|failed". Harmony has no Live Activity; this local
+ * banner is the product substitute.
  */
 import { publishLocalPushNotification } from './PushLocalNotifier';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -13,6 +18,8 @@ const DOMAIN: number = 0x3200;
 const TAG: string = 'CompletionNotifier';
 const APP_FOREGROUND_KEY: string = 't3AppForeground';
 const DEBOUNCE_MS: number = 4000;
+const TITLE_MAX: number = 120;
+const BODY_MAX: number = 608;
 
 const lastNotifiedAtByThread: Map<string, number> = new Map<string, number>();
 
@@ -38,12 +45,58 @@ function notificationIdForThread(threadId: string): number {
   return 42000000 + (abs % 1000000);
 }
 
-function bodyForStatus(status: string): string {
+function collapseSpaces(text: string): string {
+  const parts: string[] = text.trim().split(' ');
+  const kept: string[] = [];
+  for (let i: number = 0; i < parts.length; i++) {
+    if (parts[i].length > 0) {
+      kept.push(parts[i]);
+    }
+  }
+  return kept.join(' ');
+}
+
+function clipText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  if (maxChars <= 1) {
+    return text.substring(0, maxChars);
+  }
+  return `${text.substring(0, maxChars - 1)}…`;
+}
+
+/** Maps run/thread settle status onto iOS alert status labels (Done / Failed). */
+function statusLabel(status: string): string {
   const lower: string = status.toLowerCase();
   if (lower === 'failed' || lower === 'error' || lower === 'cancelled' || lower === 'canceled') {
-    return `Run ${lower}`;
+    return 'Failed';
   }
-  return 'Run completed';
+  return 'Done';
+}
+
+/**
+ * iOS/Android terminal alert body: `${Done|Failed}: ${projectTitle}`, with the
+ * Live Activity fallback strings when the project title is empty.
+ */
+export function bodyForCompletion(status: string, projectTitle: string): string {
+  const label: string = statusLabel(status);
+  const project: string = collapseSpaces(projectTitle);
+  if (project.length > 0) {
+    return clipText(`${label}: ${project}`, BODY_MAX);
+  }
+  if (label === 'Failed') {
+    return 'Agent work failed';
+  }
+  return 'Agent work completed';
+}
+
+export function titleForCompletion(title: string): string {
+  const trimmed: string = collapseSpaces(title);
+  if (trimmed.length === 0) {
+    return 'T3 Code';
+  }
+  return clipText(trimmed, TITLE_MAX);
 }
 
 /**
@@ -54,6 +107,7 @@ export function notifyRunCompletedIfBackgrounded(
   threadId: string,
   title: string,
   status: string,
+  projectTitle: string,
 ): void {
   if (threadId.length === 0) {
     return;
@@ -67,8 +121,8 @@ export function notifyRunCompletedIfBackgrounded(
     return;
   }
   lastNotifiedAtByThread.set(threadId, now);
-  const safeTitle: string = title.trim().length > 0 ? title.trim() : 'T3 Code';
-  const body: string = bodyForStatus(status);
+  const safeTitle: string = titleForCompletion(title);
+  const body: string = bodyForCompletion(status, projectTitle);
   hilog.info(
     DOMAIN,
     TAG,
@@ -80,5 +134,6 @@ export function notifyRunCompletedIfBackgrounded(
     title: safeTitle,
     body: body,
     notificationId: notificationIdForThread(threadId),
+    threadId: threadId,
   });
 }

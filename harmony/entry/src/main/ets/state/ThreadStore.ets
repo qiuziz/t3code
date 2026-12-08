@@ -4643,9 +4643,18 @@ export class ThreadStore {
       this.activeThreadStatusValue = normalizeThreadDisplayStatus(summary.status);
     }
     if (wasWorking && !threadSummaryLooksWorking(summary)) {
-      notifyRunCompletedIfBackgrounded(summary.id, summary.title, summary.latestRunStatus.length > 0
+      const settleStatus: string = summary.latestRunStatus.length > 0
         ? summary.latestRunStatus
-        : summary.status);
+        : summary.status;
+      const notifyTitle: string = summary.title.trim().length > 0
+        ? summary.title
+        : this.resolveThreadNotifyTitle(summary.id);
+      notifyRunCompletedIfBackgrounded(
+        summary.id,
+        notifyTitle,
+        settleStatus,
+        summary.projectTitle,
+      );
     }
     return true;
   }
@@ -5193,7 +5202,13 @@ export class ThreadStore {
           this.stopPendingRunId = '';
           if (this.activeThreadId !== null && this.activeThreadId.length > 0) {
             const activeTitle: string = this.resolveActiveThreadTitle();
-            notifyRunCompletedIfBackgrounded(this.activeThreadId, activeTitle, run.status);
+            const activeProject: string = this.resolveThreadNotifyProject(this.activeThreadId);
+            notifyRunCompletedIfBackgrounded(
+              this.activeThreadId,
+              activeTitle,
+              run.status,
+              activeProject,
+            );
           }
         } else if (this.activeRunId === null) {
           this.stopPendingValue = false;
@@ -5218,15 +5233,39 @@ export class ThreadStore {
     if (this.activeThreadId === null || this.activeThreadId.length === 0) {
       return 'T3 Code';
     }
-    const listed: ThreadSummary | undefined = this.threadMap.get(this.activeThreadId);
+    return this.resolveThreadNotifyTitle(this.activeThreadId);
+  }
+
+  /** Title for completion alerts; falls back across active + archived lists. */
+  private resolveThreadNotifyTitle(threadId: string): string {
+    if (threadId.length === 0) {
+      return 'T3 Code';
+    }
+    const listed: ThreadSummary | undefined = this.threadMap.get(threadId);
     if (listed !== undefined && listed.title.trim().length > 0) {
       return listed.title;
     }
-    const archived: ThreadSummary | undefined = this.archivedThreadMap.get(this.activeThreadId);
+    const archived: ThreadSummary | undefined = this.archivedThreadMap.get(threadId);
     if (archived !== undefined && archived.title.trim().length > 0) {
       return archived.title;
     }
     return 'T3 Code';
+  }
+
+  /** Project title for iOS-aligned `Done: {project}` completion bodies. */
+  private resolveThreadNotifyProject(threadId: string): string {
+    if (threadId.length === 0) {
+      return '';
+    }
+    const listed: ThreadSummary | undefined = this.threadMap.get(threadId);
+    if (listed !== undefined && listed.projectTitle.trim().length > 0) {
+      return listed.projectTitle;
+    }
+    const archived: ThreadSummary | undefined = this.archivedThreadMap.get(threadId);
+    if (archived !== undefined && archived.projectTitle.trim().length > 0) {
+      return archived.projectTitle;
+    }
+    return '';
   }
 
   /** True while a queued run waits for the user to release the queue. */

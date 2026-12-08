@@ -1418,8 +1418,8 @@ export struct SettingsView {
     const mm: string = `${now.getMinutes()}`.padStart(2, '0');
     const ss: string = `${now.getSeconds()}`.padStart(2, '0');
     const ok: boolean = await publishLocalPushNotification({
-      title: 'T3 Local Lock',
-      body: `LOCAL ${hh}:${mm}:${ss}`,
+      title: 'T3 Code',
+      body: `Done: Smoke · ${hh}:${mm}:${ss}`,
     });
     try {
       this.getUIContext().getPromptAction().showToast({
