@@ -11,9 +11,7 @@ import { sortUsageWindows } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -134,20 +132,10 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     Scope.Scope
   >;
 }) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const caBundlePath = yield* resolveAntigravityCaBundle(
     yield* HostProcess.Platform,
     input.environment,
-  );
-  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
-  const usageHome = path.join(input.profileDirectory, "usage-home");
-  const usageTokenPath = path.join(
-    usageHome,
-    ".gemini",
-    "antigravity-cli",
-    "antigravity-oauth-token",
   );
 
   // One read at a time: a run refreshes the signed-in token, so two overlapping runs would race.
@@ -207,14 +195,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       );
     }
 
-    if (!(yield* fs.exists(tokenPath))) {
-      yield* fs.remove(usageTokenPath, { force: true });
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: SIGN_IN_MESSAGE,
-      });
-    }
     const executable = yield* input.executable;
     if (
       executable.version !== null &&
@@ -226,17 +206,17 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: UPDATE_MESSAGE,
       });
     }
-    // Copy each time so the read follows the instance's current sign-in, not an older account.
-    yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
-    yield* fs.copyFile(tokenPath, usageTokenPath);
-    yield* fs.chmod(usageTokenPath, 0o600);
-    const env = antigravityUsageEnvironment(input.environment, usageHome, caBundlePath);
+    const env = antigravityUsageEnvironment(
+      input.environment,
+      input.environment.HOME ?? input.profileDirectory,
+      caBundlePath,
+    );
     const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
       env,
     });
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
-        cwd: usageHome,
+        cwd: input.profileDirectory,
         env,
         extendEnv: false,
         shell: resolved.shell,
@@ -320,15 +300,12 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     clearSignInHold: Effect.sync(() => {
       signedOutHold = false;
     }),
-    // Signing out drops the retained limits, the read interval, and the copied credential.
-    clear: Effect.andThen(
-      Effect.sync(() => {
-        cached = undefined;
-        lastAttemptAtMs = 0;
-        lastCliRunAtMs = 0;
-        signedOutHold = false;
-      }),
-      fs.remove(usageTokenPath, { force: true }).pipe(Effect.ignore),
-    ),
+    // Signing out drops the retained limits and the read interval.
+    clear: Effect.sync(() => {
+      cached = undefined;
+      lastAttemptAtMs = 0;
+      lastCliRunAtMs = 0;
+      signedOutHold = false;
+    }),
   };
 });
