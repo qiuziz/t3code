@@ -125,6 +125,10 @@ jobs:
           tag=""
           while read -r candidate; do
             [[ -z "$candidate" ]] && continue
+            # Only -N tags name a desktop/CLI build. A base tag (v0.1.14) carries the
+            # server runtime for in-app updates and must never be reused here: reusing
+            # it would package a -N app build under the base tag.
+            [[ "$candidate" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || continue
             sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${candidate}" --jq .sha 2>/dev/null || true)"
             if [[ "$sha" == "$GITHUB_SHA" ]]; then
               tag="$candidate"
