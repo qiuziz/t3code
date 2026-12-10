@@ -93,6 +93,10 @@ jobs:
           tag=""
           while read -r candidate; do
             [[ -z "$candidate" ]] && continue
+            # Only -N tags name a desktop/CLI build. A base tag (v0.1.14) carries the
+            # server runtime for in-app updates and must never be reused here: reusing
+            # it would make this workflow publish -N artifacts under the base tag.
+            [[ "$candidate" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || continue
             sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${candidate}" --jq .sha 2>/dev/null || true)"
             if [[ "$sha" == "$GITHUB_SHA" ]]; then
               tag="$candidate"
@@ -229,3 +233,52 @@ jobs:
               --notes "Fork headless CLI archive (linux-x64)."
           fi
           echo "CLI archive: https://github.com/qiuziz/t3code/releases/download/$tag/t3-${version}-linux-x64.tar.gz"
+
+      # The in-app "update server" flow resolves v<base>, not the -N tag: the app's
+      # APP_VERSION is the manifest base version, and the staged preflight requires the
+      # staged runtime to report exactly that version. The executable inside the archive
+      # is compiled from apps/server/package.json (the fork base), so the same bytes serve
+      # both tags; republish them under the base name with their own checksum manifest.
+      # The base release is refreshed on every build so runtime fixes merged after the
+      # upstream sync still reach servers that install v<base>.
+      - name: Publish base-version server runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="$(node -p "require('./apps/desktop/package.json').version.split('-')[0]")"
+          base_archive="t3-${base}-linux-x64.tar.gz"
+          source_archive="$(ls release-cli/*.tar.gz | head -1)"
+
+          # Republishing bytes whose runtime reports a -N version would fail the staged
+          # preflight after install, so verify the exact version before publishing.
+          extract="$RUNNER_TEMP/base-runtime-check"
+          rm -rf "$extract"
+          mkdir -p "$extract"
+          tar -xf "$source_archive" -C "$extract" --strip-components=1
+          reported="$("$extract/t3" --version)"
+          if [[ "$reported" != "t3 v${base}" ]]; then
+            echo "::error::Archive runtime reports '${reported}', expected 't3 v${base}'."
+            exit 1
+          fi
+
+          mkdir -p release-base
+          cp "$source_archive" "release-base/${base_archive}"
+          shasum -a 256 "release-base/${base_archive}" \
+            | awk -v n="$base_archive" '{print $1 "  " n}' > release-base/SHA256SUMS
+          cat release-base/SHA256SUMS
+
+          base_tag="v${base}"
+          if gh release view "$base_tag" >/dev/null 2>&1; then
+            gh release upload "$base_tag" release-base/* --clobber
+            # A runtime-only release must never become the repository "latest": the
+            # desktop updater resolves /releases/latest and needs latest-mac.yml.
+            gh release edit "$base_tag" --latest=false
+          else
+            gh release create "$base_tag" release-base/* \
+              --latest=false \
+              --target "$GITHUB_SHA" \
+              --title "T3 Code Custom ${base} server runtime" \
+              --notes "Server runtime archive for in-app self-update to ${base}. Not the desktop release; see the latest -N release for the app, DMG and install.sh artifacts."
+          fi
+          echo "Server runtime: https://github.com/qiuziz/t3code/releases/download/${base_tag}/${base_archive}"
