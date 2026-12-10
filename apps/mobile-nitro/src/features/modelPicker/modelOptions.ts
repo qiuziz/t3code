@@ -7,6 +7,7 @@ import {
   type ModelCapabilities,
   type ModelSelection,
   type ProjectId,
+  type ProviderIconBrand,
   type ProviderOptionSelection,
   type RuntimeMode,
   type ServerConfig,
@@ -20,6 +21,7 @@ export type ModelOption = {
   readonly providerKey: string;
   readonly providerLabel: string;
   readonly driver: string;
+  readonly iconBrand?: ProviderIconBrand | undefined;
   readonly isDefault: boolean;
   readonly isLegacy: boolean;
   readonly capabilities: ModelCapabilities | null;
@@ -31,6 +33,7 @@ export type ProviderGroup = {
   readonly providerKey: string;
   readonly providerLabel: string;
   readonly driver: string;
+  readonly iconBrand?: ProviderIconBrand | undefined;
   readonly models: ReadonlyArray<ModelOption>;
 };
 
@@ -145,6 +148,7 @@ function computeModelOptions(
         providerKey: provider.instanceId,
         providerLabel,
         driver: provider.driver,
+        ...(provider.iconBrand ? { iconBrand: provider.iconBrand } : {}),
         isDefault: model.isDefault === true,
         isLegacy: model.isLegacy === true,
         capabilities: model.capabilities,
@@ -166,6 +170,7 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
         providerKey: option.providerKey,
         providerLabel: option.providerLabel,
         driver: option.driver,
+        ...(option.iconBrand ? { iconBrand: option.iconBrand } : {}),
         models: [option],
       });
   }

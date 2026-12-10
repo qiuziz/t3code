@@ -7,6 +7,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
+  type ProviderIconBrand,
   type ProviderOptionDescriptor,
   type RuntimeMode,
   type ThreadId,
@@ -183,6 +184,7 @@ export function useModelSummary(ref: ThreadRef) {
       : undefined;
   return {
     driver: current?.driver ?? null,
+    iconBrand: current?.iconBrand,
     label: current?.shortName ?? selection?.model ?? m(msg("Model")),
     effortLabel,
   };
@@ -192,6 +194,7 @@ type RailRowMap = {
   rail: {
     readonly id: Rail;
     readonly driver: string | null;
+    readonly iconBrand: ProviderIconBrand | undefined;
     readonly selected: boolean;
   };
 };
@@ -200,6 +203,7 @@ type MainRowMap = {
   header: {
     readonly title: string;
     readonly driver: string | null;
+    readonly iconBrand: ProviderIconBrand | undefined;
     readonly icon: string | null;
   };
   model: {
@@ -273,7 +277,12 @@ function RailItemView(props: RailRowMap["rail"]) {
             color={props.selected ? theme.foreground : theme.secondary}
           />
         ) : (
-          <ProviderIcon driver={props.driver} size={24} opacity={props.selected ? 1 : 0.72} />
+          <ProviderIcon
+            driver={props.driver}
+            iconBrand={props.iconBrand}
+            size={24}
+            opacity={props.selected ? 1 : 0.72}
+          />
         )}
       </Pressable>
     </View>
@@ -299,7 +308,9 @@ function SectionHeaderView(props: MainRowMap["header"]) {
       }}
     >
       {props.icon !== null ? <Icon name={props.icon} size={13} color={theme.secondary} /> : null}
-      {props.driver !== null ? <ProviderIcon driver={props.driver} size={15} /> : null}
+      {props.driver !== null ? (
+        <ProviderIcon driver={props.driver} iconBrand={props.iconBrand} size={15} />
+      ) : null}
       <Text
         fontSize={13}
         fontWeight="semibold"
@@ -335,7 +346,9 @@ function ModelRowView(props: MainRowMap["model"]) {
           cornerCurve: "continuous",
         }}
       >
-        {props.showProvider ? <ProviderIcon driver={props.option.driver} size={20} /> : null}
+        {props.showProvider ? (
+          <ProviderIcon driver={props.option.driver} iconBrand={props.option.iconBrand} size={20} />
+        ) : null}
         <Text
           fontSize={16}
           fontWeight={props.selected ? "semibold" : "medium"}
@@ -885,7 +898,12 @@ function ModelPickerContent() {
     {
       type: "rail" as const,
       key: "favorites",
-      data: { id: "favorites" as Rail, driver: null, selected: rail === "favorites" },
+      data: {
+        id: "favorites" as Rail,
+        driver: null,
+        iconBrand: undefined,
+        selected: rail === "favorites",
+      },
     },
     ...groups.map((group) => ({
       type: "rail" as const,
@@ -893,6 +911,7 @@ function ModelPickerContent() {
       data: {
         id: group.providerKey as Rail,
         driver: group.driver as string | null,
+        iconBrand: group.iconBrand,
         selected: rail === group.providerKey,
       },
     })),
@@ -922,6 +941,7 @@ function ModelPickerContent() {
         data: {
           title: m(msg({ context: "section heading for favorite models" })`Favorites`),
           driver: null,
+          iconBrand: undefined,
           icon: "star.fill",
         },
       });
@@ -932,6 +952,7 @@ function ModelPickerContent() {
         data: {
           title: activeGroup.providerLabel,
           driver: activeGroup.driver,
+          iconBrand: activeGroup.iconBrand,
           icon: null,
         },
       });

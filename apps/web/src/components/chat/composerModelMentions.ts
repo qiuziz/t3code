@@ -28,6 +28,7 @@ export function matchComposerModelItems(input: {
     ...(option.subProvider ? { subProvider: option.subProvider } : {}),
     driverKind: entry.driverKind,
     providerDisplayName: entry.displayName,
+    iconBrand: entry.iconBrand,
   })).map(({ entry, option }) => ({
     id: `model:${entry.instanceId}:${option.slug}`,
     type: "model",
@@ -35,6 +36,7 @@ export function matchComposerModelItems(input: {
     model: option.slug,
     driverKind: entry.driverKind,
     providerDisplayName: entry.displayName,
+    iconBrand: entry.iconBrand,
     acpRegistryAgentId: entry.acpRegistryAgentId,
     acpRegistryIconUrl: entry.acpRegistryIconUrl,
     label: getDisplayModelName(option),

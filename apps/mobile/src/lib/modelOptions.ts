@@ -10,6 +10,7 @@ import type {
   ModelCapabilities,
   ModelSelection,
   ProjectId,
+  ProviderIconBrand,
   RuntimeMode,
   ServerConfig as T3ServerConfig,
 } from "@t3tools/contracts";
@@ -43,9 +44,11 @@ export type ModelOption = {
   readonly providerDriver: string;
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly providerIconUrl?: string | undefined;
+  readonly providerIconBrand?: ProviderIconBrand | undefined;
   readonly providerBadge?: {
     readonly displayName: string;
     readonly accentColor?: string;
+    readonly iconBrand?: ProviderIconBrand | undefined;
     readonly showBadge: boolean;
   };
   readonly isDefault: boolean;
@@ -424,6 +427,7 @@ function computeModelOptions(
     driverKind: provider.driver,
     enabled: provider.enabled,
     acpRegistryAgentId: registryAgentId(provider.instanceId),
+    iconBrand: provider.iconBrand,
   }));
   const providerBadgeFor = (instanceId: ModelSelection["instanceId"]) => {
     const snapshot = config?.providers.find((provider) => provider.instanceId === instanceId);
@@ -440,11 +444,13 @@ function computeModelOptions(
         displayName: snapshot?.displayName ?? instance?.displayName,
       }),
       ...(accentColor ? { accentColor } : {}),
+      ...(snapshot?.iconBrand ? { iconBrand: snapshot.iconBrand } : {}),
       showBadge: shouldShowInstanceBadge(
         {
           driverKind: driver,
           accentColor,
           acpRegistryAgentId: registryAgentId(instanceId),
+          iconBrand: snapshot?.iconBrand,
           enabled: snapshot?.enabled ?? instance?.enabled ?? false,
         },
         badgeEntries,
@@ -498,6 +504,7 @@ function computeModelOptions(
           ? {}
           : { supportedRuntimeModes: provider.supportedRuntimeModes }),
         ...(provider.iconUrl ? { providerIconUrl: provider.iconUrl } : {}),
+        ...(provider.iconBrand ? { providerIconBrand: provider.iconBrand } : {}),
         isHidden: !model.isCustom && hiddenModels.has(model.slug),
         canHide: !model.isCustom,
         isDefault: model.isDefault === true,

@@ -3,6 +3,7 @@ import {
   type EnvironmentId,
   PROVIDER_DISPLAY_NAMES,
   type ProviderDriverKind,
+  type ProviderIconBrand,
   type ProviderInstanceId,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -14,6 +15,7 @@ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 interface ProviderStartingPresentation {
   readonly displayName: string;
+  readonly iconBrand: ProviderIconBrand | undefined;
   readonly acpRegistryAgentId: string | undefined;
   readonly acpRegistryIconUrl: string | undefined;
 }
@@ -32,12 +34,14 @@ const providerStartingPresentationAtom = Atom.family((key: string) =>
     if (!entry) return null;
     const next = {
       displayName: entry.displayName,
+      iconBrand: entry.iconBrand,
       acpRegistryAgentId: entry.acpRegistryAgentId,
       acpRegistryIconUrl: entry.acpRegistryIconUrl,
     };
     const previous = Option.getOrNull(get.self<ProviderStartingPresentation | null>());
     return previous &&
       previous.displayName === next.displayName &&
+      previous.iconBrand === next.iconBrand &&
       previous.acpRegistryAgentId === next.acpRegistryAgentId &&
       previous.acpRegistryIconUrl === next.acpRegistryIconUrl
       ? previous
@@ -58,6 +62,7 @@ export function ProviderStartingIcon(props: {
     <ProviderInstanceIcon
       driverKind={props.driver}
       displayName={presentation?.displayName ?? PROVIDER_DISPLAY_NAMES[props.driver] ?? ""}
+      iconBrand={presentation?.iconBrand}
       acpRegistryAgentId={presentation?.acpRegistryAgentId}
       acpRegistryIconUrl={presentation?.acpRegistryIconUrl}
       className="z-auto"

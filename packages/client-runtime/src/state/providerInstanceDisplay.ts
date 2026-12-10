@@ -72,11 +72,13 @@ export function shouldShowInstanceBadge(
     readonly driverKind: ProviderDriverKind;
     readonly accentColor?: string | undefined;
     readonly acpRegistryAgentId?: string | undefined;
+    readonly iconBrand?: string | undefined;
     readonly enabled: boolean;
   },
   entries: Iterable<{
     readonly driverKind: ProviderDriverKind;
     readonly acpRegistryAgentId?: string | undefined;
+    readonly iconBrand?: string | undefined;
     readonly enabled: boolean;
   }>,
 ): boolean {
@@ -88,7 +90,8 @@ export function shouldShowInstanceBadge(
     if (entry.enabled && !candidate.enabled) continue;
     if (
       entry.driverKind === "acpRegistry" &&
-      candidate.acpRegistryAgentId !== entry.acpRegistryAgentId
+      (candidate.acpRegistryAgentId !== entry.acpRegistryAgentId ||
+        candidate.iconBrand !== entry.iconBrand)
     ) {
       continue;
     }

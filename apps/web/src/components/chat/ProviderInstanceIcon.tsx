@@ -6,7 +6,10 @@ import {
   providerInstanceInitials,
 } from "@t3tools/client-runtime/state/provider-instance-display";
 
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind, type ProviderIconBrand } from "@t3tools/contracts";
+import codeBuddyIcon from "../../assets/provider-icons/codebuddy.png";
+import doubaoIcon from "../../assets/provider-icons/doubao.png";
+import grokBotIcon from "../../assets/provider-icons/grok-bot.png";
 import {
   AnthropicIcon,
   AntigravityIcon,
@@ -35,6 +38,12 @@ const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>> = {
   [ProviderDriverKind.make("anthropic")]: AnthropicIcon,
   [ProviderDriverKind.make("openrouter")]: OpenRouterIcon,
   [ProviderDriverKind.make("ollama")]: OllamaIcon,
+};
+
+const LOCAL_ACP_ICON_BY_BRAND: Record<ProviderIconBrand, string> = {
+  codebuddy: codeBuddyIcon,
+  doubao: doubaoIcon,
+  grokBot: grokBotIcon,
 };
 
 const PROVIDER_TEXT_COLOR_BY_PROVIDER: Partial<Record<ProviderDriverKind, string>> = {
@@ -92,6 +101,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   accentColor?: string | undefined;
   acpRegistryAgentId?: string | undefined;
   acpRegistryIconUrl?: string | undefined;
+  iconBrand?: ProviderIconBrand | undefined;
   showBadge?: boolean;
   badgeContent?: "initials" | "none";
   size?: "default" | "compact";
@@ -130,7 +140,14 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
       style={accentStyle}
       data-provider-accent-color={accentColor}
     >
-      {isAcpRegistry ? (
+      {isAcpRegistry && props.iconBrand ? (
+        <img
+          src={LOCAL_ACP_ICON_BY_BRAND[props.iconBrand]}
+          alt=""
+          aria-hidden
+          className={cn("size-5 shrink-0 object-contain", iconClassName)}
+        />
+      ) : isAcpRegistry ? (
         <AcpRegistryAgentIcon
           className={cn("size-5 rounded-none bg-transparent", iconClassName)}
           fallbackClassName="size-full"

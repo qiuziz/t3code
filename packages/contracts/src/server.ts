@@ -28,6 +28,9 @@ import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } 
 import { RuntimeMode } from "./providerPolicy.ts";
 import { HostPressure } from "./resourceTelemetry.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+
+export const ProviderIconBrand = Schema.Literals(["codebuddy", "doubao", "grokBot"]);
+export type ProviderIconBrand = typeof ProviderIconBrand.Type;
 import {
   ServerProviderUsageLimits,
   type UsageLimitSourceSnapshot,
@@ -274,6 +277,7 @@ export const ServerProvider = Schema.Struct({
   accentColor: Schema.optional(TrimmedNonEmptyString),
   // Validate driver-supplied remote icons against the driver's trusted origin.
   iconUrl: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_048))),
+  iconBrand: Schema.optional(ProviderIconBrand),
   badgeLabel: Schema.optional(TrimmedNonEmptyString),
   continuation: Schema.optional(ServerProviderContinuation),
   showInteractionModeToggle: Schema.optional(Schema.Boolean),

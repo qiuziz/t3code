@@ -80,6 +80,7 @@ export function ThreadRelationshipIcon({
           driverKind={driver}
           displayName={entry?.displayName ?? provider?.displayName ?? driver}
           accentColor={entry?.accentColor}
+          iconBrand={entry?.iconBrand ?? provider?.iconBrand}
           acpRegistryAgentId={entry?.acpRegistryAgentId}
           acpRegistryIconUrl={entry?.acpRegistryIconUrl ?? provider?.iconUrl}
           showBadge={showInstanceBadge}

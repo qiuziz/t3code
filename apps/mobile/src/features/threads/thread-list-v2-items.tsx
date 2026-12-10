@@ -1170,7 +1170,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const dormant = useSwipeRowDormant(props.activationKey);
 
   const selectThread = () => onSelectThread(thread);
-  const { providerStack, providerIconUrl } = useMemo(() => {
+  const { providerStack, providerIconUrl, providerIconBrand } = useMemo(() => {
     const provider = props.providers?.find(
       (candidate) =>
         candidate.instanceId ===
@@ -1179,6 +1179,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     return {
       providerStack: resolveThreadListV2ProviderStack(thread, props.providers),
       providerIconUrl: provider?.iconUrl,
+      providerIconBrand: provider?.iconBrand,
     };
   }, [thread, props.providers]);
 
@@ -1187,6 +1188,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ? providerInstanceNameLabel({
         provider: providerInstance.driverKind,
         iconUrl: providerIconUrl,
+        iconBrand: providerIconBrand,
         displayName: providerInstance.displayName,
         showBadge: providerInstance.showBadge,
       })
@@ -2565,11 +2567,17 @@ export function threadRowItemNode(
             // Clipped, not covered: the next logo starts 6px in, and a clip holds on any row
             // background, including the hover one.
             <View key={provider.instanceId} className="mr-px w-[5px] overflow-hidden opacity-30">
-              <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={12} />
+              <ProviderIcon
+                provider={provider.driver}
+                iconUrl={provider.iconUrl}
+                iconBrand={provider.iconBrand}
+                size={12}
+              />
             </View>
           ))}
           <ProviderInstanceIcon
             iconUrl={agents.iconUrl}
+            iconBrand={agents.instance.iconBrand}
             provider={agents.instance.driverKind}
             size={14}
             displayName={agents.instance.displayName}

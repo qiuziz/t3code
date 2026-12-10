@@ -9,7 +9,7 @@ import {
 import { useId, useState } from "react";
 
 export { providerInstanceNameLabel } from "@t3tools/client-runtime/state/thread-provider-instance";
-import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts";
+import { resolveOfficialAcpRegistryIconUrl, type ProviderIconBrand } from "@t3tools/contracts";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { AppText as Text } from "./ui/AppText";
 import { cn } from "../lib/cn";
@@ -20,9 +20,16 @@ import {
   xaiIcon,
 } from "@t3tools/client-runtime/provider-clients";
 
+const LOCAL_ACP_ICON_BY_BRAND = {
+  codebuddy: require("../../assets/provider-icons/codebuddy.png"),
+  doubao: require("../../assets/provider-icons/doubao.png"),
+  grokBot: require("../../assets/provider-icons/grok-bot.png"),
+} satisfies Record<ProviderIconBrand, number>;
+
 type ProviderIconProps = {
   readonly provider: string | null | undefined;
   readonly iconUrl?: string | null | undefined;
+  readonly iconBrand?: ProviderIconBrand | undefined;
   readonly size?: number;
 };
 
@@ -92,6 +99,15 @@ export function ProviderIcon(props: ProviderIconProps) {
     );
   }
   if (props.provider === "acpRegistry") {
+    if (props.iconBrand) {
+      return (
+        <Image
+          source={LOCAL_ACP_ICON_BY_BRAND[props.iconBrand]}
+          contentFit="contain"
+          style={{ width: size, height: size }}
+        />
+      );
+    }
     return <AcpRegistryProviderIcon color={mono} iconUrl={props.iconUrl} size={size} />;
   }
 
@@ -168,6 +184,7 @@ export function ProviderIcon(props: ProviderIconProps) {
 
 export function ProviderInstanceIcon(props: {
   readonly iconUrl?: string | null;
+  readonly iconBrand?: ProviderIconBrand | undefined;
   readonly provider: string | null | undefined;
   readonly size?: number;
   readonly displayName: string;
@@ -180,7 +197,12 @@ export function ProviderInstanceIcon(props: {
   return (
     <View style={{ position: "relative" }}>
       <View style={{ opacity: 0.6 }}>
-        <ProviderIcon iconUrl={props.iconUrl} provider={props.provider} size={props.size} />
+        <ProviderIcon
+          iconUrl={props.iconUrl}
+          iconBrand={props.iconBrand}
+          provider={props.provider}
+          size={props.size}
+        />
       </View>
       {props.showBadge ? (
         // An absolute badge alone is capped at icon width and clips initials.

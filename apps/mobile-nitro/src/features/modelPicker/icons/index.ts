@@ -24,6 +24,9 @@ import openrouterDark from "./openrouter-dark.svg";
 import piLight from "./pi-light.svg";
 import piDark from "./pi-dark.svg";
 import antigravity from "./antigravity.png";
+import codebuddyBrandIcon from "./provider-brand-codebuddy.png";
+import doubaoBrandIcon from "./provider-brand-doubao.png";
+import grokBotBrandIcon from "./provider-brand-grok-bot.png";
 
 export const providerIcons: Record<string, { light: ImageLoader; dark: ImageLoader }> = {
   acpRegistry: { light: acpRegistryLight, dark: acpRegistryDark },
@@ -38,4 +41,10 @@ export const providerIcons: Record<string, { light: ImageLoader; dark: ImageLoad
   openrouter: { light: openrouterLight, dark: openrouterDark },
   pi: { light: piLight, dark: piDark },
   antigravity: { light: antigravity, dark: antigravity },
+};
+
+export const providerIconBrands: Record<string, ImageLoader> = {
+  codebuddy: codebuddyBrandIcon,
+  doubao: doubaoBrandIcon,
+  grokBot: grokBotBrandIcon,
 };

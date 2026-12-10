@@ -5,6 +5,7 @@ import {
   type AcpRegistryOperationError,
   type AcpRegistryProbeModel,
   type CustomModelSetting,
+  type ProviderIconBrand,
   type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts";
@@ -270,6 +271,27 @@ interface SnapshotIdentity {
   readonly continuationKey: string;
 }
 
+function localProviderIconBrand(settings: AcpRegistrySettings): ProviderIconBrand | undefined {
+  if (settings.source !== "local") return undefined;
+  const command = settings.commandPath
+    .split(/[\\/]/)
+    .at(-1)
+    ?.toLowerCase()
+    .replace(/\.(?:cmd|exe)$/u, "");
+  switch (command) {
+    case "cbc":
+    case "codebuddy":
+      return "codebuddy";
+    case "doubao":
+      return "doubao";
+    case "grokbot":
+    case "grokbot-acp":
+      return "grokBot";
+    default:
+      return undefined;
+  }
+}
+
 function baseSnapshot(
   input: SnapshotIdentity & {
     readonly settings: AcpRegistrySettings;
@@ -289,12 +311,14 @@ function baseSnapshot(
       ? null
       : (resolveOfficialAcpRegistryIconUrl(input.probe?.probe.icon) ??
         officialAcpRegistryIconUrlForAgentId(input.settings.agentId));
+  const iconBrand = localProviderIconBrand(input.settings);
   return {
     instanceId: input.instanceId,
     driver: DRIVER_KIND,
     ...(input.displayName ? { displayName: input.displayName } : {}),
     ...(input.accentColor ? { accentColor: input.accentColor } : {}),
     ...(iconUrl ? { iconUrl } : {}),
+    ...(iconBrand ? { iconBrand } : {}),
     continuation: { groupKey: input.continuationKey },
     enabled: input.settings.enabled,
     installed: input.installed,

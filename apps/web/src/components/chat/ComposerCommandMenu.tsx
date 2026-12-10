@@ -9,6 +9,7 @@ import {
   type EnvironmentMachineKind,
   type ProjectEntry,
   type ProviderDriverKind,
+  type ProviderIconBrand,
   type ProviderInstanceId,
   type PullRequestContextMetadata,
   type ScopedThreadRef,
@@ -100,6 +101,7 @@ export type ComposerCommandItem =
       model: string;
       driverKind: ProviderDriverKind;
       providerDisplayName: string;
+      iconBrand?: ProviderIconBrand | undefined;
       acpRegistryAgentId: string | undefined;
       acpRegistryIconUrl: string | undefined;
       label: string;
@@ -352,6 +354,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         <ProviderInstanceIcon
           driverKind={props.item.driverKind}
           displayName={props.item.providerDisplayName}
+          iconBrand={props.item.iconBrand}
           acpRegistryAgentId={props.item.acpRegistryAgentId}
           acpRegistryIconUrl={props.item.acpRegistryIconUrl}
           className="size-4 shrink-0"

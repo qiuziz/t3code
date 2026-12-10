@@ -647,18 +647,21 @@ interface ThreadCardProps {
 function threadCardProvider(thread: EnvironmentThreadShell, context: CardContext) {
   const instance = context.providerInstance;
   if (instance === null) return null;
-  const iconUrl = context.providers?.find(
-    (provider) =>
-      provider.instanceId ===
+  const provider = context.providers?.find(
+    (candidate) =>
+      candidate.instanceId ===
       (thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId),
-  )?.iconUrl;
+  );
+  const iconUrl = provider?.iconUrl;
   return {
     instance,
     iconUrl,
+    iconBrand: provider?.iconBrand,
     historyDrivers: resolveThreadListV2ProviderDrivers(thread, context.providers).slice(0, -1),
     nameLabel: providerInstanceNameLabel({
       provider: instance.driverKind,
       iconUrl,
+      iconBrand: provider?.iconBrand,
       displayName: instance.displayName,
       showBadge: instance.showBadge,
     }),
@@ -1060,6 +1063,7 @@ function defaultThreadCard(
               driver={provider.instance.driverKind}
               size={14}
               iconUrl={provider.iconUrl}
+              iconBrand={provider.iconBrand}
               displayName={provider.instance.displayName}
               accentColor={provider.instance.accentColor}
               showBadge={provider.instance.showBadge}

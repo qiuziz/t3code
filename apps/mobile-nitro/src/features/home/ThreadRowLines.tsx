@@ -5,7 +5,7 @@ import {
   type SidebarRowLayout,
   type SidebarRowToken,
 } from "@t3tools/client-runtime/thread-row-layout";
-import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentId, EnvironmentMachineKind, ProviderIconBrand } from "@t3tools/contracts";
 import type { ReactNode } from "react";
 import { Platform } from "nitro-ui-core";
 import { Text, View } from "nitro-ui-renderer";
@@ -142,6 +142,7 @@ export interface ThreadRowItemContent {
     readonly instance: ThreadRowProviderInstance;
     readonly historyDrivers: ReadonlyArray<string>;
     readonly iconUrl: string | undefined;
+    readonly iconBrand: ProviderIconBrand | undefined;
     readonly nameLabel: string | null;
   } | null;
   readonly subagents: number;
@@ -337,7 +338,7 @@ export function renderThreadRowToken(
     }
     case "agents": {
       if (content.agents === null) return null;
-      const { instance, historyDrivers, iconUrl, nameLabel } = content.agents;
+      const { instance, historyDrivers, iconUrl, iconBrand, nameLabel } = content.agents;
       return (
         <View layout={PROVIDER_ROW_LAYOUT}>
           {historyDrivers.map((driver, index) => (
@@ -350,6 +351,7 @@ export function renderThreadRowToken(
             driver={instance.driverKind}
             size={14}
             iconUrl={iconUrl}
+            iconBrand={iconBrand}
             displayName={instance.displayName}
             accentColor={instance.accentColor}
             showBadge={instance.showBadge}

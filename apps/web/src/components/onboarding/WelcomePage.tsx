@@ -905,6 +905,7 @@ function AgentLogoStack({
           key={provider.instanceId}
           driverKind={provider.driver}
           displayName={agentName(provider)}
+          iconBrand={provider.iconBrand}
           iconClassName="size-3.5"
         />
       ))}

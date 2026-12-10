@@ -491,6 +491,40 @@ describe("acpRegistrySnapshotReadiness", () => {
   });
 });
 
+describe("acpRegistryLocalIconBrand", () => {
+  const localSnapshot = (commandPath: string) =>
+    buildCheckedAcpRegistrySnapshot({
+      ...identity,
+      settings: decodeSettings({ source: "local", commandPath, commandArgs: ["--acp"] }),
+      checkedAt: "2026-08-13T10:00:00.000Z",
+      inspection: { status: "ready", agentId: "", version: "1.0.0", distribution: "binary" },
+    });
+
+  it("names the brand of a known local agent so clients can draw its logo", () => {
+    expect(localSnapshot("/Users/me/.local/bin/cbc").iconBrand).toBe("codebuddy");
+    expect(localSnapshot("C:\\tools\\codebuddy.cmd").iconBrand).toBe("codebuddy");
+    expect(localSnapshot("/opt/doubao").iconBrand).toBe("doubao");
+    expect(localSnapshot("/Users/me/.local/bin/grokbot-acp").iconBrand).toBe("grokBot");
+  });
+
+  it("leaves an unknown local agent and a registry agent without a brand", () => {
+    expect(localSnapshot("/usr/local/bin/dsh").iconBrand).toBeUndefined();
+    expect(
+      buildCheckedAcpRegistrySnapshot({
+        ...identity,
+        settings: decodeSettings({ agentId: "codebuddy-code" }),
+        checkedAt: "2026-08-13T10:00:00.000Z",
+        inspection: {
+          status: "ready",
+          agentId: "codebuddy-code",
+          version: "1.0.0",
+          distribution: "binary",
+        },
+      }).iconBrand,
+    ).toBeUndefined();
+  });
+});
+
 describe("acpRegistryEnrichmentCache", () => {
   it("reuses a local probe until expiry even when inspection has no version", () => {
     const entry = { provider: providerWithModels([], null), expiresAt: 1_000 };

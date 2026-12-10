@@ -3,14 +3,14 @@ import {
   providerAccentForegroundColor,
   providerInstanceInitials,
 } from "@t3tools/client-runtime/state/provider-instance-display";
-import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts";
+import { resolveOfficialAcpRegistryIconUrl, type ProviderIconBrand } from "@t3tools/contracts";
 import { memo } from "react";
 import { Image, type ImageStyleProps, Text, View } from "nitro-ui-renderer";
 
 import { Icon } from "../../ui/Icon.tsx";
 import { imageLoaderFor } from "../../ui/RemoteImage.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { providerIcons } from "./icons/index.ts";
+import { providerIconBrands, providerIcons } from "./icons/index.ts";
 
 const boxLayoutBySize = new Map<number, { readonly width: number; readonly height: number }>();
 function boxLayout(size: number) {
@@ -61,6 +61,7 @@ export const ProviderIcon = memo(function ProviderIcon(props: {
   readonly driver: string;
   readonly size: number;
   readonly iconUrl?: string | null | undefined;
+  readonly iconBrand?: ProviderIconBrand | undefined;
   readonly opacity?: number;
 }) {
   const theme = useTheme();
@@ -82,6 +83,20 @@ export const ProviderIcon = memo(function ProviderIcon(props: {
         resizeMode="contain"
         layout={sizeLayout}
         style={acpImageStyle(theme.foreground, props.opacity)}
+      />
+    );
+  }
+  const iconBrand =
+    props.driver === "acpRegistry" && props.iconBrand
+      ? providerIconBrands[props.iconBrand]
+      : undefined;
+  if (iconBrand !== undefined) {
+    return (
+      <Image
+        image={iconBrand}
+        resizeMode="contain"
+        layout={sizeLayout}
+        {...(opacityStyle === undefined ? {} : { style: opacityStyle })}
       />
     );
   }
@@ -107,6 +122,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   readonly driver: string;
   readonly size: number;
   readonly iconUrl?: string | null | undefined;
+  readonly iconBrand?: ProviderIconBrand | undefined;
   readonly displayName: string;
   readonly accentColor?: string | undefined;
   readonly showBadge: boolean;
@@ -120,6 +136,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
         driver={props.driver}
         size={props.size}
         iconUrl={props.iconUrl}
+        iconBrand={props.iconBrand}
         opacity={iconOpacity}
       />
     );
@@ -132,6 +149,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
         driver={props.driver}
         size={props.size}
         iconUrl={props.iconUrl}
+        iconBrand={props.iconBrand}
         opacity={iconOpacity}
       />
       <View layout={BADGE_ANCHOR_LAYOUT}>

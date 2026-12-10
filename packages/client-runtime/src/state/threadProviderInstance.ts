@@ -2,6 +2,7 @@ import {
   resolveOfficialAcpRegistryIconUrl,
   type EnvironmentId,
   type ProviderDriverKind,
+  type ProviderIconBrand,
 } from "@t3tools/contracts";
 
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -17,6 +18,7 @@ export interface ThreadRowProviderInstance {
   readonly driverKind: ProviderDriverKind;
   readonly displayName: string;
   readonly accentColor?: string | undefined;
+  readonly iconBrand?: ProviderIconBrand | undefined;
   readonly showBadge: boolean;
 }
 
@@ -33,12 +35,17 @@ export function resolveThreadProviderInstance(
     driverKind: snapshot.driver,
     displayName: resolveProviderInstanceDisplayName(snapshot),
     accentColor: normalizeProviderAccentColor(snapshot.accentColor),
+    iconBrand: snapshot.iconBrand,
   };
   return {
     ...entry,
     showBadge: shouldShowInstanceBadge(
       { ...entry, enabled: snapshot.enabled },
-      providers.map((provider) => ({ driverKind: provider.driver, enabled: provider.enabled })),
+      providers.map((provider) => ({
+        driverKind: provider.driver,
+        enabled: provider.enabled,
+        iconBrand: provider.iconBrand,
+      })),
     ),
   };
 }
@@ -62,15 +69,17 @@ export function createThreadRowProviderInstanceResolver(
   };
 }
 
-/** Local ACP agents share one fallback glyph, so a badge alone cannot tell instances apart. */
+/** Unbranded local ACP agents share one fallback glyph, so a badge alone cannot tell instances apart. */
 export function providerInstanceNameLabel(props: {
   readonly provider: string | null | undefined;
   readonly iconUrl?: string | null | undefined;
+  readonly iconBrand?: ProviderIconBrand | undefined;
   readonly displayName: string;
   readonly showBadge: boolean;
 }): string | null {
   return props.showBadge &&
     props.provider === "acpRegistry" &&
+    props.iconBrand === undefined &&
     resolveOfficialAcpRegistryIconUrl(props.iconUrl) === null
     ? props.displayName
     : null;
