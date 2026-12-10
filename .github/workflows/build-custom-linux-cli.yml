@@ -264,11 +264,22 @@ jobs:
 
           mkdir -p release-base
           cp "$source_archive" "release-base/${base_archive}"
+          base_tag="v${base}"
+          # Merge instead of replacing: a base release may already list another
+          # platform's runtime archive, and install.sh greps this manifest.
+          merged="$RUNNER_TEMP/base-SHA256SUMS"
+          mkdir -p "$RUNNER_TEMP/existing-base"
+          if gh release download "$base_tag" --pattern SHA256SUMS --dir "$RUNNER_TEMP/existing-base" 2>/dev/null; then
+            grep -v " ${base_archive}\$" "$RUNNER_TEMP/existing-base/SHA256SUMS" > "$merged" || true
+          else
+            : > "$merged"
+          fi
           shasum -a 256 "release-base/${base_archive}" \
-            | awk -v n="$base_archive" '{print $1 "  " n}' > release-base/SHA256SUMS
+            | awk -v n="$base_archive" '{print $1 "  " n}' >> "$merged"
+          sort -k2,2 -u "$merged" -o "$merged"
+          cp "$merged" release-base/SHA256SUMS
           cat release-base/SHA256SUMS
 
-          base_tag="v${base}"
           if gh release view "$base_tag" >/dev/null 2>&1; then
             gh release upload "$base_tag" release-base/* --clobber
             # A runtime-only release must never become the repository "latest": the
