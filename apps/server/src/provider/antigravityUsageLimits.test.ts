@@ -67,6 +67,7 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   const path = yield* Path.Path;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
   const profileDirectory = path.join(root, "profile");
+  yield* fs.makeDirectory(profileDirectory, { recursive: true });
   if (input.signedIn !== false) {
     yield* fs.makeDirectory(path.join(profileDirectory, "antigravity-acp"), { recursive: true });
     yield* fs.writeFileString(
@@ -145,13 +146,12 @@ const probeWithMock = Effect.fn("probeWithMock")(function* (input: {
 // The fake agy is a POSIX shell script.
 describe("Antigravity usage limits", () => {
   it.layer(NodeServices.layer)((it) => {
-    it.effect("reads `agy usage --json` with the instance's sign-in", () =>
+    it.effect("reads `agy usage --json` with the CLI's own sign-in", () =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;
         const limits = yield* probeWith({
           script: [
             `[ "$1 $2" = "usage --json" ] || exit 9`,
-            `[ "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" = instance-token ] || exit 8`,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
         });
@@ -180,6 +180,25 @@ describe("Antigravity usage limits", () => {
             usedPercent: 0,
             windowDurationMins: 300,
           },
+        ]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("reads `agy usage --json` without the provider profile's token file", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const limits = yield* probeWith({
+          signedIn: false,
+          script: [
+            `[ "$1 $2" = "usage --json" ] || exit 9`,
+            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          ].join("\n"),
+        });
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows?.map((window) => window.id)).toEqual([
+          "gemini-5h",
+          "gemini-weekly",
+          "3p-5h",
         ]);
       }).pipe(Effect.scoped),
     );
