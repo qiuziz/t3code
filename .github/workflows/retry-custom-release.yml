@@ -8,6 +8,11 @@ name: Retry stranded custom builds
 # executed steps. Real build failures are left alone. Desktop builds are re-dispatched
 # with the other arm64 runner label (macos-latest and macos-15 are separate pools and
 # both carry Xcode 26), Linux builds are re-run as-is. Attempts are capped per commit.
+#
+# A retry dispatches with the workflow token, and GitHub raises no workflow_run for
+# runs started that way, so a dispatched build that strands again cannot wake this
+# workflow by itself. The scheduled sweep is the backstop for that case: it looks for
+# a branch tip that still has no finished build and dispatches the next attempt.
 
 on:
   workflow_run:
@@ -15,12 +20,15 @@ on:
       - Build custom desktop
       - Build custom Linux CLI
     types: [completed]
+  schedule:
+    # Twice an hour, off the hour so it stays clear of the upstream sync cron.
+    - cron: "13,43 * * * *"
   workflow_dispatch:
     inputs:
       run_id:
-        description: "Finished run id to inspect (manual testing)"
+        description: "Finished run id to inspect (manual testing); empty sweeps the branch tip"
         type: string
-        required: true
+        required: false
       dry_run:
         description: "Report the retry plan without waiting, rerunning or dispatching"
         type: boolean
@@ -52,7 +60,152 @@ jobs:
         run: |
           set -euo pipefail
           dry_run="${DRY_RUN:-false}"
-          run_id="${RUN_ID:?no run id}"
+
+          # A run is stranded when its job never reached a runner: no runner name and
+          # no executed steps. Every other failed job really ran, so it is left alone.
+          stranded_count() {
+            gh api "repos/${REPO}/actions/runs/$1/jobs" \
+              --jq '[.jobs[] | select((.conclusion == "cancelled" or .conclusion == "failure") and .runner_name == "" and ((.steps | length) == 0))] | length'
+          }
+
+          stranded_label() {
+            gh api "repos/${REPO}/actions/runs/$1/jobs" \
+              --jq '[.jobs[] | select(.runner_name == "" and ((.steps | length) == 0)) | .labels[0]][0] // "macos-latest"'
+          }
+
+          # The newest finished run of a workflow on the branch tip that never got a
+          # runner. A real build failure is not stranded, so it never qualifies.
+          stranded_run_for() {
+            local workflow="$1" branch="$2" tip="$3" run_id
+            run_id="$(gh api "repos/${REPO}/actions/workflows/${workflow}/runs?branch=${branch}&per_page=100" \
+              --jq "[.workflow_runs[] | select(.head_sha == \"${tip}\") | select(.status == \"completed\") | select(.conclusion == \"failure\" or .conclusion == \"cancelled\" or .conclusion == \"timed_out\")] | sort_by(.run_number) | last | .id // empty")"
+            [[ -n "$run_id" ]] || return 1
+            [[ "$(stranded_count "$run_id")" != "0" ]] || return 1
+            printf '%s' "$run_id"
+          }
+
+          # True when the tip already has a finished or still running build of this
+          # workflow: nothing is missing, so there is nothing to retry.
+          already_covered() {
+            local workflow="$1" branch="$2" tip="$3" count
+            count="$(gh api "repos/${REPO}/actions/workflows/${workflow}/runs?branch=${branch}&per_page=100" \
+              --jq "[.workflow_runs[] | select(.head_sha == \"${tip}\") | select(.status != \"completed\" or .conclusion == \"success\")] | length")"
+            [[ "$count" != "0" ]]
+          }
+
+          plan_and_retry() {
+            local run_id="$1"
+            local run conclusion event workflow_path head_sha head_branch created_at run_attempt
+            local kind label first second ref action total_runs attempts original_label tip
+
+            run="$(gh api "repos/${REPO}/actions/runs/${run_id}")"
+            IFS=$'\t' read -r conclusion event workflow_path head_sha head_branch created_at run_attempt <<<"$(
+              jq -r '[.conclusion, .event, .path, .head_sha, .head_branch, .created_at, .run_attempt] | @tsv' <<<"$run"
+            )"
+
+            if [[ "$conclusion" != "failure" && "$conclusion" != "cancelled" && "$conclusion" != "timed_out" ]]; then
+              echo "Run ${run_id} concluded '${conclusion}'; nothing to retry."
+              return 0
+            fi
+
+            if [[ "$(stranded_count "$run_id")" == "0" ]]; then
+              echo "Every failed job actually ran; this is a real build failure, not a capacity cancellation."
+              return 0
+            fi
+
+            case "$workflow_path" in
+              */build-custom-desktop.yml) kind=desktop ;;
+              */build-custom-linux-cli.yml) kind=linux ;;
+              *)
+                echo "Run ${run_id} belongs to ${workflow_path}; nothing to retry."
+                return 0
+                ;;
+            esac
+
+            # A rerun keeps the same run id, so count its attempts on top of the runs
+            # already started for this commit.
+            total_runs="$(gh api "repos/${REPO}/actions/workflows/${workflow_path##*/}/runs?head_sha=${head_sha}&per_page=100" --jq '.total_count')"
+            attempts=$(( total_runs + run_attempt - 1 ))
+            if (( attempts >= 5 )); then
+              echo "${kind} build for ${head_sha:0:12} already started ${attempts} times without a runner; giving up after 5."
+              return 1
+            fi
+
+            original_label="$(stranded_label "$run_id")"
+            if [[ "$kind" == "desktop" ]]; then
+              # macos-latest and macos-26 share an image; macos-15 is the other pool.
+              if [[ "$original_label" == "macos-15" ]]; then first=macos-latest; second=macos-15; else first=macos-15; second=macos-latest; fi
+              if (( attempts % 2 == 1 )); then label="$first"; else label="$second"; fi
+            else
+              label="ubuntu-24.04"
+            fi
+
+            ref="$head_branch"
+            if ! gh api "repos/${REPO}/git/ref/heads/${ref}" >/dev/null 2>&1; then
+              ref="$(gh api "repos/${REPO}" --jq .default_branch)"
+              echo "Branch ${head_branch} is gone; retrying on ${ref} instead."
+            fi
+            if [[ "$kind" == "desktop" ]]; then
+              action="gh workflow run ${workflow_path##*/} --ref ${ref} -f runner=${label}"
+            else
+              action="gh run rerun ${run_id} --failed"
+            fi
+
+            # Give the busy pool time to drain before queueing again.
+            delay=$(( attempts * 600 ))
+            echo "Attempt ${attempts}/5: ${kind} job (${original_label}) never started; waiting ${delay}s, then: ${action}"
+            {
+              echo "### Retry stranded ${kind} build"
+              echo ""
+              echo "| run | commit | label | attempts | plan |"
+              echo "|---|---|---|---|---|"
+              echo "| [${run_id}](https://github.com/${REPO}/actions/runs/${run_id}) | \`${head_sha:0:12}\` | \`${original_label}\` | ${attempts}/5 | \`${action}\` after ${delay}s |"
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            if [[ "$dry_run" == "true" ]]; then
+              echo "Dry run: not waiting and not retrying."
+              return 0
+            fi
+            sleep "$delay"
+            # Another attempt can win the race while this one waits, and the branch can
+            # move on; only queue a build while the tip still needs one.
+            tip="$(gh api "repos/${REPO}/commits/${ref}" --jq .sha)"
+            if already_covered "${workflow_path##*/}" "$ref" "$tip"; then
+              echo "The tip of ${ref} already has a finished or pending build; not retrying."
+              return 0
+            fi
+            if [[ "$kind" == "desktop" ]]; then
+              gh workflow run "${workflow_path##*/}" --repo "$REPO" --ref "$ref" -f runner="$label"
+            else
+              gh run rerun "$run_id" --repo "$REPO" --failed
+            fi
+            echo "Retried ${kind} build for ${head_sha:0:12}."
+          }
+
+          # The scheduled sweep: a commit whose tip has no finished build at all, only
+          # runs that never reached a runner, still needs an attempt.
+          sweep() {
+            local branch tip workflow run_id
+            branch="$(gh api "repos/${REPO}" --jq .default_branch)"
+            tip="$(gh api "repos/${REPO}/commits/${branch}" --jq .sha)"
+            echo "Sweeping ${branch} at ${tip:0:12}."
+            for workflow in build-custom-desktop.yml build-custom-linux-cli.yml; do
+              if already_covered "$workflow" "$branch" "$tip"; then
+                echo "${workflow}: the tip already has a finished or pending build."
+                continue
+              fi
+              if ! run_id="$(stranded_run_for "$workflow" "$branch" "$tip")"; then
+                echo "${workflow}: no stranded run for this tip."
+                continue
+              fi
+              echo "${workflow}: retrying stranded run ${run_id}."
+              if plan_and_retry "$run_id"; then
+                return 0
+              fi
+              echo "${workflow}: out of attempts for this tip; leaving it alone."
+            done
+            return 0
+          }
 
           if [[ "$GITHUB_EVENT_NAME" == "workflow_run" ]]; then
             upstream_repo="$(jq -r '.repository.full_name' "$GITHUB_EVENT_PATH")"
@@ -62,86 +215,20 @@ jobs:
             fi
           fi
 
-          run="$(gh api "repos/${REPO}/actions/runs/${run_id}")"
-          IFS=$'\t' read -r conclusion event workflow_path head_sha head_branch created_at run_attempt <<<"$(
-            jq -r '[.conclusion, .event, .path, .head_sha, .head_branch, .created_at, .run_attempt] | @tsv' <<<"$run"
-          )"
-
-          if [[ "$conclusion" != "failure" && "$conclusion" != "cancelled" && "$conclusion" != "timed_out" ]]; then
-            echo "Run ${run_id} concluded '${conclusion}'; nothing to retry."
-            exit 0
-          fi
-
-          # A completed event is only actionable while the commit is still current;
-          # older runs are already superseded (manual dispatch may inspect them).
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_run" ]]; then
-            age_hours=$(( ( $(date -u +%s) - $(date -u -d "$created_at" +%s) ) / 3600 ))
-            if (( age_hours > 6 )); then
-              echo "Run ${run_id} is ${age_hours}h old; leaving it alone."
-              exit 0
+          if [[ -n "${RUN_ID:-}" ]]; then
+            run="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}")"
+            created_at="$(jq -r '.created_at' <<<"$run")"
+            # A completed event is only actionable while the commit is still current;
+            # older runs are already superseded (manual dispatch may inspect them).
+            if [[ "$GITHUB_EVENT_NAME" == "workflow_run" ]]; then
+              age_hours=$(( ( $(date -u +%s) - $(date -u -d "$created_at" +%s) ) / 3600 ))
+              if (( age_hours > 6 )); then
+                echo "Run ${RUN_ID} is ${age_hours}h old; leaving it alone."
+                exit 0
+              fi
             fi
-          fi
-
-          jobs_json="$(gh api "repos/${REPO}/actions/runs/${run_id}/jobs")"
-          stranded="$(jq '[.jobs[] | select((.conclusion == "cancelled" or .conclusion == "failure") and .runner_name == "" and ((.steps | length) == 0))] | length' <<<"$jobs_json")"
-          if [[ "$stranded" == "0" ]]; then
-            echo "Every failed job actually ran; this is a real build failure, not a capacity cancellation."
+            plan_and_retry "$RUN_ID"
             exit 0
           fi
-          original_label="$(jq -r '[.jobs[] | select(.runner_name == "" and ((.steps | length) == 0)) | .labels[0]][0] // "macos-latest"' <<<"$jobs_json")"
 
-          case "$workflow_path" in
-            */build-custom-desktop.yml) kind=desktop ;;
-            */build-custom-linux-cli.yml) kind=linux ;;
-            *)
-              echo "Run ${run_id} belongs to ${workflow_path}; nothing to retry."
-              exit 0
-              ;;
-          esac
-
-          # A rerun keeps the same run id, so count its attempts on top of the runs
-          # already started for this commit.
-          total_runs="$(gh api "repos/${REPO}/actions/workflows/${workflow_path##*/}/runs?head_sha=${head_sha}&per_page=100" --jq '.total_count')"
-          attempts=$(( total_runs + run_attempt - 1 ))
-          if (( attempts >= 5 )); then
-            echo "::error::${kind} build for ${head_sha:0:12} already started ${attempts} times without a runner; giving up after 5."
-            exit 1
-          fi
-
-          if [[ "$kind" == "desktop" ]]; then
-            # macos-latest and macos-26 share an image; macos-15 is the other pool.
-            if [[ "$original_label" == "macos-15" ]]; then first=macos-latest; second=macos-15; else first=macos-15; second=macos-latest; fi
-            if (( attempts % 2 == 1 )); then label="$first"; else label="$second"; fi
-            ref="$head_branch"
-            if ! gh api "repos/${REPO}/git/ref/heads/${ref}" >/dev/null 2>&1; then
-              ref="$(gh api "repos/${REPO}" --jq .default_branch)"
-              echo "Branch ${head_branch} is gone; dispatching on ${ref} instead."
-            fi
-            action="gh workflow run ${workflow_path##*/} --ref ${ref} -f runner=${label}"
-          else
-            label="ubuntu-24.04"
-            action="gh run rerun ${run_id} --failed"
-          fi
-
-          # Give the busy pool time to drain before queueing again.
-          delay=$(( attempts * 600 ))
-          echo "Attempt ${attempts}/5: ${kind} job (${original_label}) never started; waiting ${delay}s, then: ${action}"
-          {
-            echo "### Retry stranded ${kind} build"
-            echo ""
-            echo "| run | commit | label | attempts | plan |"
-            echo "|---|---|---|---|---|"
-            echo "| [${run_id}](https://github.com/${REPO}/actions/runs/${run_id}) | \`${head_sha:0:12}\` | \`${original_label}\` | ${attempts}/5 | \`${action}\` after ${delay}s |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [[ "$dry_run" == "true" ]]; then
-            echo "Dry run: not waiting and not retrying."
-            exit 0
-          fi
-          sleep "$delay"
-          if [[ "$kind" == "desktop" ]]; then
-            gh workflow run "${workflow_path##*/}" --repo "$REPO" --ref "$ref" -f runner="$label"
-          else
-            gh run rerun "$run_id" --repo "$REPO" --failed
-          fi
-          echo "Retried ${kind} build for ${head_sha:0:12}."
+          sweep
