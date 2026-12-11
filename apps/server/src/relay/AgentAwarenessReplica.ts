@@ -1,0 +1,101 @@
+import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
+
+type ProjectedState = Pick<RelayAgentActivityState, "phase" | "updatedAt">;
+
+export interface ActivityReplicaFrame {
+  readonly v: 1;
+  readonly generation: string;
+  readonly sequence: number;
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly phase: ProjectedState["phase"] | null;
+  readonly updatedAt: string | null;
+}
+
+export type ActivityReplicaSink = (
+  frame: ActivityReplicaFrame,
+  signal: AbortSignal,
+) => Promise<void>;
+
+const MAX_PENDING = 128;
+const SINK_DEADLINE_MS = 2_000;
+
+/**
+ * In-memory, best-effort replication. No sink is created in the default server layer.
+ * A receiver MUST invalidate its transition baseline on a generation change or sequence gap,
+ * and treat the next event as a baseline rather than an alert. There is no replay here.
+ * The optional local sink must respect abort and acknowledge only accepted work.
+ */
+export function makeActivityReplica(
+  sink: ActivityReplicaSink,
+  instanceId: string,
+  options: { readonly capacity?: number; readonly deadlineMs?: number } = {},
+) {
+  const capacity = options.capacity ?? MAX_PENDING;
+  const deadlineMs = options.deadlineMs ?? SINK_DEADLINE_MS;
+  let generation = 0;
+  let sequence = 0;
+  let closed = false;
+  let draining = false;
+  let controller: AbortController | undefined;
+  const queue: ActivityReplicaFrame[] = [];
+
+  function invalidate() {
+    generation++;
+    sequence = 0;
+    queue.length = 0;
+  }
+
+  async function drain() {
+    try {
+      while (!closed && queue.length > 0) {
+        const event = queue.shift()!;
+        const active = new AbortController();
+        controller = active;
+        const timeout = setTimeout(() => active.abort(), deadlineMs);
+        try {
+          await sink(event, active.signal);
+          if (active.signal.aborted) invalidate();
+        } catch {
+          // Never propagate sink failures into the already accepted official request.
+          invalidate();
+        } finally {
+          clearTimeout(timeout);
+          controller = undefined;
+        }
+      }
+    } finally {
+      draining = false;
+    }
+  }
+
+  return {
+    acceptOfficialPublish(input: {
+      readonly ok: boolean;
+      readonly environmentId: string;
+      readonly threadId: string;
+      readonly state: ProjectedState | null;
+    }): void {
+      if (closed || !input.ok) return;
+      if (queue.length >= capacity) invalidate();
+      queue.push({
+        v: 1,
+        generation: `${instanceId}:${generation}`,
+        sequence: ++sequence,
+        environmentId: input.environmentId,
+        threadId: input.threadId,
+        phase: input.state?.phase ?? null,
+        updatedAt: input.state?.updatedAt ?? null,
+      });
+      if (!draining) {
+        draining = true;
+        queueMicrotask(() => void drain());
+      }
+    },
+    close() {
+      closed = true;
+      queue.length = 0;
+      controller?.abort();
+    },
+  };
+}
