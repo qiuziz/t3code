@@ -38,6 +38,8 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
+import type { ActivityReplicaFrame, ActivityReplicaSink } from "./AgentAwarenessReplica.ts";
+import { makePrivateHarmonyActivitySink } from "./PrivateHarmonyActivitySink.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
 const SECOND_THREAD_ID = ThreadId.make("relay-thread-2");
@@ -162,6 +164,7 @@ describe("startup agent activity", () => {
 const makeTestRelay = Effect.fnUntraced(function* (
   options: {
     readonly respond?: (attempt: number) => Response;
+    readonly replicaSink?: ActivityReplicaSink;
     readonly failSecretRead?: (name: string) => boolean;
     readonly linked?: boolean;
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
@@ -309,6 +312,10 @@ const makeTestRelay = Effect.fnUntraced(function* (
     deletedAt: null,
   };
   const relay = yield* AgentAwarenessRelay.make.pipe(
+    Effect.provideService(
+      AgentAwarenessRelay.ActivityReplicaSinkOption,
+      options.replicaSink ?? null,
+    ),
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
@@ -337,6 +344,71 @@ const makeTestRelay = Effect.fnUntraced(function* (
 });
 
 describe("AgentAwarenessRelay", () => {
+  it.effect("feeds the signed Harmony adapter only after official relay acceptance", () =>
+    Effect.gen(function* () {
+      const requests: Array<{ request: string; phase: string; headers: Headers }> = [];
+      const timeline: string[] = [];
+      const capture: typeof globalThis.fetch = Object.assign(
+        async (target: Parameters<typeof fetch>[0], init?: RequestInit) => {
+          requests.push({
+            request: String(target),
+            phase: JSON.parse(String(init?.body)).phase,
+            headers: new Headers(init?.headers),
+          });
+          timeline.push("private");
+          return Response.json({ accepted: true });
+        }, { preconnect: () => {} },
+      );
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        respond: () => {
+          timeline.push("official");
+          return Response.json({ ok: true, deliveries: [] });
+        },
+        replicaSink: makePrivateHarmonyActivitySink({
+          origin: "https://private.example.test", environmentId: "relay-environment",
+          sourceKey: new Uint8Array(32).fill(7), fetch: capture,
+        }),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(currentShell, shell({ status: "completed" }));
+      yield* relay.publishThread(THREAD_ID);
+      assert.deepStrictEqual(timeline, ["official", "private"]);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.deepStrictEqual(timeline, ["official", "private", "official", "private"]);
+      assert.deepStrictEqual(requests.map((item) => item.phase), ["running", "completed"]);
+      assert.equal(publications[1]?.authorization, "Bearer credential-1");
+      assert.equal(requests[1]?.request, "https://private.example.test/v1/pilot/activity");
+      assert.isFalse(requests[1]?.headers.has("Authorization") ?? true);
+      assert.match(requests[1]?.headers.get("X-T3-Source-Mac") ?? "", /^[a-f0-9]{64}$/);
+    }),
+  );
+  it.effect(
+    "leaves the exact official publish and dedup intact when the optional replica rejects",
+    () =>
+      Effect.gen(function* () {
+        const mirrored: ActivityReplicaFrame[] = [];
+        const { relay, publications, currentShell } = yield* makeTestRelay({
+          replicaSink: async (frame) => {
+            mirrored.push(frame);
+            throw new Error("replica unavailable");
+          },
+        });
+        yield* relay.publishThread(THREAD_ID);
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.length, 1);
+        assert.equal(mirrored.length, 1);
+        assert.equal(mirrored[0]?.phase, publications[0]?.state?.phase);
+        assert.equal(mirrored[0]?.updatedAt, publications[0]?.state?.updatedAt);
+        assert.isTrue(publications[0]?.url.startsWith("https://relay.example.test/") ?? false);
+        assert.equal(publications[0]?.authorization, "Bearer credential-1");
+        yield* Ref.set(currentShell, shell({ title: "Renamed" }));
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.length, 2);
+        assert.equal(publications[1]?.state?.threadTitle, "Renamed");
+      }),
+  );
+
   it.effect("publishes the parent as needing approval while its subagent waits", () =>
     Effect.gen(function* () {
       const shells = yield* Ref.make(

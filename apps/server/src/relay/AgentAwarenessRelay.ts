@@ -58,6 +58,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { makeActivityReplica, type ActivityReplicaSink } from "./AgentAwarenessReplica.ts";
 
 export class AgentAwarenessRelay extends Context.Service<
   AgentAwarenessRelay,
@@ -430,6 +431,12 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
     .map((thread) => thread.id);
 }
 
+/** Optional local test/deployment adapter. Never enabled by the default server layer. */
+export const ActivityReplicaSinkOption = Context.Reference<ActivityReplicaSink | null>(
+  "t3/relay/ActivityReplicaSinkOption",
+  { defaultValue: () => null },
+);
+
 /** @public */
 export const make = Effect.gen(function* () {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
@@ -439,6 +446,11 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
+  const replicaSink = yield* ActivityReplicaSinkOption;
+  const activityReplica = replicaSink
+    ? makeActivityReplica(replicaSink, yield* random.uuidV4())
+    : undefined;
+  if (activityReplica) yield* Effect.addFinalizer(() => Effect.sync(() => activityReplica.close()));
   const startedAt = (yield* DateTime.now).epochMilliseconds;
   const catchUpRequests = yield* Queue.dropping<void>(1);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
@@ -614,6 +626,12 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.timeout("10 seconds"));
 
+      activityReplica?.acceptOfficialPublish({
+        ok: response.ok,
+        environmentId,
+        threadId,
+        state: input.state,
+      });
       yield* Effect.logInfo("agent activity publish completed", {
         environmentId,
         threadId,
