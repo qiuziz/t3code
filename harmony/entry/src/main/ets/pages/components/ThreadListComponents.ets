@@ -173,6 +173,7 @@ export struct ThreadListFilterBar {
     }
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
+    .align(Alignment.Start)
     .width('100%');
   }
 }
@@ -207,7 +208,7 @@ export struct ThreadListSectionHeader {
   build() {
     Row({ space: 12 }) {
       Text(this.label)
-        .fontSize(15)
+        .fontSize(13.5)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.labelColor());
 
@@ -217,8 +218,8 @@ export struct ThreadListSectionHeader {
         .layoutWeight(1);
 
       NativeIcon({
-        name: this.expanded ? NativeIcons.CHEVRON_UP : NativeIcons.CHEVRON_DOWN,
-        glyphSize: 12,
+        name: this.expanded ? NativeIcons.CHEVRON_UP : NativeIcons.CHEVRON_RIGHT,
+        glyphSize: 11,
         color: this.labelColor(),
       });
     }
@@ -241,6 +242,7 @@ export struct ThreadListRowCard {
   @Prop thread: ThreadSummary | null = null;
   @Prop metadata: ThreadMetadata | null = null;
   @Prop fallbackHostLabel: string = '';
+  @Prop showHostLine: boolean = false;
   @Prop variant: string = 'card';
   @Prop pane: string = 'screen';
   @Prop selected: boolean = false;
@@ -492,11 +494,8 @@ export struct ThreadListRowCard {
           .fontSize(13)
           .fontColor(this.mutedColor());
       }
-      if (this.showTrailingAvatar()) {
-        this.ParticipantAvatar();
-      }
     }
-    .constraintSize({ minWidth: this.isSidebarPane() ? 56 : 68, maxWidth: this.isSidebarPane() ? 84 : 96 })
+    .constraintSize({ minWidth: this.isSidebarPane() ? 48 : 56, maxWidth: this.isSidebarPane() ? 92 : 112 })
     .height(22)
     .justifyContent(FlexAlign.End)
     .alignItems(VerticalAlign.Center);
@@ -522,12 +521,12 @@ export struct ThreadListRowCard {
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
-      // iOS second line is host only; provider shows as a trailing avatar.
-      if (this.hostLabel().length > 0) {
+      if (this.showHostLine && this.hostLabel().length > 0) {
         Row() {
           this.HostLine();
         }
-        .width('100%');
+        .width('100%')
+        .padding({ left: IosTheme.PROJECT_ICON_SIZE + IosTheme.PROJECT_ICON_GAP });
       }
     }
     .width('100%')
@@ -569,50 +568,71 @@ export struct ThreadListRowCard {
     };
   }
 
+  private hasRowSecondLine(): boolean {
+    const hasErr: boolean = (this.rawStatusKind() === 'failed' || this.rawStatusKind() === 'limited') &&
+      this.lastErrorText().length > 0;
+    return hasErr || (this.showHostLine && this.hostLabel().length > 0) || this.hasProvider();
+  }
+
   @Builder
   private CardRow() {
-    Column({ space: 4 }) {
+    Column({ space: 3 }) {
       Row({ space: IosTheme.PROJECT_ICON_GAP }) {
         Column() {
           this.ProjectAvatar(false);
         }
-        .height(22)
+        .height(21)
         .justifyContent(FlexAlign.Center);
 
         Text(this.safeTitle())
-          .fontSize(16)
+          .fontSize(15.5)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.rowForegroundColor())
-          .lineHeight(22)
-          .maxLines(2)
+          .lineHeight(21)
+          .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1);
 
         this.TrailingSlot();
       }
       .width('100%')
-      .alignItems(VerticalAlign.Top);
+      .alignItems(VerticalAlign.Center);
 
-      // iOS second line is host (or error) only; provider is a trailing avatar.
-      Row({ space: 6 }) {
-        if ((this.rawStatusKind() === 'failed' || this.rawStatusKind() === 'limited') && this.lastErrorText().length > 0) {
-          Text(this.lastErrorText())
-            .fontSize(12)
-            .fontColor(this.rawStatusKind() === 'limited' ? IosTheme.WARNING_FG : IosTheme.DANGER_FG)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (this.hasRowSecondLine()) {
+        Row({ space: 8 }) {
+          if ((this.rawStatusKind() === 'failed' || this.rawStatusKind() === 'limited') && this.lastErrorText().length > 0) {
+            Text(this.lastErrorText())
+              .fontSize(12)
+              .fontColor(this.rawStatusKind() === 'limited' ? IosTheme.WARNING_FG : IosTheme.DANGER_FG)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1);
+          } else if (this.showHostLine && this.hostLabel().length > 0) {
+            Row() {
+              this.HostLine();
+            }
             .layoutWeight(1);
-        } else if (this.hostLabel().length > 0) {
-          Row() {
-            this.HostLine();
+          } else {
+            Blank().layoutWeight(1);
           }
-          .layoutWeight(1);
-        } else {
-          Blank().layoutWeight(1);
+
+          if (this.hasProvider()) {
+            Row({ space: 4 }) {
+              ProviderIcon({ driver: this.providerLabel(), iconSize: 13 });
+              Text(this.providerLabel())
+                .fontSize(12)
+                .fontColor(this.mutedColor())
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 110 });
+            }
+            .alignItems(VerticalAlign.Center);
+          }
         }
+        .width('100%')
+        .padding({ left: IosTheme.PROJECT_ICON_SIZE + IosTheme.PROJECT_ICON_GAP })
+        .alignItems(VerticalAlign.Center);
       }
-      .width('100%')
-      .padding({ left: IosTheme.PROJECT_ICON_SIZE + IosTheme.PROJECT_ICON_GAP });
     }
     .width('100%')
     .constraintSize({ minHeight: this.isSidebarPane() ? IosTheme.SIDEBAR_ROW_MIN_HEIGHT : IosTheme.CARD_ROW_MIN_HEIGHT })

@@ -1,3 +1,7 @@
+import { pasteboard } from '@kit.BasicServicesKit';
+import { GuestShareReview } from './components/GuestShareModel';
+import { BackgroundWorkItem } from './components/BackgroundWorkModel';
+import { type McpRpcCaller } from './components/McpAppHostBridge';
 import { KeyCode } from '@kit.InputKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import {
@@ -19,6 +23,7 @@ import {
   PendingApprovalCard,
 } from './components/ThreadInteractiveCards';
 import { IosTheme } from './components/IosTheme';
+import { NativeIcon, NativeIcons } from './components/NativeIcons';
 import {
   ComposerActionButton,
   ComposerActionPresentation,
@@ -42,9 +47,22 @@ import {
 import { ComposerSurface, ComposerTokens } from './components/ComposerSurface';
 import { ModelPickerSheet } from './components/ModelPickerSheet';
 import {
+  FeedbackRequestCard,
+  LinkRequestCard,
+  SecretRequestCard,
+  ThreadAgentsSheet,
+} from './components/RuntimeRequestCards';
+import {
+  SubagentPillSegment,
+  SubagentRowItem,
+  extractTurnSubagents,
+  resolveSubagentPillSegment,
+} from './components/SubagentPresentation';
+import {
   ComposerSlashItem,
   ComposerSlashSheet,
   slashInsertionText,
+  insertLeadingSlashSkill,
   slashPopoverMode,
   shouldShowSlashPopover,
 } from './components/ComposerSlashSheet';
@@ -59,6 +77,7 @@ import { ThreadHeaderStore } from '../state/ThreadHeaderStore';
 import {
   AssistantMessageView,
   type AttachmentUrlResolver,
+  type MarkdownMediaUrlResolver,
   ScrollToBottomButton,
   SystemMessageView,
   ThreadDetailFetchState,
@@ -70,11 +89,17 @@ import {
   ThreadTimelineOptions,
   ThreadContextDivider,
   ThreadSubagentCard,
+  ThreadSubagentGroupCard,
+  ViewedImagesGrid,
   ThreadWorkGroupRow,
   ThreadWorkRow,
   UserMessageBubble,
   buildThreadTimeline,
 } from './components/ThreadViewComponents';
+import { ThreadHtmlWebPreview } from './components/ThreadHtmlWebPreview';
+import { ThreadFileImagePreview } from './components/ThreadFileImagePreview';
+import { ThreadSettingsSheet } from './components/ThreadSettingsSheet';
+import { ThreadTunnelPreviewModal, extractPreviewUrlsFromText } from './components/ThreadTunnelPreviewModal';
 import {
   ThreadScrollAnchor,
   ThreadScrollTarget,
@@ -118,6 +143,57 @@ function mergeComposerDraftText(existing: string, incoming: string): string {
 
 @Component
 export struct ThreadView {
+  @Prop backgroundWork: BackgroundWorkItem[] = [];
+  @Prop @Watch('onGuestShareEpochChanged') guestShareConnectionEpoch: number = 0;
+  onReviewGuestShare: ((threadId: string) => Promise<GuestShareReview>) | null = null;
+  onCreateGuestShare: ((threadId: string, hostname: string, active: boolean) => Promise<string>) | null = null;
+  @State guestShareSheetVisible: boolean = false;
+  @State guestShareLoading: boolean = false;
+  @State guestShareCreating: boolean = false;
+  @State guestShareReview: GuestShareReview | null = null;
+  @State guestShareInviteUrl: string = '';
+  @State guestShareError: string = '';
+  @State guestShareCopied: boolean = false;
+  private guestShareNonce: number = 0;
+  @State openBackgroundWorkOwner: string = '';
+
+  private backgroundWorkKey(): string {
+    return this.environmentId + '|' + this.threadId;
+  }
+
+  @Builder
+  private BackgroundWorkPane() {
+    Column() {
+      Button(this.openBackgroundWorkOwner === this.backgroundWorkKey()
+        ? 'Hide background work'
+        : 'Background work (' + this.backgroundWork.length + ')')
+        .backgroundColor(IosTheme.ROW_HOVER_BG)
+        .fontColor(IosTheme.FOREGROUND)
+        .fontSize(13)
+        .onClick((): void => {
+          const owner: string = this.backgroundWorkKey();
+          this.openBackgroundWorkOwner = this.openBackgroundWorkOwner === owner ? '' : owner;
+        });
+      if (this.openBackgroundWorkOwner === this.backgroundWorkKey()) {
+        Scroll() {
+          Column({ space: 8 }) {
+            ForEach(this.backgroundWork, (item: BackgroundWorkItem) => {
+              Column({ space: 2 }) {
+                Text(item.label).fontSize(14).fontColor(IosTheme.FOREGROUND).maxLines(2);
+                Text(item.kind + (item.awaited ? ' · Awaited' : ''))
+                  .fontSize(12).fontColor(IosTheme.FOREGROUND_MUTED);
+              }
+              .alignItems(HorizontalAlign.Start).width('100%');
+            }, (item: BackgroundWorkItem): string => item.id + ':' + item.label + ':' + item.kind + ':' + item.awaited);
+          }
+          .alignItems(HorizontalAlign.Start).width('100%').padding({ left: 14, top: 4, bottom: 8 });
+        }
+        .width('100%').constraintSize({ maxHeight: 150 });
+      }
+    }
+    .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 4, bottom: 4 });
+  }
+
   @Prop @Watch('onThreadChanged') threadId: string = '';
   @Prop threadTitle: string = 'Thread';
   @Prop @Watch('onThreadStatusChanged') threadStatus: string = 'idle';
@@ -140,7 +216,15 @@ export struct ThreadView {
   // TODO(W-C): Wire these props from ThreadStore / Index.ets; defaults preserve existing callers.
   @Prop modelOptions: ModelOptionItem[] = [];
   @Prop slashItems: ComposerSlashItem[] = [];
+  onOpenSlashCatalog: () => void = (): void => {};
   @Prop @Watch('onModelSelectionPropChanged') currentModelSelection: ModelSelectionPayload | null = null;
+  /** iOS reportedSelection from providerThreads nativeMetadata. */
+  @Prop reportedModelSelection: ModelSelectionPayload | null = null;
+  /** Absolute http base for minting html_render attachment URLs. */
+  @Prop htmlPreviewHttpBaseUrl: string = '';
+  resolveHtmlAttachmentUrl: (attachmentId: string, fileName: string) => Promise<string | null> =
+    async (_attachmentId: string, _fileName: string): Promise<string | null> => null;
+  mcpRpc: McpRpcCaller | null = null;
   @Prop @Watch('onRuntimeModePropChanged') runtimeMode: string = 'approval-required';
   @Prop usesLargeControls: boolean = false;
   @Prop canOperateThread: boolean = true;
@@ -182,18 +266,32 @@ export struct ThreadView {
   @State localError: string = '';
   @State isAtBottom: boolean = true;
   @State showScrollToBottom: boolean = false;
+  @StorageProp('t3SafeAreaTopVp') safeAreaTopVp: number = 38;
+  @StorageProp('t3SafeAreaBottomVp') safeAreaBottomVp: number = 28;
+  @State topOverlayHeight: number = 104;
+  @State bottomOverlayHeight: number = 88;
   /** iOS keeps the feed invisible until its first position settles; this is that window. */
   @State scrollRestoring: boolean = false;
   @State editorFocused: boolean = false;
+  /** Mirrored expand flag so draft-driven expand can animate like focus. */
+  @State composerChromeExpanded: boolean = false;
   @State showModelPicker: boolean = false;
+  @State showAgentsSheet: boolean = false;
+  @State showThreadSettingsSheet: boolean = false;
+  @State showTunnelPreviewSheet: boolean = false;
+  @State tunnelPreviewInitialUrl: string = '';
+  @State previewImageUrl: string = '';
+  @State previewImageTitle: string = '';
   @State showSlashSheet: boolean = false;
   @State localModelSelection: ModelSelectionPayload | null = null;
   @State localRuntimeMode: string = 'approval-required';
   // Expansion lives here so list updates during streaming do not reset it.
   @State expandedRunKeys: string[] = [];
   @State collapsedRunKeys: string[] = [];
-  @State collapsedGroupKeys: string[] = [];
+  @State expandedGroupKeys: string[] = [];
   @State expandedWorkRowIds: string[] = [];
+  @State expandedThoughtIds: string[] = [];
+  @State collapsedThoughtIds: string[] = [];
   @State voiceActive: boolean = false;
   @State voiceBusy: boolean = false;
   @State voiceError: string = '';
@@ -202,6 +300,7 @@ export struct ThreadView {
   onBack: () => void = (): void => {};
   onCreateThread: () => void = (): void => {};
   onOpenFiles: () => void = (): void => {};
+  onOpenFilePath: (path: string) => void = (_path: string): void => {};
   onOpenReview: (mode: string) => void = (_mode: string): void => {};
   onOpenTerminal: (itemId: string) => void = (_itemId: string): void => {};
   onOpenTerminalSession: (terminalId: string) => void = (_terminalId: string): void => {};
@@ -209,6 +308,9 @@ export struct ThreadView {
   onRunProjectScript: (script: ProjectScriptView) => void = (_script: ProjectScriptView): void => {};
   onOpenPullRequest: (url: string) => void = (_url: string): void => {};
   resolveAttachmentUrl: AttachmentUrlResolver | null = null;
+  resolveMarkdownMediaUrl: MarkdownMediaUrlResolver | null = null;
+  /** Opens a nested subagent child thread (iOS SubagentRow). */
+  onOpenSubagentThread: ((threadId: string) => void) | null = null;
   registerBackHandler: (handler: (() => boolean) | null) => void =
     (_handler: (() => boolean) | null): void => {};
   onSendMessage: (text: string) => Promise<void> = async (_text: string): Promise<void> => {};
@@ -244,6 +346,8 @@ export struct ThreadView {
   onSelectModel: (selection: object) => void = (_selection: object): void => {};
   onUpdateRuntimeMode: (mode: string) => void = (_mode: string): void => {};
   onToggleFavoriteModel: (option: ModelOptionItem) => void = (_option: ModelOptionItem): void => {};
+  onToggleHiddenModel: (option: ModelOptionItem) => void = (_option: ModelOptionItem): void => {};
+  onRefreshModelCatalog: () => void = (): void => {};
   onToggleKeepFullHistory: () => void = (): void => {};
   onPickMedia: () => Promise<void> = async (): Promise<void> => {};
   onPickFiles: () => Promise<void> = async (): Promise<void> => {};
@@ -318,6 +422,43 @@ export struct ThreadView {
     return this.canStop || isThreadActiveStatus(this.threadStatus);
   }
 
+  /** iOS providerStarting: preparing/queued/starting before the first turn item streams. */
+  private isProviderStartingPhase(): boolean {
+    const status: string = this.threadStatus;
+    return status === 'preparing' || status === 'queued' || status === 'starting';
+  }
+
+  private providerStartingDriver(): string {
+    if (!this.isProviderStartingPhase()) {
+      return '';
+    }
+    const option: ModelOptionItem | null = this.activeModelOption();
+    if (option === null) {
+      return '';
+    }
+    return option.providerDriver;
+  }
+
+  private providerStartingLabel(): string {
+    if (!this.isProviderStartingPhase()) {
+      return '';
+    }
+    const option: ModelOptionItem | null = this.activeModelOption();
+    let name: string = '';
+    if (option !== null) {
+      if (option.providerLabel.length > 0) {
+        name = option.providerLabel;
+      } else if (option.providerDriver.length > 0) {
+        name = option.providerDriver;
+      }
+    }
+    if (name.length === 0) {
+      return 'Starting…';
+    }
+    // iOS threadExecution: "Starting {provider}"
+    return `Starting ${name}`;
+  }
+
   /**
    * Rebuilds the flat feed rows. The list data source only notifies the rows that
    * actually changed, so a streaming turn item does not reload a long history.
@@ -327,8 +468,10 @@ export struct ThreadView {
       threadActive: this.isThreadWorking(),
       expandedRunKeys: this.expandedRunKeys,
       collapsedRunKeys: this.collapsedRunKeys,
-      collapsedGroupKeys: this.collapsedGroupKeys,
+      expandedGroupKeys: this.expandedGroupKeys,
       expandedRowIds: this.expandedWorkRowIds,
+      expandedThoughtIds: this.expandedThoughtIds,
+      collapsedThoughtIds: this.collapsedThoughtIds,
       detailLoadingIds: this.detailState.loading(),
       detailErrors: this.detailState.errors(),
       detailMissingIds: this.detailState.missing(),
@@ -431,9 +574,9 @@ export struct ThreadView {
     if (runKey.length === 0) {
       return;
     }
-    this.collapsedGroupKeys = currentlyExpanded
-      ? addUniqueValue(this.collapsedGroupKeys, runKey)
-      : removeValue(this.collapsedGroupKeys, runKey);
+    this.expandedGroupKeys = currentlyExpanded
+      ? removeValue(this.expandedGroupKeys, runKey)
+      : addUniqueValue(this.expandedGroupKeys, runKey);
     this.refreshTimeline();
   }
 
@@ -446,6 +589,35 @@ export struct ThreadView {
       : addUniqueValue(this.expandedWorkRowIds, rowId);
     this.refreshTimeline();
     this.ensureDetailFetches();
+  }
+
+  private toggleThoughtGroup(thoughtId: string, currentlyExpanded: boolean): void {
+    if (thoughtId.length === 0) {
+      return;
+    }
+    if (currentlyExpanded) {
+      this.expandedThoughtIds = removeValue(this.expandedThoughtIds, thoughtId);
+      this.collapsedThoughtIds = addUniqueValue(this.collapsedThoughtIds, thoughtId);
+    } else {
+      this.collapsedThoughtIds = removeValue(this.collapsedThoughtIds, thoughtId);
+      this.expandedThoughtIds = addUniqueValue(this.expandedThoughtIds, thoughtId);
+    }
+    this.refreshTimeline();
+  }
+
+  private openAttachmentPreview(attachment: ThreadAttachment): void {
+    this.previewAttachment = attachment;
+  }
+
+  private openSubagentThread(threadId: string): void {
+    const id: string = threadId.trim();
+    if (id.length === 0) {
+      return;
+    }
+    const handler = this.onOpenSubagentThread;
+    if (handler !== null) {
+      handler(id);
+    }
   }
 
   private handleInnerBack(): boolean {
@@ -471,6 +643,7 @@ export struct ThreadView {
     this.lastSyncedInitialDraft = this.initialDraftText;
     this.draftText = this.initialDraftText;
     this.lastEmittedDraftText = this.initialDraftText;
+    this.syncComposerChromeExpanded(false);
     this.draftSelectionStart = this.initialDraftText.length;
     this.draftSelectionEnd = this.initialDraftText.length;
     this.beginScrollSession();
@@ -493,6 +666,7 @@ export struct ThreadView {
         this.lastEmittedDraftText = this.initialDraftText;
         this.draftSelectionStart = this.initialDraftText.length;
         this.draftSelectionEnd = this.initialDraftText.length;
+        this.syncComposerChromeExpanded(false);
       }
     }
   }
@@ -501,6 +675,9 @@ export struct ThreadView {
   private syncSlashSheetFromDraft(value: string): void {
     const open: boolean = shouldShowSlashPopover(value);
     if (open) {
+      if (!this.showSlashSheet && value.startsWith('/') && !this.disconnected) {
+        this.onOpenSlashCatalog();
+      }
       this.showSlashSheet = true;
     } else if (this.showSlashSheet) {
       this.showSlashSheet = false;
@@ -544,6 +721,7 @@ export struct ThreadView {
   }
 
   onThreadChanged(): void {
+    this.clearGuestShare();
     // The prop already names the new thread; save the old one under its own key first.
     this.previewAttachment = null;
     this.persistScrollAnchor();
@@ -552,8 +730,10 @@ export struct ThreadView {
     this.voiceError = '';
     this.expandedRunKeys = [];
     this.collapsedRunKeys = [];
-    this.collapsedGroupKeys = [];
+    this.expandedGroupKeys = [];
     this.expandedWorkRowIds = [];
+    this.expandedThoughtIds = [];
+    this.collapsedThoughtIds = [];
     this.detailState.reset();
     this.resetComposerInFlight();
     this.localModelSelection = this.currentModelSelection;
@@ -1107,12 +1287,34 @@ export struct ThreadView {
     }
   }
 
-  private isComposerExpanded(): boolean {
+    private desiredComposerExpanded(): boolean {
+    // iOS expands from content overflow / focus, not from opening Thread settings.
+    // Keeping showModelPicker out avoids the compact row jumping under the sheet.
     return (
       this.editorFocused ||
-      this.showModelPicker ||
       this.draftText.includes('\n') ||
       this.draftText.length > 24
+    );
+  }
+
+  private isComposerExpanded(): boolean {
+    return this.composerChromeExpanded;
+  }
+
+  private syncComposerChromeExpanded(animated: boolean = true): void {
+    const next: boolean = this.desiredComposerExpanded();
+    if (next === this.composerChromeExpanded) {
+      return;
+    }
+    if (!animated) {
+      this.composerChromeExpanded = next;
+      return;
+    }
+    this.getUIContext().animateTo(
+      { duration: ComposerTokens.TRANSITION_DURATION_MS, curve: Curve.EaseOut },
+      () => {
+        this.composerChromeExpanded = next;
+      },
     );
   }
 
@@ -1128,6 +1330,7 @@ export struct ThreadView {
       { duration: ComposerTokens.TRANSITION_DURATION_MS, curve: Curve.EaseOut },
       () => {
         this.editorFocused = focused;
+        this.composerChromeExpanded = this.desiredComposerExpanded();
       },
     );
   }
@@ -1208,13 +1411,16 @@ export struct ThreadView {
   @Builder
   private SlashPopover() {
     ComposerSlashSheet({
-      items: this.slashItems,
+      items: this.disconnected ? [] : this.slashItems,
+      showSkillsInSlashMenu: true,
       mode: slashPopoverMode(this.draftText),
       draftText: this.draftText,
       onSelect: (item: ComposerSlashItem): void => {
         const insertion: string = slashInsertionText(item);
         const current: string = this.draftText;
-        if (current.length === 0 || current === '/' || current.startsWith('/') || current.startsWith('$')) {
+        if (item.kind === 'skill' && current.startsWith('/')) {
+          this.draftText = insertLeadingSlashSkill(current, insertion);
+        } else if (current.length === 0 || current === '/' || current.startsWith('/') || current.startsWith('$')) {
           this.draftText = insertion;
         } else {
           this.draftText = `${insertion}${current}`;
@@ -1222,7 +1428,8 @@ export struct ThreadView {
         this.emitDraftTextIfChanged(this.draftText);
         this.showSlashSheet = false;
         this.setEditorFocusedAnimated(true);
-        this.draftController.caretPosition(this.draftText.length);
+        this.draftController.caretPosition(item.kind === 'skill' && current.startsWith('/')
+          ? insertion.length : this.draftText.length);
       },
     });
   }
@@ -1232,7 +1439,9 @@ export struct ThreadView {
     ModelPickerSheet({
       modelOptions: this.modelOptions,
       currentSelection: this.localModelSelection,
+      reportedSelection: this.reportedModelSelection,
       currentRuntimeMode: this.localRuntimeMode,
+      prompt: this.draftText,
       onSelectModel: (selection: object): void => {
         this.localModelSelection = selection as ModelSelectionPayload;
         this.onSelectModel(selection);
@@ -1244,27 +1453,151 @@ export struct ThreadView {
       onToggleFavorite: (option: ModelOptionItem): void => {
         this.onToggleFavoriteModel(option);
       },
+      onToggleHidden: (option: ModelOptionItem): void => {
+        this.onToggleHiddenModel(option);
+      },
+      onRefreshCatalog: (): void => {
+        this.onRefreshModelCatalog();
+      },
+      onPromptChange: (text: string): void => {
+        this.draftText = text;
+        this.emitDraftTextIfChanged(text);
+      },
       onClose: (): void => {
         this.showModelPicker = false;
       },
     });
   }
 
+  private collectSubagentItems(): SubagentRowItem[] {
+    return extractTurnSubagents(this.messages, this.isThreadWorking());
+  }
+
+  private subagentPillSegment(): SubagentPillSegment | null {
+    return resolveSubagentPillSegment(this.messages, this.isThreadWorking());
+  }
+
+  private detectedPreviewUrls(): string[] {
+    const texts: string[] = [];
+    for (let i: number = 0; i < this.messages.length; i++) {
+      if (this.messages[i].text.length > 0) {
+        texts.push(this.messages[i].text);
+      }
+    }
+    return extractPreviewUrlsFromText(texts);
+  }
+
+  @Builder
+  private ThreadSettingsSheetBuilder() {
+    ThreadSettingsSheet({
+      threadId: this.threadId,
+      threadTitle: this.threadTitle,
+      projectLabel: this.projectLabel,
+      hostLabel: this.hostLabel,
+      threadBranch: this.threadBranch,
+      currentRuntimeMode: this.localRuntimeMode,
+      canShareGuest: this.onReviewGuestShare !== null && this.threadId.length > 0 && !this.disconnected,
+      canOperate: this.canOperateThread && !this.disconnected,
+      previewUrlCount: this.detectedPreviewUrls().length,
+      onUpdateRuntimeMode: (mode: string): void => {
+        this.localRuntimeMode = mode;
+        this.onUpdateRuntimeMode(mode);
+      },
+      onOpenModelPicker: (): void => {
+        this.showModelPicker = true;
+      },
+      onOpenTunnelPreview: (): void => {
+        this.showTunnelPreviewSheet = true;
+      },
+      onOpenGuestShare: (): void => {
+        void this.openGuestShareSheet();
+      },
+      onArchiveThread: (): void => {
+        this.onArchiveThread();
+      },
+      onClose: (): void => {
+        this.showThreadSettingsSheet = false;
+      },
+    });
+  }
+
+  @Builder
+  private TunnelPreviewSheetBuilder() {
+    ThreadTunnelPreviewModal({
+      initialUrl: this.tunnelPreviewInitialUrl,
+      candidateUrls: this.detectedPreviewUrls(),
+      onClose: (): void => {
+        this.showTunnelPreviewSheet = false;
+        this.tunnelPreviewInitialUrl = '';
+      },
+    });
+  }
+
+  private handleOpenLink(url: string): void {
+    const trimmed: string = url.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    this.tunnelPreviewInitialUrl = trimmed;
+    this.showTunnelPreviewSheet = true;
+  }
+
+  private handleOpenFileLink(path: string): void {
+    const raw: string = path.trim();
+    if (raw.length === 0) {
+      return;
+    }
+    const clean: string = raw.split('#')[0].replace(/:\d+(?::\d+)?$/, '');
+    const lower: string = clean.toLowerCase();
+    if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') ||
+      lower.endsWith('.webp') || lower.endsWith('.gif')) {
+      const resolver = this.resolveMarkdownMediaUrl;
+      if (resolver !== null) {
+        const slash: number = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+        const name: string = slash >= 0 ? clean.substring(slash + 1) : clean;
+        void resolver(clean, false).then((url: string | null) => {
+          if (url !== null && url.length > 0) {
+            this.previewImageTitle = name;
+            this.previewImageUrl = url;
+          } else {
+            this.onOpenFilePath(clean);
+          }
+        }).catch(() => {
+          this.onOpenFilePath(clean);
+        });
+        return;
+      }
+    }
+    this.onOpenFilePath(clean);
+  }
+
+  @Builder
+  private AgentsSheetBuilder() {
+    ThreadAgentsSheet({
+      agents: this.collectSubagentItems(),
+      onOpenSubagent: (threadId: string): void => {
+        this.openSubagentThread(threadId);
+      },
+      onClose: (): void => {
+        this.showAgentsSheet = false;
+      },
+    });
+  }
+
   @Builder
   private CompactHistoryControl() {
-    if (this.compactBeforeSendTokens > 0 && this.computeActionState().kind !== 'resume') {
-      Row({ space: 4 }) {
-        Text('⇄')
-          .fontSize(12)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(!this.keepFullHistory ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED);
+    if (this.isSettled && this.compactBeforeSendTokens > 0 && this.computeActionState().kind !== 'resume') {
+      Row({ space: 3 }) {
+        SymbolGlyph($r('sys.symbol.arrow_down_right_and_arrow_up_left'))
+          .fontSize(11)
+          .fontColor([!this.keepFullHistory ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED]);
         Text(formatCompactTokenCount(this.compactBeforeSendTokens))
-          .fontSize(12)
+          .fontSize(11)
           .fontWeight(FontWeight.Medium)
           .fontColor(!this.keepFullHistory ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED);
       }
-      .height(34)
-      .padding({ left: 8, right: 8 })
+      .height(30)
+      .padding({ left: 5, right: 5 })
       .borderRadius(12)
       .backgroundColor(!this.keepFullHistory ? '#E0E6F7' : Color.Transparent)
       .alignItems(VerticalAlign.Center)
@@ -1331,11 +1664,12 @@ export struct ThreadView {
 
         TextArea({ placeholder: 'Ask anything', text: $$this.draftText, controller: this.draftController })
           .layoutWeight(1)
-          .fontSize(15)
+          .fontSize(14)
+          .placeholderFont({ size: 14 })
           .fontColor(IosTheme.FOREGROUND)
           .placeholderColor(IosTheme.FOREGROUND_MUTED)
           .backgroundColor(Color.Transparent)
-          .padding({ left: 4, right: 4, top: 8, bottom: 8 })
+          .padding({ left: 2, right: 2, top: 8, bottom: 8 })
           .constraintSize({ minHeight: 36, maxHeight: 132 })
           .enabled(!this.disconnected && !this.voiceBusy)
           .onKeyPreIme((event: KeyEvent): boolean => this.handleEditorKeyPreIme(event))
@@ -1350,6 +1684,7 @@ export struct ThreadView {
             this.draftText = value;
             this.emitDraftTextIfChanged(value);
             this.syncSlashSheetFromDraft(value);
+            this.syncComposerChromeExpanded(true);
           })
           .onFocus(() => {
             this.setEditorFocusedAnimated(true);
@@ -1365,6 +1700,8 @@ export struct ThreadView {
           ComposerModelControl({
             modelOption: this.activeModelOption(),
             selection: this.localModelSelection,
+            reportedSelection: this.reportedModelSelection,
+            prompt: this.draftText,
             disabled: this.disconnected,
             usesLargeControls: this.usesLargeControls,
             compactMode: true,
@@ -1374,8 +1711,8 @@ export struct ThreadView {
           });
         }
 
-        // Always mounted: dictation keeps its engine and the draft owner stable.
-        if (!this.isComposerExpanded() || this.voiceActive) {
+        // 1:1 with iOS ThreadComposer compact row: show VoiceInputButton beside Send.
+        if (this.voiceActive) {
           Row() {
             VoiceInputButton({
               ownerKey: this.voiceOwnerKey(),
@@ -1396,7 +1733,26 @@ export struct ThreadView {
               },
             });
           }
-          .layoutWeight(this.voiceActive ? 1 : 0);
+          .layoutWeight(1);
+        } else if (!this.isComposerExpanded()) {
+          VoiceInputButton({
+            ownerKey: this.voiceOwnerKey(),
+            disabled: this.disconnected || this.sending || !this.canOperateThread,
+            usesLargeControls: this.usesLargeControls,
+            readDraft: (): VoiceDraftSnapshot | null => this.readVoiceDraft(),
+            commitDraft: (text: string, cursor: number): void => {
+              this.commitVoiceDraft(text, cursor);
+            },
+            onActiveChange: (active: boolean): void => {
+              this.handleVoiceActiveChange(active);
+            },
+            onBusyChange: (busy: boolean): void => {
+              this.handleVoiceBusyChange(busy);
+            },
+            onErrorChange: (error: string): void => {
+              this.voiceError = error;
+            },
+          });
         }
 
         if ((!this.voiceActive || this.computeActionState().kind === 'stop') &&
@@ -1444,6 +1800,8 @@ export struct ThreadView {
             ComposerModelControl({
               modelOption: this.activeModelOption(),
               selection: this.localModelSelection,
+              reportedSelection: this.reportedModelSelection,
+              prompt: this.draftText,
               disabled: this.disconnected,
               usesLargeControls: this.usesLargeControls,
               compactMode: false,
@@ -1453,7 +1811,7 @@ export struct ThreadView {
             });
           }
           .layoutWeight(1)
-          .justifyContent(FlexAlign.End);
+          .justifyContent(FlexAlign.Start);
 
           VoiceInputButton({
             ownerKey: this.voiceOwnerKey(),
@@ -1634,132 +1992,216 @@ export struct ThreadView {
       .fontColor([IosTheme.FOREGROUND]);
   }
 
+  private clearGuestShare(): void {
+    this.guestShareNonce += 1;
+    this.guestShareSheetVisible = false;
+    this.guestShareLoading = false;
+    this.guestShareCreating = false;
+    this.guestShareReview = null;
+    this.guestShareInviteUrl = '';
+    this.guestShareError = '';
+    this.guestShareCopied = false;
+  }
+
+  onGuestShareEpochChanged(): void {
+    this.clearGuestShare();
+  }
+
+  private async openGuestShareSheet(): Promise<void> {
+    if (this.onReviewGuestShare === null || this.threadId.length === 0 || this.disconnected) {
+      return;
+    }
+    const nonce: number = this.guestShareNonce + 1;
+    this.guestShareNonce = nonce;
+    const ownerThreadId: string = this.threadId;
+    const ownerEpoch: number = this.guestShareConnectionEpoch;
+    this.guestShareSheetVisible = true;
+    this.guestShareLoading = true;
+    this.guestShareCreating = false;
+    this.guestShareReview = null;
+    this.guestShareInviteUrl = '';
+    this.guestShareError = '';
+    this.guestShareCopied = false;
+    try {
+      const review: GuestShareReview = await this.onReviewGuestShare(ownerThreadId);
+      if (this.guestShareNonce !== nonce || this.threadId !== ownerThreadId ||
+        this.guestShareConnectionEpoch !== ownerEpoch) {
+        return;
+      }
+      this.guestShareReview = review;
+    } catch (err) {
+      if (this.guestShareNonce !== nonce) {
+        return;
+      }
+      this.guestShareError = formatErrorMessage(err);
+    } finally {
+      if (this.guestShareNonce === nonce) {
+        this.guestShareLoading = false;
+      }
+    }
+  }
+
+  private async confirmCreateGuestShare(): Promise<void> {
+    const review: GuestShareReview | null = this.guestShareReview;
+    if (this.onCreateGuestShare === null || review === null || this.guestShareCreating) {
+      return;
+    }
+    const nonce: number = this.guestShareNonce;
+    const ownerThreadId: string = this.threadId;
+    const ownerEpoch: number = this.guestShareConnectionEpoch;
+    this.guestShareCreating = true;
+    this.guestShareError = '';
+    this.guestShareCopied = false;
+    try {
+      const inviteUrl: string = await this.onCreateGuestShare(ownerThreadId, review.hostname, review.active);
+      if (this.guestShareNonce !== nonce || this.threadId !== ownerThreadId ||
+        this.guestShareConnectionEpoch !== ownerEpoch) {
+        return;
+      }
+      this.guestShareInviteUrl = inviteUrl;
+    } catch (err) {
+      if (this.guestShareNonce !== nonce) {
+        return;
+      }
+      this.guestShareError = formatErrorMessage(err);
+    } finally {
+      if (this.guestShareNonce === nonce) {
+        this.guestShareCreating = false;
+      }
+    }
+  }
+
+  private copyGuestInviteUrl(): void {
+    if (this.guestShareInviteUrl.length === 0) {
+      return;
+    }
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.guestShareInviteUrl);
+      pasteboard.getSystemPasteboard().setDataSync(data);
+      this.guestShareCopied = true;
+    } catch (_err) {
+      this.guestShareError = 'Could not copy link to clipboard.';
+    }
+  }
+
+  @Builder
+  private GuestShareSheetBuilder() {
+    Column({ space: 14 }) {
+      Row() {
+        Text('Share thread')
+          .fontSize(18)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(IosTheme.FOREGROUND)
+          .layoutWeight(1);
+        Row() {
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(15)
+            .fontColor([IosTheme.FOREGROUND_MUTED]);
+        }
+        .width(32)
+        .height(32)
+        .borderRadius(16)
+        .backgroundColor(IosTheme.CARD_BG)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .onClick((): void => {
+          this.guestShareSheetVisible = false;
+        });
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+
+      if (this.guestShareLoading) {
+        Row({ space: 10 }) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color(IosTheme.FOREGROUND_MUTED);
+          Text('Checking guest sharing permissions...')
+            .fontSize(14)
+            .fontColor(IosTheme.FOREGROUND_MUTED);
+        }
+        .width('100%')
+        .padding({ top: 12, bottom: 12 });
+      } else if (this.guestShareError.length > 0) {
+        Text(this.guestShareError)
+          .fontSize(14)
+          .fontColor(IosTheme.DANGER_FG)
+          .width('100%')
+          .padding(12)
+          .borderRadius(12)
+          .backgroundColor(IosTheme.DANGER_BG);
+      } else if (this.guestShareInviteUrl.length > 0) {
+        Column({ space: 10 }) {
+          Text('Guest invite link created')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(IosTheme.FOREGROUND)
+            .width('100%');
+          Text(this.guestShareInviteUrl)
+            .fontSize(12)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .width('100%')
+            .padding(12)
+            .borderRadius(12)
+            .backgroundColor(IosTheme.CARD_BG)
+            .border({ width: 1, color: IosTheme.BORDER_SUBTLE })
+            .copyOption(CopyOptions.LocalDevice);
+          Button(this.guestShareCopied ? 'Copied' : 'Copy link', { type: ButtonType.Capsule })
+            .width('100%')
+            .height(44)
+            .backgroundColor(IosTheme.PRIMARY)
+            .fontColor(IosTheme.PRIMARY_FOREGROUND)
+            .onClick((): void => {
+              this.copyGuestInviteUrl();
+            });
+        }
+        .width('100%');
+      } else if (this.guestShareReview !== null) {
+        Column({ space: 12 }) {
+          Text(this.guestShareReview.active
+            ? `Active guest link via ${this.guestShareReview.hostname}. Creating a new link replaces the previous invite.`
+            : `Create a read-only guest link for this thread via ${this.guestShareReview.hostname}. One use, expires in 24 hours.`)
+            .fontSize(14)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .lineHeight(20)
+            .width('100%');
+          Button(this.guestShareCreating ? 'Creating...' : 'Create guest link', { type: ButtonType.Capsule })
+            .width('100%')
+            .height(44)
+            .backgroundColor(IosTheme.PRIMARY)
+            .fontColor(IosTheme.PRIMARY_FOREGROUND)
+            .enabled(!this.guestShareCreating && !this.guestShareReview.pending)
+            .onClick((): void => {
+              void this.confirmCreateGuestShare();
+            });
+        }
+        .width('100%');
+      }
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 18, bottom: 28 })
+    .backgroundColor(IosTheme.SCREEN_BG);
+  }
+
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
-      Column() {
-        Row({ space: 8 }) {
-          if (this.showBackButton) {
-            Row() {
-              this.BackIcon();
-            }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor(IosTheme.ROW_HOVER_BG)
-            .accessibilityText('Back')
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-            .onClick(() => {
-              // The single column layout uses this button to leave the thread.
-              this.onBack();
-            });
-          }
-
-          Column({ space: 1 }) {
-            Text(this.threadTitle.length > 0 ? this.threadTitle : 'Thread')
-              .fontSize(17)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(IosTheme.FOREGROUND)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%');
-            Text(this.subtitleText())
-              .fontSize(12)
-              .fontColor(this.subtitleColor())
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width('100%');
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start);
-
-          // iOS ThreadHeader: terminal / git / Files capsule (not Compose+⋯).
-          Row({ space: 8 }) {
-            ThreadHeaderTerminalButton({
-              canOpenTerminal: this.canOpenTerminal,
-              canOperate: this.canOpenTerminal && this.canOperateThread && !this.disconnected,
-              projectScripts: this.projectScripts,
-              terminalSessions: this.terminalSessions,
-              activeTerminalId: this.activeTerminalId,
-              onOpenTerminal: (terminalId: string): void => {
-                this.onOpenTerminalSession(terminalId);
-              },
-              onOpenNewTerminal: (): void => {
-                this.onOpenNewTerminal();
-              },
-              onRunProjectScript: (script: ProjectScriptView): void => {
-                this.onRunProjectScript(script);
-              },
-            });
-            ThreadHeaderActions({
-              workspaceRoot: this.threadWorkspaceRoot,
-              connectionEpoch: this.connectionEpoch,
-              branchLabel: this.threadBranch,
-              canOpenFiles: this.supportsFiles,
-              filesVisible: this.filesVisible,
-              canOpenTerminal: false,
-              canOpenReview: this.canOpenReview,
-              threadId: this.threadId,
-              projectId: this.projectId,
-              headerStore: this.threadHeaderStore,
-              resolveHeaderStore: (): ThreadHeaderStore | null => this.resolveThreadHeaderStore(),
-              onOpenFiles: (): void => {
-                this.onOpenFiles();
-              },
-              onOpenReview: (): void => {
-                this.onOpenReview('working-tree');
-              },
-              onOpenPullRequest: (url: string): void => {
-                this.onOpenPullRequest(url);
-              },
-            });
-          }
-        }
-        .padding({ left: 12, right: 14, top: 6, bottom: 6 })
-        .width('100%')
-        .backgroundColor(IosTheme.SCREEN_BG);
-
-        Divider()
-          .strokeWidth('1px')
-          .color(IosTheme.BORDER_SUBTLE);
-
-        if (this.combinedError().length > 0) {
-          Row({ space: 8 }) {
-            Text(this.combinedError())
-              .fontSize(12)
-              .fontColor(IosTheme.DANGER_FG)
-              .copyOption(CopyOptions.LocalDevice)
-              .layoutWeight(1);
-            if (this.localError.length > 0) {
-              Text('✕')
-                .fontSize(12)
-                .fontColor(IosTheme.DANGER_FG)
-                .padding(4)
-                .onClick(() => {
-                  this.localError = '';
-                });
-            }
-          }
-          .padding({ left: 16, right: 14, top: 6, bottom: 6 })
-          .width('100%')
-          .backgroundColor(IosTheme.DANGER_BG);
-        }
-
-        Stack({ alignContent: Alignment.BottomEnd }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        // Layer 1: Full-bleed edge-to-edge message feed (scrolls smoothly behind top & bottom glass bars).
           Column() {
             if (this.messages.length === 0) {
               Column() {
                 if (this.loading && !this.disconnected) {
                   LoadingProgress()
-                    .width(16)
-                    .height(16)
+                    .width(28)
+                    .height(28)
                     .color(IosTheme.FOREGROUND_MUTED);
                 }
               }
               .width('100%')
               .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-              .padding({ left: 18, top: 10 });
+              .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center);
             } else {
               List({ space: 2, scroller: this.scroller }) {
                 if (this.hasMoreHistory) {
@@ -1773,18 +2215,53 @@ export struct ThreadView {
                     ListItem() {
                       if (row.kind === 'session-divider') {
                         ThreadContextDivider({ label: row.label.length > 0 ? row.label : 'New session' });
+                      } else if (row.kind === 'viewed-images') {
+                        ViewedImagesGrid({
+                          paths: row.viewedImages !== undefined ? row.viewedImages : [],
+                          resolveMediaUrl: this.resolveMarkdownMediaUrl,
+                          onPreviewImage: (url: string, title: string): void => {
+                            this.previewImageTitle = title;
+                            this.previewImageUrl = url;
+                          },
+                        });
+                      } else if (row.kind === 'subagent-group') {
+                        ThreadSubagentGroupCard({
+                          agents: row.subagents !== undefined ? row.subagents : [],
+                          expanded: row.expanded,
+                          onToggle: (): void => {
+                            this.toggleWorkGroup(row.runKey, row.expanded);
+                          },
+                          onOpenSubagent: (childId: string): void => {
+                            this.openSubagentThread(childId);
+                          },
+                        });
                       } else if (row.kind === 'subagent-card') {
                         ThreadSubagentCard({
                           title: row.label.length > 0 ? row.label : 'Subagent',
                           status: row.detail,
                           pending: row.pending,
+                          childThreadId: (row.message !== null &&
+                            row.message.senderThreadId !== undefined)
+                            ? row.message.senderThreadId
+                            : '',
+                          onOpen: (): void => {
+                            const childId: string = (row.message !== null &&
+                              row.message.senderThreadId !== undefined)
+                              ? row.message.senderThreadId
+                              : '';
+                            this.openSubagentThread(childId);
+                          },
                         });
                       } else if (row.kind === 'user') {
                         UserMessageBubble({
                           message: row.message,
+                          showTimestamp: row.showTimestamp,
                           resolveAttachmentUrl: this.resolveAttachmentUrl,
                           onOpenAttachment: (attachment: ThreadAttachment): void => {
-                            this.previewAttachment = attachment;
+                            this.openAttachmentPreview(attachment);
+                          },
+                          onOpenThreadRef: (targetThreadId: string): void => {
+                            this.openSubagentThread(targetThreadId);
                           },
                         });
                       } else if (row.kind === 'system') {
@@ -1792,12 +2269,25 @@ export struct ThreadView {
                       } else if (row.kind === 'assistant') {
                         AssistantMessageView({
                           message: row.message,
-                          onFork: this.forkHandler(row.message),
+                          showTimestamp: row.showTimestamp,
+                          onFork: row.showTimestamp ? this.forkHandler(row.message) : null,
+                          resolveMediaUrl: this.resolveMarkdownMediaUrl,
+                          onPreviewImage: (url: string, title: string): void => {
+                            this.previewImageTitle = title;
+                            this.previewImageUrl = url;
+                          },
+                          onOpenLink: (url: string): void => {
+                            this.handleOpenLink(url);
+                          },
+                          onOpenFile: (path: string): void => {
+                            this.handleOpenFileLink(path);
+                          },
                         });
                       } else if (row.kind === 'run-fold') {
                         ThreadRunFoldRow({
                           label: row.label,
                           expanded: row.expanded,
+                          active: row.pending,
                           onToggle: (): void => {
                             this.toggleRun(row.runKey, row.expanded);
                           },
@@ -1806,6 +2296,9 @@ export struct ThreadView {
                         ThreadWorkGroupRow({
                           label: row.label,
                           expanded: row.expanded,
+                          thought: row.thought,
+                          hasFailure: row.hasFailure,
+                          shimmer: row.shimmer,
                           onToggle: (): void => {
                             this.toggleWorkGroup(row.runKey, row.expanded);
                           },
@@ -1822,29 +2315,91 @@ export struct ThreadView {
                           },
                           onOpenCommandTerminal: this.commandTerminalHandler(),
                         });
+                      } else if (row.kind === 'html-render') {
+                        ThreadHtmlWebPreview({
+                          title: row.label,
+                          pending: row.pending,
+                          detail: row.detail,
+                          mode: 'html-render',
+                          httpBaseUrl: this.htmlPreviewHttpBaseUrl,
+                          resolveAttachmentUrl: this.resolveHtmlAttachmentUrl,
+                        });
+                      } else if (row.kind === 'mcp-app') {
+                        ThreadHtmlWebPreview({
+                          title: row.label,
+                          pending: row.pending,
+                          detail: row.detail,
+                          mode: 'mcp-app',
+                          httpBaseUrl: this.htmlPreviewHttpBaseUrl,
+                          resolveAttachmentUrl: this.resolveHtmlAttachmentUrl,
+                          mcpRpc: this.mcpRpc,
+                          mcpThreadId: (row.message !== null && row.message.sourceThreadId !== undefined &&
+                            row.message.sourceThreadId.length > 0) ? row.message.sourceThreadId : this.threadId,
+                          mcpItemId: row.message !== null ? row.message.id : '',
+                          mcpSendMessage: (text: string): Promise<void> => this.onSendMessage(text),
+                        });
                       } else if (row.kind === 'thought-group') {
                         ThreadThoughtGroup({
                           label: row.label.length > 0 ? row.label : 'Thought',
                           detail: row.detail,
+                          expanded: row.expanded,
                           pending: row.pending,
+                          onToggle: (): void => {
+                            this.toggleThoughtGroup(row.id, row.expanded);
+                          },
                         });
                       } else {
-                        ThreadThinkingRow({ label: row.label });
+                        ThreadThinkingRow({
+                          label: row.label,
+                          shimmer: row.shimmer || row.pending,
+                          providerStartingLabel: this.providerStartingLabel(),
+                          providerStartingDriver: this.providerStartingDriver(),
+                        });
                       }
                     };
                   },
                   (row: ThreadTimelineItem): string => `${row.id}|${row.revision}`,
                 );
 
+                if (this.isSettled && !isThreadActiveStatus(this.threadStatus) && this.timelineDataSource.totalCount() > 0) {
+                  ListItem() {
+                    Row({ space: 6 }) {
+                      SymbolGlyph($r('sys.symbol.checkmark_circle'))
+                        .fontSize(13)
+                        .fontColor([IosTheme.FOREGROUND_MUTED]);
+                      Text('Settled')
+                        .fontSize(12)
+                        .fontColor(IosTheme.FOREGROUND_MUTED);
+                      Text('·')
+                        .fontSize(12)
+                        .fontColor(IosTheme.FOREGROUND_MUTED);
+                      Text('Un-settle')
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(IosTheme.FOREGROUND)
+                        .onClick(() => {
+                          this.onSettleToggle();
+                        });
+                    }
+                    .width('100%')
+                    .justifyContent(FlexAlign.Center)
+                    .alignItems(VerticalAlign.Center)
+                    .padding({ top: 6, bottom: 10 });
+                  };
+                }
+
                 ListItem() {
                   Column()
                     .width('100%')
-                    .height(this.showScrollToBottom ? 48 : 8);
+                    .height(this.showScrollToBottom || this.subagentPillSegment() !== null ? 52 : 8);
                 };
               }
               .width('100%')
               .layoutWeight(1)
-              .padding({ left: 16, right: 16, top: 12, bottom: 4 })
+              .padding({ left: 16, right: 16 })
+              .contentStartOffset(this.topOverlayHeight + 6)
+              .contentEndOffset(this.bottomOverlayHeight + 8)
+              .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
               .backgroundColor(IosTheme.SCREEN_BG)
               .edgeEffect(EdgeEffect.Spring)
               // Keep the reader's row when older history is inserted above it.
@@ -1952,27 +2507,257 @@ export struct ThreadView {
           .height('100%')
           .backgroundColor(IosTheme.SCREEN_BG);
 
-          if (this.showScrollToBottom) {
-            ScrollToBottomButton({
-              onPress: (): void => {
-                this.handleScrollToBottomAction();
-              },
-            })
-              .zIndex(20)
-              .margin({ right: 16, bottom: 12 })
-              .hitTestBehavior(HitTestMode.Default);
+
+        // Layer 2: Floating translucent top header.
+        Column() {
+
+        Row({ space: 8 }) {
+          if (this.showBackButton) {
+            Row() {
+              this.BackIcon();
+            }
+            .width(36)
+            .height(36)
+            .borderRadius(18)
+            .backgroundColor(ComposerTokens.GLASS_SURFACE)
+            .backgroundBlurStyle(BlurStyle.Thin, { colorMode: IosTheme.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT, adaptiveColor: AdaptiveColor.DEFAULT, scale: 1.0 })
+            .shadow({ radius: 12, color: ComposerTokens.SHADOW, offsetX: 0, offsetY: 3 })
+            .border({ width: 0.5, color: IosTheme.isDark ? 'rgba(255, 255, 255, 0.11)' : IosTheme.BORDER_SUBTLE })
+            .accessibilityText('Back')
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              // The single column layout uses this button to leave the thread.
+              this.onBack();
+            });
           }
+
+          Column({ space: 1 }) {
+            Text(this.threadTitle.length > 0 ? this.threadTitle : 'Thread')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(IosTheme.FOREGROUND)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%');
+            Text(this.subtitleText())
+              .fontSize(12)
+              .fontColor(this.subtitleColor())
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%');
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          .onClick((): void => {
+            if (this.threadId.length > 0) {
+              this.showThreadSettingsSheet = true;
+            }
+          })
+          .bindSheet($$this.showThreadSettingsSheet, this.ThreadSettingsSheetBuilder(), {
+            height: SheetSize.LARGE,
+            showClose: false,
+            backgroundColor: IosTheme.SCREEN_BG,
+            dragBar: true,
+            onDisappear: (): void => {
+              this.showThreadSettingsSheet = false;
+            },
+          });
+
+          // iOS ThreadHeader: unified glass capsule (Files | Git | Terminal) matching AppBar.tsx order.
+          Row({ space: 2 }) {
+            ThreadHeaderActions({
+              workspaceRoot: this.threadWorkspaceRoot,
+              connectionEpoch: this.connectionEpoch,
+              branchLabel: this.threadBranch,
+              canOpenFiles: this.supportsFiles,
+              filesVisible: this.filesVisible,
+              canOpenTerminal: false,
+              canOpenReview: this.canOpenReview,
+              threadId: this.threadId,
+              projectId: this.projectId,
+              headerStore: this.threadHeaderStore,
+              resolveHeaderStore: (): ThreadHeaderStore | null => this.resolveThreadHeaderStore(),
+              onOpenFiles: (): void => {
+                this.onOpenFiles();
+              },
+              onOpenReview: (): void => {
+                this.onOpenReview('working-tree');
+              },
+              onOpenPullRequest: (url: string): void => {
+                this.onOpenPullRequest(url);
+              },
+            });
+            ThreadHeaderTerminalButton({
+              canOpenTerminal: this.canOpenTerminal,
+              canOperate: this.canOpenTerminal && this.canOperateThread && !this.disconnected,
+              projectScripts: this.projectScripts,
+              terminalSessions: this.terminalSessions,
+              activeTerminalId: this.activeTerminalId,
+              onOpenTerminal: (terminalId: string): void => {
+                this.onOpenTerminalSession(terminalId);
+              },
+              onOpenNewTerminal: (): void => {
+                this.onOpenNewTerminal();
+              },
+              onRunProjectScript: (script: ProjectScriptView): void => {
+                this.onRunProjectScript(script);
+              },
+            });
+            Row() {}
+              .width(0)
+              .height(0)
+              .bindSheet($$this.guestShareSheetVisible, this.GuestShareSheetBuilder(), {
+                detents: [SheetSize.FIT_CONTENT],
+                backgroundColor: IosTheme.SCREEN_BG,
+                dragBar: true,
+                onDisappear: (): void => {
+                  this.guestShareSheetVisible = false;
+                },
+              });
+            Row() {}
+              .width(0)
+              .height(0)
+              .bindSheet($$this.showTunnelPreviewSheet, this.TunnelPreviewSheetBuilder(), {
+                height: SheetSize.LARGE,
+                showClose: false,
+                backgroundColor: IosTheme.SCREEN_BG,
+                dragBar: true,
+                onDisappear: (): void => {
+                  this.showTunnelPreviewSheet = false;
+                },
+              });
+          }
+          .height(36)
+          .padding({ left: 4, right: 4 })
+          .borderRadius(18)
+          .backgroundColor(ComposerTokens.GLASS_SURFACE)
+          .backgroundBlurStyle(BlurStyle.Thin, { colorMode: IosTheme.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT, adaptiveColor: AdaptiveColor.DEFAULT, scale: 1.0 })
+          .shadow({ radius: 12, color: ComposerTokens.SHADOW, offsetX: 0, offsetY: 3 })
+          .border({ width: 0.5, color: IosTheme.isDark ? 'rgba(255, 255, 255, 0.11)' : IosTheme.BORDER_SUBTLE })
+          .alignItems(VerticalAlign.Center);
+        }
+        .padding({ left: 12, right: 14, top: this.safeAreaTopVp + 6, bottom: 12 })
+        .width('100%')
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
+        .linearGradient({
+          angle: 180,
+          colors: [
+            [ComposerTokens.GRADIENT_BOTTOM, 0.0],
+            [ComposerTokens.GRADIENT_MID, 0.65],
+            [ComposerTokens.GRADIENT_TOP, 1.0],
+          ],
+        });
+
+        if (!this.disconnected && this.backgroundWork.length > 0) {
+          this.BackgroundWorkPane();
+        }
+
+        if (this.combinedError().length > 0) {
+          Row({ space: 8 }) {
+            Text(this.combinedError())
+              .fontSize(12)
+              .fontColor(IosTheme.DANGER_FG)
+              .copyOption(CopyOptions.LocalDevice)
+              .layoutWeight(1);
+            if (this.localError.length > 0) {
+              Text('✕')
+                .fontSize(12)
+                .fontColor(IosTheme.DANGER_FG)
+                .padding(4)
+                .onClick(() => {
+                  this.localError = '';
+                });
+            }
+          }
+          .padding({ left: 16, right: 14, top: 6, bottom: 6 })
+          .width('100%')
+          .backgroundColor(IosTheme.DANGER_BG);
+        }
+
         }
         .width('100%')
-        .layoutWeight(1);
+        .zIndex(30)
+        .hitTestBehavior(HitTestMode.Transparent)
+        .onAreaChange((_oldArea: Area, newArea: Area): void => {
+          const h: number = Number(newArea.height);
+          if (h > 0 && Math.abs(h - this.topOverlayHeight) >= 1) {
+            this.topOverlayHeight = h;
+          }
+        });
 
+        // Layer 3: Floating translucent bottom overlay (subagent/scroll pills + interactive cards + glass composer).
+        Column() {
+          if (this.subagentPillSegment() !== null || this.showScrollToBottom) {
+            Row({ space: 12 }) {
+              if (this.subagentPillSegment() !== null) {
+                Row({ space: 6 }) {
+                  SymbolGlyph($r('sys.symbol.person_2'))
+                    .fontSize(13)
+                    .fontColor([IosTheme.FOREGROUND]);
+                  Text(this.subagentPillSegment()!.label)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(IosTheme.FOREGROUND)
+                    .maxLines(1);
+                }
+                .height(38.5)
+                .padding({ left: 13, right: 13 })
+                .borderRadius(19.25)
+                .backgroundColor(ComposerTokens.SURFACE)
+                .border({ width: 0.5, color: ComposerTokens.BORDER })
+                .alignItems(VerticalAlign.Center)
+                .justifyContent(FlexAlign.Center)
+                .shadow({ radius: 10, color: '#33000000', offsetX: 0, offsetY: 2 })
+                .accessibilityText(this.subagentPillSegment()!.accessibilityLabel)
+                .onClick(() => {
+                  this.showAgentsSheet = true;
+                });
+              }
+
+              if (this.showScrollToBottom) {
+                ScrollToBottomButton({
+                  onPress: (): void => {
+                    this.handleScrollToBottomAction();
+                  },
+                });
+              }
+            }
+            .zIndex(20)
+            .margin({ bottom: 10 })
+            .alignItems(VerticalAlign.Center)
+            .hitTestBehavior(HitTestMode.Transparent);
+          }
         if (this.hasComposerPinnedCards()) {
           Scroll() {
             Column({ space: 8 }) {
               ForEach(
                 this.pendingRuntimeRequests,
                 (request: PendingRuntimeRequestView) => {
-                  if (request.category === 'user_input') {
+                  if (request.kind === 'secret' || request.kind === 'secret_request') {
+                    SecretRequestCard({
+                      request: request,
+                      canRespond: request.responseCapability === 'live' && !this.disconnected,
+                      onSubmit: (requestId: string, answers: Record<string, Object>): Promise<void> =>
+                        this.onRespondUserInput(requestId, answers),
+                      onDismiss: (requestId: string): Promise<void> =>
+                        this.onDismissUserInput(requestId),
+                    });
+                  } else if (request.kind === 'link' || request.kind === 'oauth' || request.kind === 'url') {
+                    LinkRequestCard({
+                      request: request,
+                      canRespond: request.responseCapability === 'live' && !this.disconnected,
+                      onRespond: (requestId: string, decision: string, feedback: string): Promise<void> =>
+                        this.onRespondApproval(requestId, decision, feedback),
+                    });
+                  } else if (request.kind === 'feedback' || request.kind === 'rating') {
+                    FeedbackRequestCard({
+                      request: request,
+                      canRespond: request.responseCapability === 'live' && !this.disconnected,
+                      onRespond: (requestId: string, decision: string, feedback: string): Promise<void> =>
+                        this.onRespondApproval(requestId, decision, feedback),
+                    });
+                  } else if (request.category === 'user_input') {
                     PendingUserInputCard({
                       request: request,
                       canRespond: request.responseCapability === 'live' && !this.disconnected,
@@ -2001,9 +2786,9 @@ export struct ThreadView {
             .padding({ left: 16, right: 16, top: 6, bottom: 6 });
           }
           .width('100%')
-          .constraintSize({ maxHeight: 340 })
+          .constraintSize({ maxHeight: 420 })
           .scrollBar(BarState.Off)
-          .backgroundColor(IosTheme.SCREEN_BG);
+          .backgroundColor(Color.Transparent);
         }
 
       if (this.freshSessionPending) {
@@ -2036,13 +2821,37 @@ export struct ThreadView {
 
       ComposerSurface({
         usesLargeControls: this.usesLargeControls,
+        bottomInset: this.safeAreaBottomVp,
       }) {
         this.ComposerContent();
       }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+        .position({ x: 0, y: '100%' })
+        .markAnchor({ x: 0, y: '100%' })
+        .zIndex(30)
+        .hitTestBehavior(HitTestMode.Transparent)
+        .onAreaChange((_oldArea: Area, newArea: Area): void => {
+          const h: number = Number(newArea.height);
+          if (h > 0 && Math.abs(h - this.bottomOverlayHeight) >= 1) {
+            this.bottomOverlayHeight = h;
+          }
+        });
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(IosTheme.SCREEN_BG);
+      .backgroundColor(IosTheme.SCREEN_BG)
+      // ArkUI keys a bindSheet by its host node. The model picker owns the
+      // root Stack; binding Agents here keeps its false state from closing it.
+      .bindSheet($$this.showAgentsSheet, this.AgentsSheetBuilder(), {
+        height: SheetSize.MEDIUM,
+        showClose: false,
+        backgroundColor: IosTheme.SCREEN_BG,
+        onDisappear: (): void => {
+          this.showAgentsSheet = false;
+        },
+      });
 
       if (this.previewAttachment !== null) {
         ThreadAttachmentPreviewModal({
@@ -2052,6 +2861,55 @@ export struct ThreadView {
             this.previewAttachment = null;
           },
         });
+      }
+
+      if (this.previewImageUrl.length > 0) {
+        Column() {
+          Row({ space: 10 }) {
+            Text(this.previewImageTitle.length > 0 ? this.previewImageTitle : 'Image')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1);
+            Row() {
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(16)
+                .fontColor(['#FFFFFF']);
+            }
+            .width(36)
+            .height(36)
+            .borderRadius(18)
+            .backgroundColor('rgba(255, 255, 255, 0.16)')
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.previewImageUrl = '';
+              this.previewImageTitle = '';
+            });
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 44, bottom: 12 })
+          .alignItems(VerticalAlign.Center);
+
+          Column() {
+            ThreadFileImagePreview({
+              uri: this.previewImageUrl,
+              name: this.previewImageTitle,
+            });
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .onClick(() => {
+            this.previewImageUrl = '';
+            this.previewImageTitle = '';
+          });
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#E6000000')
+        .zIndex(120);
       }
     }
     .width('100%')

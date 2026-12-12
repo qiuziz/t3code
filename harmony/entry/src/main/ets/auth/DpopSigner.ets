@@ -2,7 +2,6 @@ import { util } from '@kit.ArkTS';
 import { base64UrlEncode, base64UrlEncodeUtf8 } from '../net/Base64Url';
 import { DpopKeyPair, DpopPublicJwk, randomUuidV4, sha256Base64Url, generateDpopKeyPair } from '../net/Crypto';
 import { stripQueryAndHash } from '../net/UrlUtil';
-import { CredentialStore, StoredCredential } from './CredentialStore';
 
 const DPOP_TYP = 'dpop+jwt';
 const DPOP_ALG = 'ES256';
@@ -49,9 +48,7 @@ export class DpopSigner {
     return this.privateJwkJson;
   }
 
-  static async loadOrCreate(store: CredentialStore): Promise<DpopSigner> {
-    const credential: StoredCredential | null = await store.load();
-    const storedJwk: string | undefined = credential === null ? undefined : credential.dpopPrivateJwk;
+  static async loadOrCreate(storedJwk?: string): Promise<DpopSigner> {
     if (storedJwk !== undefined && storedJwk.length > 0) {
       const cached: DpopSigner | undefined = signerCache.get(storedJwk);
       if (cached !== undefined) {

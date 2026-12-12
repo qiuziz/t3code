@@ -2,6 +2,23 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { ThreadAttachment, ThreadMessage } from '../../state/ThreadStore';
 import { IosTheme } from './IosTheme';
 import { NativeIcon, NativeIcons } from './NativeIcons';
+import {
+  ParsedUserQuote,
+  UserContextChip,
+  UserQuotedCitation,
+  formatUserMessagePlainText,
+  SubagentRowItem,
+  SubagentRowTone,
+  computeSubagentElapsedLabel,
+  formatSubagentMetadataLine,
+  isActiveSubagentStatus,
+  parseUserQuotedMessage,
+  resolveSubagentStatusLabel,
+  resolveSubagentTone,
+  resolveSubagentToneColor,
+  summarizeSubagentStatuses,
+  toSubagentRowItem,
+} from './SubagentPresentation';
 import { FileIcon, resolveFileIconKey } from './FileIcon';
 import { fileIconResource } from './FileIconAssets';
 import { formatMessageTimestamp } from './ThreadListModel';
@@ -12,6 +29,7 @@ import {
   parseInlineSpans,
   parseMarkdownBlocks,
 } from './MarkdownParser';
+import { ProviderIcon } from './ProviderIcon';
 
 interface MessageExtraFields {
   updatedAt?: string;
@@ -21,7 +39,7 @@ interface MessageExtraFields {
 export interface ThreadTimelineItem {
   /** Stable row identity; a streaming update keeps it. */
   id: string;
-  /** `user` | `assistant` | `system` | `run-fold` | `work-group` | `work-row` | `thought-group` | `thinking` | `session-divider` | `subagent-card`. */
+  /** `user` | `assistant` | `system` | `run-fold` | `work-group` | `work-row` | `thought-group` | `thinking` | `session-divider` | `subagent-card` | `html-render` | `mcp-app`. */
   kind: string;
   message: ThreadMessage | null;
   label: string;
@@ -33,6 +51,21 @@ export interface ThreadTimelineItem {
   runKey: string;
   /** Changes whenever the row's rendered content changes. */
   revision: string;
+  /**
+   * iOS work-toggle `thought`: latest reasoning preview above a collapsed live group.
+   * Empty string when absent.
+   */
+  thought: string;
+  /** iOS work-toggle `hasFailure`: last tool-like row failed. */
+  hasFailure: boolean;
+  /** iOS work-toggle / ThinkingRow shimmer while the run is live. */
+  shimmer: boolean;
+  /** Time-interval grouped timestamp visibility for user/assistant messages. */
+  showTimestamp: boolean;
+  /** Grouped subagents when kind is subagent-group (1:1 iOS ThreadSubagentGroup). */
+  subagents?: SubagentRowItem[];
+  /** Inline viewed-image paths when kind is viewed-images (1:1 iOS ThreadFeed viewed-images). */
+  viewedImages?: string[];
 }
 
 export interface ThreadTimelineOptions {
@@ -40,8 +73,10 @@ export interface ThreadTimelineOptions {
   threadActive: boolean;
   expandedRunKeys: string[];
   collapsedRunKeys: string[];
-  collapsedGroupKeys: string[];
+  expandedGroupKeys: string[];
   expandedRowIds: string[];
+  expandedThoughtIds: string[];
+  collapsedThoughtIds: string[];
   /** Rows whose withheld body is being fetched on demand. */
   detailLoadingIds: string[];
   /** Last failure per row, shown in the expanded body. */
@@ -138,6 +173,24 @@ export class ThreadTimelineDataSource implements IDataSource {
 
 const WORK_LABEL_MAX_LENGTH: number = 200;
 const WORK_DETAIL_MAX_HEIGHT: number = 240;
+const THOUGHT_PREVIEW_MAX_HEIGHT: number = 108;
+const TIMESTAMP_GROUP_GAP_MS: number = 5 * 60 * 1000;
+
+function calendarDayKeyFromMs(timestampMs: number): string {
+  const d: Date = new Date(timestampMs);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function resolveThoughtExpanded(thoughtId: string, pending: boolean, options: ThreadTimelineOptions): boolean {
+  if (containsValue(options.expandedThoughtIds, thoughtId)) {
+    return true;
+  }
+  if (containsValue(options.collapsedThoughtIds, thoughtId)) {
+    return false;
+  }
+  // Running thoughts show a capped live preview; settled thoughts auto-collapse.
+  return pending;
+}
 
 const ATTACHMENT_CARD_WIDTH: number = 220;
 const ATTACHMENT_COLLAGE_CELL_HEIGHT: number = 104;
@@ -283,6 +336,49 @@ function isItemActiveStatus(status: string): boolean {
   return status === 'pending' || status === 'running' || status === 'waiting';
 }
 
+
+function isHtmlRenderToolName(toolName: string): boolean {
+  const lower: string = toolName.toLowerCase();
+  return lower.indexOf('html_render') >= 0 || lower.indexOf('html-render') >= 0;
+}
+
+function looksLikeMcpAppMessage(message: ThreadMessage): boolean {
+  if (message.itemType !== 'dynamic_tool') {
+    return false;
+  }
+  const detail: string = message.detail !== undefined ? message.detail : '';
+  if (detail.indexOf('t3McpApp') >= 0 || detail.indexOf('"ui://') >= 0 || detail.indexOf('ui://') >= 0) {
+    return true;
+  }
+  const name: string = message.text !== undefined ? message.text : '';
+  return name.indexOf('mcp__') >= 0 && detail.indexOf('resourceUri') >= 0;
+}
+
+function htmlRenderCardTitle(message: ThreadMessage): string {
+  const detail: string = message.detail !== undefined ? message.detail : '';
+  const key: string = '"title"';
+  const idx: number = detail.indexOf(key);
+  if (idx >= 0) {
+    const after: string = detail.substring(idx + key.length);
+    const colon: number = after.indexOf(':');
+    const quote1: number = after.indexOf('"', colon >= 0 ? colon : 0);
+    if (quote1 >= 0) {
+      const quote2: number = after.indexOf('"', quote1 + 1);
+      if (quote2 > quote1 + 1) {
+        const title: string = after.substring(quote1 + 1, quote2).trim();
+        if (title.length > 0) {
+          return title.length > 80 ? `${title.substring(0, 77)}…` : title;
+        }
+      }
+    }
+  }
+  const name: string = message.text !== undefined ? message.text : '';
+  if (name.length > 0) {
+    return name;
+  }
+  return 'HTML preview';
+}
+
 export function isThreadWorkMessage(message: ThreadMessage): boolean {
   return message.role === 'work' || message.role === 'reasoning';
 }
@@ -423,7 +519,7 @@ function matchesRun(first: ThreadMessage, candidate: ThreadMessage): boolean {
 function groupIsActive(group: ThreadMessage[]): boolean {
   for (let i: number = 0; i < group.length; i++) {
     const message: ThreadMessage = group[i];
-    if (message.pending) {
+    if (message.pending || isMessageStreaming(message)) {
       return true;
     }
     if (message.runStatus !== undefined && isRunActiveStatus(message.runStatus)) {
@@ -437,10 +533,21 @@ function groupIsActive(group: ThreadMessage[]): boolean {
 }
 
 function runFoldLabel(group: ThreadMessage[], active: boolean): string {
-  const first: ThreadMessage = group[0];
-  const status: string = first.runStatus !== undefined ? first.runStatus : '';
-  const startedAt: string = first.runStartedAt !== undefined ? first.runStartedAt : '';
-  const completedAt: string = first.runCompletedAt !== undefined ? first.runCompletedAt : '';
+  let status: string = '';
+  let startedAt: string = '';
+  let completedAt: string = '';
+  for (let i: number = 0; i < group.length; i++) {
+    const msg: ThreadMessage = group[i];
+    if (status.length === 0 && msg.runStatus !== undefined && msg.runStatus.length > 0) {
+      status = msg.runStatus;
+    }
+    if (startedAt.length === 0 && msg.runStartedAt !== undefined && msg.runStartedAt.length > 0) {
+      startedAt = msg.runStartedAt;
+    }
+    if (completedAt.length === 0 && msg.runCompletedAt !== undefined && msg.runCompletedAt.length > 0) {
+      completedAt = msg.runCompletedAt;
+    }
+  }
   const duration: string = formatRunDuration(startedAt, completedAt);
   if (active || isRunActiveStatus(status)) {
     return 'Working';
@@ -466,6 +573,9 @@ function summarizeWorkGroup(group: ThreadMessage[]): string {
   const changedFiles: string[] = [];
   for (let i: number = 0; i < group.length; i++) {
     const message: ThreadMessage = group[i];
+    if (message.role === 'assistant') {
+      continue;
+    }
     const itemType: string = message.itemType !== undefined ? message.itemType : '';
     if (message.role === 'reasoning' || itemType === 'reasoning') {
       reasoning += 1;
@@ -626,24 +736,157 @@ function joinReasoningDetail(group: ThreadMessage[]): string {
   return parts.join('\n\n');
 }
 
+
+/** iOS liveThoughtLine — first **heading** or first sentence, markdown stripped. */
+function liveThoughtLine(markdown: string): string {
+  let source: string = markdown;
+  let heading: string = '';
+  const trimmedStart: string = markdown.replace(/^\s+/, '');
+  if (trimmedStart.startsWith('**')) {
+    const close: number = trimmedStart.indexOf('**', 2);
+    if (close > 2) {
+      const after: string = trimmedStart.substring(close + 2);
+      // Heading only when **…** opens the body (optional trailing spaces / newline).
+      if (after.length === 0 || after.charAt(0) === '\n' || after.charAt(0) === '\r' || after.charAt(0) === ' ' || after.charAt(0) === '\t') {
+        heading = trimmedStart.substring(2, close).trim();
+        source = heading;
+      }
+    }
+  }
+  let text: string = source
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/`+/g, '')
+    .replace(/\*\*/g, '')
+    .replace(/~~/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (heading.length > 0) {
+    return compactWorkLabel(text);
+  }
+  // First sentence: ASCII .?! or CJK 。！？
+  let cut: number = -1;
+  for (let i: number = 0; i < text.length; i++) {
+    const ch: string = text.charAt(i);
+    if (ch === '.' || ch === '?' || ch === '!') {
+      cut = i;
+      break;
+    }
+    if (ch === '。' || ch === '！' || ch === '？') {
+      cut = i;
+      break;
+    }
+  }
+  if (cut >= 0) {
+    text = text.substring(0, cut + 1);
+  }
+  return compactWorkLabel(text);
+}
+
+function messageIndicatesToolFailure(message: ThreadMessage): boolean {
+  if (isReasoningMessage(message)) {
+    return false;
+  }
+  const status: string = message.status !== undefined ? message.status : '';
+  return status === 'failed' || status === 'declined' || status === 'error';
+}
+
+function latestReasoningDetail(group: ThreadMessage[]): string {
+  for (let i: number = group.length - 1; i >= 0; i--) {
+    if (!isReasoningMessage(group[i])) {
+      continue;
+    }
+    const detail: string = group[i].text.trim();
+    if (detail.length > 0) {
+      return detail;
+    }
+  }
+  return '';
+}
+
+function workItemIsActive(message: ThreadMessage): boolean {
+  return isMessageStreaming(message) || isItemActiveStatus(message.status ?? '');
+}
+
+function latestLiveWorkItem(group: ThreadMessage[]): ThreadMessage | null {
+  let latest: ThreadMessage | null = null;
+  for (let i: number = group.length - 1; i >= 0; i--) {
+    const item: ThreadMessage = group[i];
+    if (!isThreadWorkMessage(item) || looksLikeMcpAppMessage(item) ||
+      (item.itemType === 'dynamic_tool' && isHtmlRenderToolName(item.text))) {
+      continue;
+    }
+    if (latest === null) {
+      latest = item;
+    }
+    if (workItemIsActive(item)) {
+      return item;
+    }
+  }
+  return latest;
+}
+
+function liveWorkGroupLabel(item: ThreadMessage, expanded: boolean, thought: string): string {
+  const itemActive: boolean = workItemIsActive(item);
+  if (isReasoningMessage(item)) {
+    if (!expanded && thought.length === 0 && item.text.trim().length > 0) {
+      return compactWorkLabel(item.text);
+    }
+    return itemActive ? 'Thinking' : 'Thought';
+  }
+  const status: string = item.status ?? '';
+  if (item.itemType === 'command_execution') {
+    // Match iOS's compact action + program header, not the complete invocation.
+    // Keep the ordinary command row and its output disclosure unchanged.
+    const firstToken: string = item.text.trim().split(/\s+/, 1)[0];
+    const token: string = /^[/a-zA-Z0-9_.-]+$/.test(firstToken) ? firstToken : '';
+    const program: string = token.length > 0 ? token.substring(token.lastIndexOf('/') + 1) : '';
+    const name: string = program.length > 0 && program.length <= 40 ? program : 'command';
+    if (status === 'failed' || status === 'error') return `Failed ${name}`;
+    if (status === 'declined') return `Declined ${name}`;
+    if (status === 'stopped' || status === 'cancelled' || status === 'interrupted') return `Stopped ${name}`;
+    if (!itemActive && (status.length === 0 || status === 'idle')) return 'Command';
+    return `Running ${name}`;
+  }
+  if (item.itemType === 'file_search') return 'Searching code';
+  if (item.itemType === 'web_search') return 'Searching the web';
+  if (item.itemType === 'file_change') return 'Editing files';
+  return workRowLabel(item, expanded);
+}
+
+function groupHasFailure(group: ThreadMessage[]): boolean {
+  for (let i: number = group.length - 1; i >= 0; i--) {
+    if (isReasoningMessage(group[i])) {
+      continue;
+    }
+    if (messageIndicatesToolFailure(group[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function appendRunRows(
   rows: ThreadTimelineItem[],
   group: ThreadMessage[],
   runKey: string,
   options: ThreadTimelineOptions,
+  turnActive: boolean,
+  labelSourceGroup: ThreadMessage[],
 ): void {
-  // A run can be split by a mid-turn answer; each block is its own fold so row
-  // ids stay unique and one block never toggles another. The first item's id
-  // keeps the key stable when older history is prepended.
+  // iOS deriveThreadFeedRunFolds: one fold per turn covering reasoning, tools,
+  // and intermediate assistant commentary; auto-collapses when the turn settles.
   const segmentKey: string = `${runKey}#${group[0].id}`;
-  const active: boolean = groupIsActive(group);
+  const active: boolean = turnActive || groupIsActive(group);
   let expanded: boolean = active;
-  if (containsValue(options.expandedRunKeys, segmentKey)) {
-    expanded = true;
-  } else if (containsValue(options.collapsedRunKeys, segmentKey)) {
-    expanded = false;
+  if (!active) {
+    if (containsValue(options.expandedRunKeys, segmentKey)) {
+      expanded = true;
+    } else if (containsValue(options.collapsedRunKeys, segmentKey)) {
+      expanded = false;
+    }
   }
-  const label: string = runFoldLabel(group, active);
+  const label: string = runFoldLabel(labelSourceGroup.length > 0 ? labelSourceGroup : group, active);
   rows.push({
     id: `run:${segmentKey}`,
     kind: 'run-fold',
@@ -653,35 +896,60 @@ function appendRunRows(
     expanded: expanded,
     pending: active,
     runKey: segmentKey,
-    revision: `${label}|${expanded ? '1' : '0'}`,
+    revision: `${label}|${expanded ? '1' : '0'}|${active ? '1' : '0'}`,
+    thought: '',
+    hasFailure: false,
+    shimmer: false,
+    showTimestamp: false,
   });
   if (!expanded) {
     return;
   }
-  // iOS ThreadReasoningGroup: reasoning-only runs render as an independent Thought block
-  // with the body visible (not buried as a collapsed work-row preview).
+  // iOS ThreadReasoningGroup: reasoning-only runs render as an independent Thought block;
+  // capped preview while running, auto-collapsed once settled.
   if (groupIsAllReasoning(group)) {
     const thoughtPending: boolean = active || groupIsActive(group);
     const thoughtLabel: string = thoughtPending ? 'Thinking' : 'Thought';
-    const thoughtDetailRaw: string = joinReasoningDetail(group);
-    const thoughtDetail: string = thoughtDetailRaw.length > 0
-      ? `${thoughtLabel}\n${thoughtDetailRaw}`
-      : thoughtLabel;
+    const thoughtId: string = `thought:${segmentKey}`;
+    const thoughtExpanded: boolean = resolveThoughtExpanded(thoughtId, thoughtPending, options);
+    const thoughtDetail: string = joinReasoningDetail(group);
     rows.push({
-      id: `thought:${segmentKey}`,
+      id: thoughtId,
       kind: 'thought-group',
       message: group[0],
       label: thoughtLabel,
       detail: thoughtDetail,
-      expanded: true,
+      expanded: thoughtExpanded,
       pending: thoughtPending,
       runKey: segmentKey,
-      revision: `${thoughtLabel}|${thoughtDetail.length}|${thoughtPending ? '1' : '0'}`,
+      revision: `${thoughtLabel}|${thoughtDetail.length}|${thoughtPending ? '1' : '0'}|${thoughtExpanded ? '1' : '0'}`,
+      thought: '',
+      hasFailure: false,
+      shimmer: thoughtPending,
+      showTimestamp: false,
     });
     return;
   }
-  const groupLabel: string = summarizeWorkGroup(group);
-  const groupExpanded: boolean = !containsValue(options.collapsedGroupKeys, segmentKey);
+  const groupExpanded: boolean = containsValue(options.expandedGroupKeys, segmentKey);
+  const failure: boolean = groupHasFailure(group);
+  // iOS work-toggle: while live + collapsed, surface latest reasoning as thought preview.
+  let thoughtPreview: string = '';
+  if (active && !groupExpanded) {
+    const reasoningDetail: string = latestReasoningDetail(group);
+    if (reasoningDetail.length > 0) {
+      thoughtPreview = liveThoughtLine(reasoningDetail);
+    }
+  }
+  let groupLabel: string = summarizeWorkGroup(group);
+  if (active) {
+    const liveItem: ThreadMessage | null = latestLiveWorkItem(group);
+    if (liveItem !== null) {
+      groupLabel = liveWorkGroupLabel(liveItem, groupExpanded, thoughtPreview);
+    }
+  }
+  if (failure && !active) {
+    groupLabel = `${groupLabel}, tool call failed`;
+  }
   rows.push({
     id: `group:${segmentKey}`,
     kind: 'work-group',
@@ -691,33 +959,103 @@ function appendRunRows(
     expanded: groupExpanded,
     pending: active,
     runKey: segmentKey,
-    revision: `${groupLabel}|${groupExpanded ? '1' : '0'}`,
+    revision: `${groupLabel}|${groupExpanded ? '1' : '0'}|${thoughtPreview}|${failure ? '1' : '0'}|${active ? '1' : '0'}`,
+    thought: thoughtPreview,
+    hasFailure: failure,
+    shimmer: active,
+    showTimestamp: false,
   });
-  if (!groupExpanded) {
-    return;
-  }
   for (let i: number = 0; i < group.length; i++) {
     const message: ThreadMessage = group[i];
+    // Intermediate assistant commentary inside a turn renders without meta footer (iOS ThreadFeed).
+    if (message.role === 'assistant') {
+      const updatedAt: string = message.updatedAt !== undefined ? message.updatedAt : '';
+      rows.push({
+        id: `message:${message.id}`,
+        kind: 'assistant',
+        message: message,
+        label: '',
+        detail: '',
+        expanded: false,
+        pending: message.pending,
+        runKey: segmentKey,
+        revision: `${message.pending ? '1' : '0'}|${message.status ?? ''}|${message.text.length}|${message.createdAt}|${updatedAt}` +
+          `|${attachmentsKey(message)}|0`,
+        thought: '',
+        hasFailure: false,
+        shimmer: false,
+        showTimestamp: false,
+      });
+      continue;
+    }
     // iOS ThreadReasoningGroup: reasoning keeps independent Thought chrome even
-    // inside a mixed tool run (not a generic work-row preview).
+    // inside a mixed tool run; capped preview while running, auto-collapsed once settled.
     if (isReasoningMessage(message)) {
+      if (!groupExpanded) {
+        continue;
+      }
       const thoughtPending: boolean = message.pending;
       const thoughtLabel: string = thoughtPending ? 'Thinking' : 'Thought';
-      const thoughtDetailRaw: string = message.text;
-      const thoughtDetail: string = thoughtDetailRaw.length > 0
-        ? `${thoughtLabel}\n${thoughtDetailRaw}`
-        : thoughtLabel;
+      const thoughtId: string = `thought:${message.id}`;
+      const thoughtExpanded: boolean = resolveThoughtExpanded(thoughtId, thoughtPending, options);
+      const thoughtDetail: string = message.text;
       rows.push({
-        id: `thought:${message.id}`,
+        id: thoughtId,
         kind: 'thought-group',
         message: message,
         label: thoughtLabel,
         detail: thoughtDetail,
-        expanded: true,
+        expanded: thoughtExpanded,
         pending: thoughtPending,
         runKey: segmentKey,
-        revision: `${thoughtLabel}|${thoughtDetail.length}|${thoughtPending ? '1' : '0'}`,
+        revision: `${thoughtLabel}|${thoughtDetail.length}|${thoughtPending ? '1' : '0'}|${thoughtExpanded ? '1' : '0'}`,
+        thought: '',
+        hasFailure: false,
+        shimmer: thoughtPending,
+        showTimestamp: false,
       });
+      continue;
+    }
+    // iOS promotes html_render / MCP app tools out of the work log into feed cards.
+    if (message.itemType === 'dynamic_tool' && isHtmlRenderToolName(message.text)) {
+      const title: string = htmlRenderCardTitle(message);
+      rows.push({
+        id: `html-render:${message.id}`,
+        kind: 'html-render',
+        message: message,
+        label: title,
+        detail: message.detail !== undefined ? message.detail : '',
+        expanded: false,
+        pending: message.pending,
+        runKey: segmentKey,
+        revision: `html|${title}|${message.pending ? '1' : '0'}`,
+        thought: '',
+        hasFailure: false,
+        shimmer: false,
+        showTimestamp: false,
+      });
+      continue;
+    }
+    if (looksLikeMcpAppMessage(message)) {
+      const title: string = message.text.length > 0 ? message.text : 'MCP app';
+      rows.push({
+        id: `mcp-app:${message.id}`,
+        kind: 'mcp-app',
+        message: message,
+        label: title,
+        detail: message.detail !== undefined ? message.detail : '',
+        expanded: false,
+        pending: message.pending,
+        runKey: segmentKey,
+        revision: `mcp|${title}|${message.pending ? '1' : '0'}`,
+        thought: '',
+        hasFailure: false,
+        shimmer: false,
+        showTimestamp: false,
+      });
+      continue;
+    }
+    if (!groupExpanded) {
       continue;
     }
     const rowExpanded: boolean = containsValue(options.expandedRowIds, message.id);
@@ -733,23 +1071,175 @@ function appendRunRows(
       pending: message.pending,
       runKey: segmentKey,
       revision: workRowRevision(message, label, detail, rowExpanded),
+      thought: '',
+      hasFailure: false,
+      shimmer: false,
+      showTimestamp: false,
     });
   }
 }
 
+function pushAssistantRow(
+  rows: ThreadTimelineItem[],
+  message: ThreadMessage,
+  showMeta: boolean,
+): void {
+  const updatedAt: string = message.updatedAt !== undefined ? message.updatedAt : '';
+  rows.push({
+    id: `message:${message.id}`,
+    kind: 'assistant',
+    message: message,
+    label: '',
+    detail: '',
+    expanded: false,
+    pending: message.pending,
+    runKey: '',
+    revision: `${message.pending ? '1' : '0'}|${message.status ?? ''}|${message.text.length}|${message.createdAt}|${updatedAt}` +
+      `|${attachmentsKey(message)}|${showMeta ? '1' : '0'}`,
+    thought: '',
+    hasFailure: false,
+    shimmer: false,
+    showTimestamp: showMeta,
+  });
+}
+
+function pushSubagentGroupRow(
+  rows: ThreadTimelineItem[],
+  messages: ThreadMessage[],
+  options: ThreadTimelineOptions,
+): void {
+  if (messages.length === 0) {
+    return;
+  }
+  const agents: SubagentRowItem[] = [];
+  const revParts: string[] = [];
+  let anyPending: boolean = false;
+  for (let i: number = 0; i < messages.length; i++) {
+    const item: SubagentRowItem = toSubagentRowItem(messages[i]);
+    agents.push(item);
+    if (item.pending || isActiveSubagentStatus(item.status)) {
+      anyPending = true;
+    }
+    revParts.push(`${item.id}:${item.status}:${item.detail.length}:${item.completedAt}`);
+  }
+  const first: ThreadMessage = messages[0];
+  const groupKey: string = `subagent-group:${first.id}`;
+  const expanded: boolean = agents.length === 1 || options.expandedGroupKeys.indexOf(groupKey) >= 0;
+  rows.push({
+    id: groupKey,
+    kind: 'subagent-group',
+    message: first,
+    label: agents.length === 1 ? agents[0].title : `${agents.length} subagents`,
+    detail: summarizeSubagentStatuses(agents),
+    expanded: expanded,
+    pending: anyPending,
+    runKey: groupKey,
+    revision: `subgrp|${expanded ? '1' : '0'}|${revParts.join(',')}`,
+    thought: '',
+    hasFailure: false,
+    shimmer: false,
+    showTimestamp: false,
+    subagents: agents,
+  });
+}
+
+function appendTurnSegment(
+  rows: ThreadTimelineItem[],
+  segment: ThreadMessage[],
+  runKey: string,
+  options: ThreadTimelineOptions,
+): void {
+  const subagentItems: ThreadMessage[] = [];
+  const viewedImagePaths: string[] = [];
+  const seenImages: Set<string> = new Set<string>();
+  const coreItems: ThreadMessage[] = [];
+  for (let k: number = 0; k < segment.length; k++) {
+    const item: ThreadMessage = segment[k];
+    const itemType: string = item.itemType !== undefined ? item.itemType : '';
+    if (itemType === 'subagent') {
+      subagentItems.push(item);
+    } else if (itemType === 'viewed_image' && item.text.trim().length > 0) {
+      const p: string = item.text.trim();
+      if (!seenImages.has(p)) {
+        seenImages.add(p);
+        viewedImagePaths.push(p);
+      }
+    } else {
+      coreItems.push(item);
+    }
+  }
+  if (coreItems.length === 0) {
+    pushSubagentGroupRow(rows, subagentItems, options);
+    return;
+  }
+  // iOS deriveThreadFeedRunFolds: ONLY the final assistant message of a turn (with no
+  // trailing work/reasoning after it) is the terminal conclusion rendered outside the fold.
+  const lastCore: ThreadMessage = coreItems[coreItems.length - 1];
+  const hasTerminalAssistant: boolean = lastCore.role === 'assistant';
+  const terminalAssistant: ThreadMessage | null = hasTerminalAssistant ? lastCore : null;
+  const processItems: ThreadMessage[] = hasTerminalAssistant
+    ? coreItems.slice(0, coreItems.length - 1)
+    : coreItems;
+  const turnActive: boolean = groupIsActive(coreItems);
+
+  if (processItems.length > 0) {
+    let hasWorkOrReasoning: boolean = false;
+    for (let p: number = 0; p < processItems.length; p++) {
+      if (isThreadWorkMessage(processItems[p])) {
+        hasWorkOrReasoning = true;
+        break;
+      }
+    }
+    if (hasWorkOrReasoning) {
+      appendRunRows(rows, processItems, runKey, options, turnActive, coreItems);
+    } else {
+      // Intermediate assistant commentary without work/reasoning: no footer meta.
+      for (let p: number = 0; p < processItems.length; p++) {
+        pushAssistantRow(rows, processItems[p], false);
+      }
+    }
+  }
+
+  if (viewedImagePaths.length > 0) {
+    rows.push({
+      id: `viewed-images:${runKey}`,
+      kind: 'viewed-images',
+      message: null,
+      label: '',
+      detail: '',
+      expanded: false,
+      pending: false,
+      runKey: runKey,
+      revision: viewedImagePaths.join('|'),
+      thought: '',
+      hasFailure: false,
+      shimmer: false,
+      showTimestamp: false,
+      viewedImages: viewedImagePaths,
+    });
+  }
+
+  if (subagentItems.length > 0) {
+    pushSubagentGroupRow(rows, subagentItems, options);
+  }
+
+  if (terminalAssistant !== null) {
+    // iOS showAssistantMeta: only the terminal settled assistant message gets Copy/Fork/Time.
+    const showAssistantMeta: boolean = !turnActive && !isMessageStreaming(terminalAssistant);
+    pushAssistantRow(rows, terminalAssistant, showAssistantMeta);
+  }
+}
+
 /**
- * Builds the flat timeline. Each run's work folds into one `Worked for …` row that
- * is closed by default once the run settles and open while it is still running;
- * inside, tool calls keep their own rows and each row expands alone.
+ * Builds the flat timeline aligned 1:1 with iOS ThreadFeed + deriveThreadFeedRunFolds:
+ * each turn folds reasoning, tool calls, and intermediate assistant commentary into one
+ * `Worked for …` row above the final assistant conclusion (which alone carries Copy/Fork/Time).
  */
 export function buildThreadTimeline(
   messages: ThreadMessage[],
   options: ThreadTimelineOptions,
 ): ThreadTimelineItem[] {
   const rows: ThreadTimelineItem[] = [];
-  // One fold per run: work after a mid-turn commentary still belongs to the same
-  // run, so collect it by run id before walking the feed.
-  const workByRun: Map<string, ThreadMessage[]> = new Map<string, ThreadMessage[]>();
   // Only work/reasoning activity suppresses the trailing Thinking row. Pending
   // assistant text alone still shows Thinking (iOS pending-thread-feed).
   let hasStreamingRow: boolean = false;
@@ -758,42 +1248,12 @@ export function buildThreadTimeline(
     if (message.pending && isThreadWorkMessage(message)) {
       hasStreamingRow = true;
     }
-    const runId: string = message.runId !== undefined ? message.runId : '';
-    if (isThreadWorkMessage(message) && runId.length > 0) {
-      const existing: ThreadMessage[] | undefined = workByRun.get(runId);
-      if (existing !== undefined) {
-        existing.push(message);
-      } else {
-        workByRun.set(runId, [message]);
-      }
-    }
   }
-  const emittedRuns: Map<string, boolean> = new Map<string, boolean>();
   let i: number = 0;
   while (i < messages.length) {
     const message: ThreadMessage = messages[i];
-    if (!isThreadWorkMessage(message)) {
+    if (message.role === 'user' || message.role === 'system') {
       const updatedAt: string = message.updatedAt !== undefined ? message.updatedAt : '';
-      const itemType: string = message.itemType !== undefined ? message.itemType : '';
-      if (itemType === 'subagent') {
-        const title: string = message.subagentTitle !== undefined && message.subagentTitle.length > 0
-          ? message.subagentTitle
-          : message.text;
-        const status: string = message.subagentStatus !== undefined ? message.subagentStatus : '';
-        rows.push({
-          id: `subagent:${message.id}`,
-          kind: 'subagent-card',
-          message: message,
-          label: title,
-          detail: status,
-          expanded: false,
-          pending: message.pending,
-          runKey: message.runId !== undefined ? message.runId : '',
-          revision: `subagent|${title}|${status}|${message.pending ? '1' : '0'}`,
-        });
-        i += 1;
-        continue;
-      }
       if (message.role === 'user' && message.freshContext === true) {
         rows.push({
           id: `session:${message.id}`,
@@ -805,11 +1265,14 @@ export function buildThreadTimeline(
           pending: false,
           runKey: '',
           revision: 'session-divider',
+          thought: '',
+          hasFailure: false,
+          shimmer: false,
+          showTimestamp: false,
         });
       }
-      const kind: string = message.role === 'user'
-        ? 'user'
-        : (message.role === 'system' ? 'system' : 'assistant');
+      const kind: string = message.role === 'user' ? 'user' : 'system';
+      const showTimestamp: boolean = kind === 'user';
       rows.push({
         id: `message:${message.id}`,
         kind: kind,
@@ -820,30 +1283,44 @@ export function buildThreadTimeline(
         pending: message.pending,
         runKey: '',
         revision: `${message.pending ? '1' : '0'}|${message.status ?? ''}|${message.text.length}|${message.createdAt}|${updatedAt}` +
-          `|${attachmentsKey(message)}|${message.freshContext === true ? '1' : '0'}`,
+          `|${attachmentsKey(message)}|${message.freshContext === true ? '1' : '0'}|${showTimestamp ? '1' : '0'}`,
+        thought: '',
+        hasFailure: false,
+        shimmer: false,
+        showTimestamp: showTimestamp,
       });
       i += 1;
       continue;
     }
-    const runId: string = message.runId !== undefined ? message.runId : '';
-    if (runId.length > 0) {
-      if (emittedRuns.has(runId)) {
-        i += 1;
-        continue;
+    // Collect the entire response span until the next user/system boundary.
+    let spanEnd: number = i + 1;
+    while (spanEnd < messages.length && messages[spanEnd].role !== 'user' && messages[spanEnd].role !== 'system') {
+      spanEnd += 1;
+    }
+    // Partition the span by runId (preserving first-seen order) so multi-run spans stay separated.
+    const runOrder: string[] = [];
+    const byRunKey: Map<string, ThreadMessage[]> = new Map<string, ThreadMessage[]>();
+    const fallbackRunKey: string = `runless:${messages[i].id}`;
+    for (let k: number = i; k < spanEnd; k++) {
+      const item: ThreadMessage = messages[k];
+      const rawRunId: string = item.runId !== undefined ? item.runId : '';
+      const key: string = rawRunId.length > 0 ? rawRunId : fallbackRunKey;
+      const existing: ThreadMessage[] | undefined = byRunKey.get(key);
+      if (existing !== undefined) {
+        existing.push(item);
+      } else {
+        runOrder.push(key);
+        byRunKey.set(key, [item]);
       }
-      emittedRuns.set(runId, true);
-      const group: ThreadMessage[] | undefined = workByRun.get(runId);
-      appendRunRows(rows, group !== undefined ? group : [message], runId, options);
-      i += 1;
-      continue;
     }
-    const runKey: string = workRunKey(message);
-    let j: number = i + 1;
-    while (j < messages.length && isThreadWorkMessage(messages[j]) && matchesRun(message, messages[j])) {
-      j += 1;
+    for (let r: number = 0; r < runOrder.length; r++) {
+      const key: string = runOrder[r];
+      const segment: ThreadMessage[] | undefined = byRunKey.get(key);
+      if (segment !== undefined && segment.length > 0) {
+        appendTurnSegment(rows, segment, key, options);
+      }
     }
-    appendRunRows(rows, messages.slice(i, j), runKey, options);
-    i = j;
+    i = spanEnd;
   }
   if (options.threadActive && !hasStreamingRow) {
     rows.push({
@@ -856,6 +1333,10 @@ export function buildThreadTimeline(
       pending: true,
       runKey: '',
       revision: 'thinking',
+      thought: '',
+      hasFailure: false,
+      shimmer: true,
+      showTimestamp: false,
     });
   }
   return rows;
@@ -879,9 +1360,233 @@ function isMessageStreaming(message: ThreadMessage): boolean {
   return extra.streaming === true;
 }
 
+export type MarkdownMediaUrlResolver = (target: string, isVideo: boolean) => Promise<string | null>;
+
+@Component
+export struct ViewedImagesGrid {
+  @Prop paths: string[] = [];
+  resolveMediaUrl: MarkdownMediaUrlResolver | null = null;
+  onPreviewImage: ((url: string, title: string) => void) | null = null;
+
+  private fileLabel(p: string): string {
+    const idx: number = p.lastIndexOf('/');
+    return idx >= 0 && idx + 1 < p.length ? p.substring(idx + 1) : p;
+  }
+
+  build() {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Start }) {
+      ForEach(this.paths, (imgPath: string, index: number) => {
+        Column({ space: 4 }) {
+          MarkdownMediaCard({
+            alt: this.fileLabel(imgPath),
+            target: imgPath,
+            isVideo: false,
+            resolveMediaUrl: this.resolveMediaUrl,
+            onPreviewImage: this.onPreviewImage,
+          });
+        }
+        .width('48%')
+        .margin({ right: index % 2 === 0 ? '4%' : 0, bottom: 8 })
+        .alignItems(HorizontalAlign.Start);
+      }, (imgPath: string, index: number): string => `${index}:${imgPath}`);
+    }
+    .width('100%')
+    .padding({ top: 4, bottom: 6 });
+  }
+}
+
+@Component
+struct MarkdownMediaCard {
+  @Prop alt: string = '';
+  @Prop target: string = '';
+  @Prop isVideo: boolean = false;
+  resolveMediaUrl: MarkdownMediaUrlResolver | null = null;
+  onPreviewImage: ((url: string, title: string) => void) | null = null;
+  @State private resolvedUrl: string = '';
+  @State private phase: number = 0; // 0=loading, 1=ready, 2=failed
+  @State private playingVideo: boolean = false;
+  private disposed: boolean = false;
+
+  aboutToAppear(): void {
+    this.disposed = false;
+    void this.loadMedia();
+  }
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+  }
+
+  private async loadMedia(): Promise<void> {
+    const raw: string = this.target.trim();
+    if (raw.length === 0) {
+      this.phase = 2;
+      return;
+    }
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      this.resolvedUrl = raw;
+      this.phase = 1;
+      return;
+    }
+    const resolver = this.resolveMediaUrl;
+    if (resolver === null) {
+      this.phase = 2;
+      return;
+    }
+    this.phase = 0;
+    try {
+      const url: string | null = await resolver(raw, this.isVideo);
+      if (this.disposed) {
+        return;
+      }
+      if (url !== null && url.length > 0) {
+        this.resolvedUrl = url;
+        this.phase = 1;
+      } else {
+        this.phase = 2;
+      }
+    } catch (_caught) {
+      if (!this.disposed) {
+        this.phase = 2;
+      }
+    }
+  }
+
+  private basename(): string {
+    const raw: string = this.target.trim();
+    const slash: number = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
+    const base: string = slash >= 0 ? raw.substring(slash + 1) : raw;
+    return base.length > 0 ? base : (this.alt.length > 0 ? this.alt : 'Media');
+  }
+
+  build() {
+    Column({ space: 4 }) {
+      if (this.phase === 1 && this.resolvedUrl.length > 0) {
+        if (this.isVideo) {
+          if (this.playingVideo) {
+            Video({ src: this.resolvedUrl })
+              .width('100%')
+              .height(210)
+              .autoPlay(true)
+              .controls(true)
+              .objectFit(ImageFit.Contain)
+              .borderRadius(12)
+              .clip(true)
+              .border({ width: 1, color: IosTheme.BORDER });
+          } else {
+            Stack({ alignContent: Alignment.Center }) {
+              Column()
+                .width('100%')
+                .height(180)
+                .backgroundColor(IosTheme.CARD_BG);
+              Column({ space: 8 }) {
+                Row() {
+                  SymbolGlyph($r('sys.symbol.play_fill'))
+                    .fontSize(22)
+                    .fontColor([IosTheme.FOREGROUND]);
+                }
+                .width(52)
+                .height(52)
+                .borderRadius(26)
+                .backgroundColor(IosTheme.SUBTLE_BG)
+                .border({ width: 1, color: IosTheme.BORDER })
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center);
+                Text(this.basename())
+                  .fontSize(12)
+                  .fontColor(IosTheme.FOREGROUND_MUTED)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .padding({ left: 12, right: 12 });
+              }
+              .alignItems(HorizontalAlign.Center);
+            }
+            .width('100%')
+            .height(180)
+            .borderRadius(12)
+            .clip(true)
+            .border({ width: 1, color: IosTheme.BORDER })
+            .onClick(() => {
+              this.playingVideo = true;
+            });
+          }
+        } else {
+          Image(this.resolvedUrl)
+            .width('100%')
+            .constraintSize({ maxHeight: 300 })
+            .objectFit(ImageFit.Cover)
+            .borderRadius(12)
+            .clip(true)
+            .border({ width: 0.5, color: IosTheme.BORDER })
+            .alt(this.alt.length > 0 ? this.alt : this.basename())
+            .onClick(() => {
+              const handler = this.onPreviewImage;
+              if (handler !== null && this.resolvedUrl.length > 0) {
+                handler(this.resolvedUrl, this.basename());
+              }
+            })
+            .onError(() => {
+              this.phase = 2;
+            });
+        }
+      } else if (this.phase === 0) {
+        Row({ space: 8 }) {
+          LoadingProgress()
+            .width(16)
+            .height(16)
+            .color(IosTheme.FOREGROUND_MUTED);
+          Text(this.alt.length > 0 ? this.alt : this.basename())
+            .fontSize(12)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+        .width('100%')
+        .height(72)
+        .padding({ left: 12, right: 12 })
+        .backgroundColor(IosTheme.CARD_BG)
+        .borderRadius(12)
+        .border({ width: 1, color: IosTheme.BORDER })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center);
+      } else {
+        Row({ space: 6 }) {
+          Image(fileIconResource(resolveFileIconKey(this.target)))
+            .width(14)
+            .height(14)
+            .objectFit(ImageFit.Contain);
+          Text(this.alt.length > 0 ? `${this.alt} (${this.basename()})` : this.basename())
+            .fontSize(12)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(1);
+        }
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .backgroundColor(IosTheme.CARD_BG)
+        .borderRadius(8)
+        .border({ width: 1, color: IosTheme.BORDER })
+        .alignItems(VerticalAlign.Center);
+      }
+      if (this.alt.length > 0 && this.phase === 1 && !this.isVideo) {
+        Text(this.alt)
+          .fontSize(12)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+}
+
 @Component
 export struct MarkdownMessageContent {
   @Prop text: string = '';
+  resolveMediaUrl: MarkdownMediaUrlResolver | null = null;
+  onPreviewImage: ((url: string, title: string) => void) | null = null;
+  onOpenLink: ((url: string) => void) | null = null;
+  onOpenFile: ((path: string) => void) | null = null;
 
   @Builder
   private InlineText(content: string, fontSize: number, lineHeight: number, color: string, boldDefault: boolean) {
@@ -894,17 +1599,42 @@ export struct MarkdownMessageContent {
               .width(fontSize)
               .height(fontSize)
               .verticalAlign(ImageSpanAlignment.CENTER)
-              .objectFit(ImageFit.Contain);
+              .objectFit(ImageFit.Contain)
+              .onClick(() => {
+                const fn = this.onOpenFile;
+                if (fn !== null && span.linkTarget.length > 0) {
+                  fn(span.linkTarget);
+                }
+              });
             Span(` ${span.text}`)
               .fontSize(fontSize)
               .fontColor(IosTheme.SKY)
-              .fontWeight(FontWeight.Medium);
+              .fontWeight(FontWeight.Medium)
+              .onClick(() => {
+                const fn = this.onOpenFile;
+                if (fn !== null && span.linkTarget.length > 0) {
+                  fn(span.linkTarget);
+                }
+              });
           } else {
             Span(span.text)
               .fontFamily(span.isCode ? 'monospace' : 'sans-serif')
               .fontSize(span.isCode ? Math.max(12, fontSize - 1) : fontSize)
               .fontColor(span.isCode || span.isExternalLink ? IosTheme.PRIMARY : color)
-              .fontWeight(span.isBold || boldDefault ? FontWeight.Bold : FontWeight.Normal);
+              .fontWeight(span.isBold || boldDefault ? FontWeight.Bold : FontWeight.Normal)
+              .decoration(span.isStrike === true
+                ? { type: TextDecorationType.LineThrough, color: color }
+                : (span.isExternalLink
+                  ? { type: TextDecorationType.Underline, color: IosTheme.PRIMARY }
+                  : { type: TextDecorationType.None }))
+              .onClick(() => {
+                if (span.isExternalLink && span.linkTarget.length > 0) {
+                  const fn = this.onOpenLink;
+                  if (fn !== null) {
+                    fn(span.linkTarget);
+                  }
+                }
+              });
           }
         },
         (span: MarkdownInlineSpan, index: number): string =>
@@ -930,9 +1660,9 @@ export struct MarkdownMessageContent {
           }
         }
       }
-      // ~7vp per half-width char at 12sp monospace, plus 12vp padding; floor at 60vp.
-      const measured: number = maxChars * 7 + 12;
-      widths.push(measured > 60 ? measured : 60);
+      // Clamp column width to [76, 220]vp so CJK headers never wrap 1-char-per-line and long cells stay readable.
+      const measured: number = maxChars * 7.5 + 22;
+      widths.push(Math.min(220, Math.max(76, Math.round(measured))));
     }
     return widths;
   }
@@ -950,10 +1680,10 @@ export struct MarkdownMessageContent {
   @Builder
   private TableCell(content: string, width: number, align: TableAlign, isHeader: boolean) {
     Column() {
-      this.InlineText(content, 12, 18, IosTheme.FOREGROUND, isHeader);
+      this.InlineText(content, 13, 19, IosTheme.FOREGROUND, isHeader);
     }
     .width(width)
-    .padding(6)
+    .padding({ left: 10, right: 10, top: 7, bottom: 7 })
     .backgroundColor(isHeader ? IosTheme.SUBTLE_BG : IosTheme.CARD_BG)
     .alignItems(align === 'center' ? HorizontalAlign.Center :
       (align === 'right' ? HorizontalAlign.End : HorizontalAlign.Start));
@@ -1005,7 +1735,9 @@ export struct MarkdownMessageContent {
           (row: string[], rowIndex: number): string => `row-${rowIndex}-${row.join(',')}`,
         );
       }
-      .alignItems(HorizontalAlign.Start);
+      .alignItems(HorizontalAlign.Start)
+      .borderRadius(10)
+      .clip(true);
     }
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
@@ -1017,7 +1749,20 @@ export struct MarkdownMessageContent {
       ForEach(
         parseMarkdownBlocks(this.text),
         (block: MarkdownBlock) => {
-          if (block.kind === 'table') {
+          if (block.kind === 'image') {
+            MarkdownMediaCard({
+              alt: block.text,
+              target: block.items.length > 0 ? block.items[0] : '',
+              isVideo: block.language === 'video',
+              resolveMediaUrl: this.resolveMediaUrl,
+              onPreviewImage: this.onPreviewImage,
+            });
+          } else if (block.kind === 'hr') {
+            Divider()
+              .strokeWidth('1px')
+              .color(IosTheme.SEPARATOR)
+              .margin({ top: 4, bottom: 4 });
+          } else if (block.kind === 'table') {
             this.TableBlock(block, this.computeTableColumnWidths(block));
           } else if (block.kind === 'code') {
             Column() {
@@ -1038,7 +1783,7 @@ export struct MarkdownMessageContent {
               }
 
               Scroll() {
-                Text(block.text)
+                Text(block.text.length > 0 ? block.text : ' ')
                   .fontFamily('monospace')
                   .fontSize(13)
                   .lineHeight(19)
@@ -1048,7 +1793,8 @@ export struct MarkdownMessageContent {
               }
               .scrollable(ScrollDirection.Horizontal)
               .scrollBar(BarState.Off)
-              .width('100%');
+              .width('100%')
+              .constraintSize({ maxHeight: 320 });
             }
             .width('100%')
             .backgroundColor(IosTheme.CARD_BG)
@@ -1067,15 +1813,23 @@ export struct MarkdownMessageContent {
             Row({ space: 10 }) {
               Column()
                 .width(3)
-                .backgroundColor(IosTheme.BORDER)
-                .borderRadius(2);
-              Column() {
-                this.InlineText(block.text, 14, 21, IosTheme.FOREGROUND_MUTED, false);
+                .backgroundColor(IosTheme.FOREGROUND_MUTED)
+                .borderRadius(2)
+                .opacity(0.55)
+                .constraintSize({ minHeight: 20 });
+              Column({ space: 6 }) {
+                ForEach(
+                  block.text.split('\n\n'),
+                  (para: string) => {
+                    this.InlineText(para, 14, 21, IosTheme.FOREGROUND_MUTED, false);
+                  },
+                  (para: string, index: number): string => `bq-${index}-${para}`,
+                );
               }
               .layoutWeight(1);
             }
             .width('100%')
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .backgroundColor(IosTheme.SUBTLE_BG)
             .borderRadius(8);
           } else if (block.kind === 'list') {
@@ -1089,7 +1843,7 @@ export struct MarkdownMessageContent {
               );
             }
             .width('100%')
-            .padding({ left: 4 });
+            .padding({ left: 8 });
           } else {
             this.InlineText(block.text, 15, 22, IosTheme.FOREGROUND, false);
           }
@@ -1244,12 +1998,10 @@ export struct MessageAttachmentImage {
           .height('100%')
           .objectFit(ImageFit.Cover)
           .draggable(false)
+          .hitTestBehavior(HitTestMode.None)
           .accessibilityText(this.name())
           .onError(() => {
             this.phase = ATTACHMENT_THUMB_FAILED;
-          })
-          .onClick(() => {
-            this.open();
           });
       } else if (this.phase === ATTACHMENT_THUMB_FAILED) {
         MessageAttachmentFileCard({
@@ -1266,13 +2018,19 @@ export struct MessageAttachmentImage {
         .width('100%')
         .height('100%')
         .justifyContent(FlexAlign.Center)
-        .backgroundColor(IosTheme.SUBTLE_BG);
+        .backgroundColor(IosTheme.SUBTLE_BG)
+        .hitTestBehavior(HitTestMode.None);
       }
     }
     .width('100%')
     .height('100%')
     .borderRadius(10)
-    .clip(true);
+    .clip(true)
+    // Image/List 组合里子节点 onClick 常被吞；点击挂在容器上（对齐 iOS 缩略图可点进预览）。
+    .hitTestBehavior(HitTestMode.Default)
+    .onClick(() => {
+      this.open();
+    });
   }
 }
 
@@ -1337,14 +2095,141 @@ function attributionSummary(text: string): string {
   return first.length > 48 ? `${first.substring(0, 48)}…` : first;
 }
 
+const USER_BUBBLE_WIDTH_FRACTION: number = 0.85;
+const USER_BUBBLE_HORIZONTAL_PADDING: number = 14;
+
+@Component
+struct UserBubbleQuotedText {
+  @Prop rawText: string = '';
+  @Prop maxWidth: Length = '100%';
+  onOpenThreadRef: ((threadId: string) => void) | null = null;
+  @State private expandedQuoteIndex: number = -1;
+
+  private parsed(): ParsedUserQuote {
+    return parseUserQuotedMessage(this.rawText);
+  }
+
+  private chipIcon(kind: string): Resource {
+    if (kind === 'thread') {
+      return $r('sys.symbol.text_bubble_left_2');
+    }
+    if (kind === 'review-comment') {
+      return $r('sys.symbol.arrow_triangle_merge');
+    }
+    return $r('sys.symbol.doc_text');
+  }
+
+  build() {
+    Column({ space: 6 }) {
+      if (this.parsed().chips.length > 0) {
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          ForEach(this.parsed().chips, (chip: UserContextChip, index: number) => {
+            Row({ space: 5 }) {
+              SymbolGlyph(this.chipIcon(chip.kind))
+                .fontSize(12)
+                .fontColor([chip.kind === 'thread' ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED]);
+              Text(chip.label)
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(IosTheme.USER_BUBBLE_FG)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 220 });
+              if (chip.kind === 'thread' && chip.targetThreadId.length > 0) {
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(10)
+                  .fontColor([IosTheme.FOREGROUND_TERTIARY]);
+              }
+            }
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .margin({ right: 6, bottom: 4 })
+            .borderRadius(10)
+            .backgroundColor(IosTheme.isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.06)')
+            .border({ width: 0.5, color: IosTheme.BORDER })
+            .alignItems(VerticalAlign.Center)
+            .onClick((): void => {
+              if (chip.kind === 'thread' && chip.targetThreadId.length > 0 && this.onOpenThreadRef !== null) {
+                this.onOpenThreadRef(chip.targetThreadId);
+              }
+            });
+          }, (chip: UserContextChip, index: number): string => `chip:${index}:${chip.label}`);
+        }
+        .constraintSize({ maxWidth: this.maxWidth });
+      }
+
+      ForEach(this.parsed().quotes, (item: UserQuotedCitation, index: number) => {
+        Column({ space: 6 }) {
+          Row({ space: 8 }) {
+            Column()
+              .width(2.5)
+              .constraintSize({ minHeight: 16 })
+              .borderRadius(1.5)
+              .backgroundColor(IosTheme.PRIMARY)
+              .opacity(0.8);
+            Text(item.quote)
+              .fontSize(13)
+              .lineHeight(18)
+              .fontColor(IosTheme.USER_BUBBLE_FG)
+              .opacity(0.78)
+              .maxLines(this.expandedQuoteIndex === index ? 40 : 3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .wordBreak(WordBreak.BREAK_WORD)
+              .layoutWeight(1);
+          }
+          .constraintSize({ maxWidth: this.maxWidth })
+          .padding({ left: 8, right: 10, top: 6, bottom: 6 })
+          .borderRadius(10)
+          .backgroundColor(IosTheme.isDark ? '#1AFFFFFF' : '#12000000')
+          .alignItems(VerticalAlign.Center)
+          .onClick((): void => {
+            this.expandedQuoteIndex = this.expandedQuoteIndex === index ? -1 : index;
+          });
+
+          if (item.comment.length > 0) {
+            Text(item.comment)
+              .fontSize(16)
+              .lineHeight(22)
+              .fontColor(IosTheme.USER_BUBBLE_FG)
+              .wordBreak(WordBreak.BREAK_WORD)
+              .constraintSize({ maxWidth: this.maxWidth });
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .constraintSize({ maxWidth: this.maxWidth });
+      }, (item: UserQuotedCitation, index: number): string => `q:${index}:${item.quote.length}:${item.comment.length}`);
+
+      if (this.parsed().body.length > 0 || (this.parsed().quotes.length === 0 && this.parsed().chips.length === 0)) {
+        Text(this.parsed().body.length > 0 ? this.parsed().body : this.rawText)
+          .fontSize(16)
+          .lineHeight(22)
+          .fontColor(IosTheme.USER_BUBBLE_FG)
+          .wordBreak(WordBreak.BREAK_WORD)
+          .constraintSize({ maxWidth: this.maxWidth });
+      }
+    }
+    .alignItems(HorizontalAlign.Start);
+  }
+}
+
 @Component
 export struct UserMessageBubble {
   @Prop message: ThreadMessage | null = null;
+  @Prop showTimestamp: boolean = true;
   /** Mints signed URLs for image thumbnails; null leaves every attachment as a name card. */
   resolveAttachmentUrl: AttachmentUrlResolver | null = null;
   /** Opens one attachment in the preview layer. */
   onOpenAttachment: ((attachment: ThreadAttachment) => void) | null = null;
+  onOpenThreadRef: ((threadId: string) => void) | null = null;
   @State private attributionExpanded: boolean = false;
+  @State private rowWidth: number = 0;
+
+  private messageBodyMaxWidth(): Length {
+    if (this.rowWidth <= 0) {
+      return '100%';
+    }
+    // The 85% bubble cap includes its padding; text must wrap inside that cap.
+    return Math.max(1, this.rowWidth * USER_BUBBLE_WIDTH_FRACTION - 2 * USER_BUBBLE_HORIZONTAL_PADDING);
+  }
 
   private presentation(): UserMessagePresentation {
     return resolveUserMessagePresentation(this.message);
@@ -1405,7 +2290,7 @@ export struct UserMessageBubble {
 
   /** Copies the bubble's plain text; feedback is a toast, never a silent no-op. */
   private async copyMessage(): Promise<void> {
-    const text: string = this.messageText();
+    const text: string = formatUserMessagePlainText(this.messageText());
     if (text.length === 0) {
       return;
     }
@@ -1470,7 +2355,6 @@ export struct UserMessageBubble {
   build() {
     Column({ space: 4 }) {
       Row() {
-        Blank();
         Column({ space: 6 }) {
           if (this.presentation().attribution.length > 0) {
             Column({ space: 0 }) {
@@ -1552,10 +2436,20 @@ export struct UserMessageBubble {
               .width(ATTACHMENT_CARD_WIDTH);
             }
             if (this.messageText().length > 0) {
-              Text(this.messageText())
-                .fontSize(16)
-                .fontColor(IosTheme.USER_BUBBLE_FG)
-                .width('100%');
+              if (this.messageText().indexOf('t3-citation://') >= 0 || this.messageText().indexOf('t3-context://') >= 0 || this.messageText().indexOf('t3://') >= 0 || this.messageText().trim().startsWith('>')) {
+                UserBubbleQuotedText({
+                  rawText: this.messageText(),
+                  maxWidth: this.messageBodyMaxWidth(),
+                  onOpenThreadRef: this.onOpenThreadRef,
+                });
+              } else {
+                Text(this.messageText())
+                  .fontSize(16)
+                  .lineHeight(22)
+                  .fontColor(IosTheme.USER_BUBBLE_FG)
+                  .wordBreak(WordBreak.BREAK_WORD)
+                  .constraintSize({ maxWidth: this.messageBodyMaxWidth() });
+              }
             }
             if (this.isPending()) {
               Text('Sending…')
@@ -1567,33 +2461,50 @@ export struct UserMessageBubble {
         .constraintSize({ maxWidth: '85%' })
         .padding(this.presentation().attribution.length > 0
           ? { left: 0, right: 0, top: 0, bottom: 0 }
-          : { left: 14, right: 14, top: 10, bottom: 10 })
+          : { left: USER_BUBBLE_HORIZONTAL_PADDING, right: USER_BUBBLE_HORIZONTAL_PADDING, top: 10, bottom: 10 })
         .borderRadius(20)
         .backgroundColor(this.presentation().attribution.length > 0
           ? Color.Transparent
           : IosTheme.USER_BUBBLE_BG)
         .alignItems(HorizontalAlign.Start);
       }
-      .width('100%');
+      .width('100%')
+      .justifyContent(FlexAlign.End)
+      .onAreaChange((_oldArea: Area, newArea: Area): void => {
+        const rawWidth: Length = newArea.width;
+        const width: number = typeof rawWidth === 'number' ? rawWidth :
+          typeof rawWidth === 'string' ? Number.parseFloat(rawWidth) : 0;
+        if (Number.isFinite(width) && width > 0 && width !== this.rowWidth) {
+          this.rowWidth = width;
+        }
+      });
 
       if (this.presentation().attribution.length === 0 || this.attributionExpanded) {
-        Row({ space: 8 }) {
+        Row({ space: 6 }) {
           Blank();
-          if (this.timeLabel().length > 0) {
+          if (this.showTimestamp && this.timeLabel().length > 0) {
             Text(this.timeLabel())
               .fontSize(11)
               .fontColor(IosTheme.FOREGROUND_MUTED);
           }
           if (this.messageText().length > 0) {
-            Text('Copy')
-              .fontSize(11)
-              .fontColor(IosTheme.FOREGROUND_MUTED)
-              .onClick((): void => {
-                void this.copyMessage();
-              });
+            Row() {
+              SymbolGlyph($r('sys.symbol.doc_text'))
+                .fontSize(13)
+                .fontColor([IosTheme.FOREGROUND_MUTED]);
+            }
+            .width(24)
+            .height(24)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .accessibilityText('Copy message')
+            .onClick((): void => {
+              void this.copyMessage();
+            });
           }
         }
         .width('100%')
+        .alignItems(VerticalAlign.Center)
         .padding({ right: 4 });
       }
     }
@@ -1619,15 +2530,16 @@ export struct DisclosureChevron {
   }
 }
 
-/** One settled run's whole turn of work, closed until the user opens it. */
+/** One turn's process fold: non-interactive "Working" while active, toggleable "Worked for Xs >" when settled. */
 @Component
 export struct ThreadRunFoldRow {
   @Prop label: string = 'Worked';
   @Prop expanded: boolean = false;
+  @Prop active: boolean = false;
   onToggle: () => void = (): void => {};
 
   build() {
-    // iOS: compact "Worked for Xs >" (chevron points right when closed).
+    // iOS RunFoldWorking (no chevron while active) vs RunFoldButton ("Worked for Xs >").
     Row({ space: 4 }) {
       Text(this.label)
         .fontSize(13)
@@ -1635,15 +2547,20 @@ export struct ThreadRunFoldRow {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .flexShrink(1);
-      DisclosureChevron({ expanded: this.expanded, glyphSize: 11, pointsDownWhenClosed: false });
+      if (!this.active) {
+        DisclosureChevron({ expanded: this.expanded, glyphSize: 11, pointsDownWhenClosed: false });
+      }
       Blank();
     }
     .width('100%')
     .height(28)
-    .padding({ left: 2, right: 2 })
+    .padding({ left: 4, right: 4 })
+    .alignItems(VerticalAlign.Center)
     .accessibilityText(this.label)
     .onClick(() => {
-      this.onToggle();
+      if (!this.active) {
+        this.onToggle();
+      }
     });
   }
 }
@@ -1653,28 +2570,120 @@ export struct ThreadRunFoldRow {
 export struct ThreadWorkGroupRow {
   @Prop label: string = '';
   @Prop expanded: boolean = false;
+  /** iOS work-toggle thought preview (live + collapsed). */
+  @Prop thought: string = '';
+  @Prop hasFailure: boolean = false;
+  @Prop @Watch('onShimmerChanged') shimmer: boolean = false;
   onToggle: () => void = (): void => {};
+  @State private shimmerOpacity: number = 1;
+  private shimmerTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.restartShimmer();
+  }
+
+  aboutToDisappear(): void {
+    this.stopShimmer();
+  }
+
+  onShimmerChanged(): void {
+    this.restartShimmer();
+  }
+
+  private stopShimmer(): void {
+    if (this.shimmerTimer >= 0) {
+      clearInterval(this.shimmerTimer);
+      this.shimmerTimer = -1;
+    }
+    this.shimmerOpacity = 1;
+  }
+
+  private animateShimmerStep(target: number): void {
+    try {
+      this.getUIContext().animateTo({ duration: 820, curve: Curve.EaseInOut }, () => {
+        this.shimmerOpacity = target;
+      });
+    } catch (_caught) {
+      this.shimmerOpacity = target;
+    }
+  }
+
+  private restartShimmer(): void {
+    this.stopShimmer();
+    if (!this.shimmer) {
+      return;
+    }
+    this.animateShimmerStep(0.38);
+    this.shimmerTimer = setInterval((): void => {
+      const next: number = this.shimmerOpacity > 0.6 ? 0.38 : 1;
+      this.animateShimmerStep(next);
+    }, 880);
+  }
+
+  private a11yLabel(): string {
+    if (this.thought.length > 0) {
+      return `${this.thought} ${this.label}`;
+    }
+    return this.label;
+  }
 
   build() {
-    Row({ space: 6 }) {
-      // iOS mixed/tool summary uses hammer; Harmony maps WORK_TOOL → wrench_and_screwdriver.
-      NativeIcon({ name: NativeIcons.WORK_TOOL, glyphSize: 13, color: IosTheme.FOREGROUND_MUTED });
-      Text(this.label)
-        .fontSize(13)
-        .fontColor(IosTheme.FOREGROUND_MUTED)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .flexShrink(1);
-      DisclosureChevron({ expanded: this.expanded, glyphSize: 10 });
-      Blank();
+    // iOS ThreadWorkGroupToggle: optional thought preview above summary + chevron.
+    Column({ space: 4 }) {
+      if (this.thought.length > 0) {
+        Row({ space: 6 }) {
+          NativeIcon({
+            name: NativeIcons.WORK_THINKING,
+            glyphSize: 13,
+            color: IosTheme.FOREGROUND_MUTED,
+          })
+            .margin({ top: 3 });
+          Text(this.thought)
+            .fontSize(13)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .maxLines(4)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+        .padding({ left: 16, right: 2 })
+        .onClick(() => {
+          this.onToggle();
+        });
+      }
+
+      Row({ space: 6 }) {
+        // iOS mixed/tool summary uses hammer; Harmony maps WORK_TOOL → wrench_and_screwdriver.
+        NativeIcon({
+          name: NativeIcons.WORK_TOOL,
+          glyphSize: 13,
+          color: this.hasFailure
+            ? IosTheme.DANGER_FG
+            : (this.shimmer ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED),
+        });
+        Text(this.label)
+          .fontSize(13)
+          .fontColor(this.hasFailure ? IosTheme.DANGER_FG : IosTheme.FOREGROUND_MUTED)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1)
+          .opacity(this.shimmer ? this.shimmerOpacity : 1);
+        DisclosureChevron({ expanded: this.expanded, glyphSize: 10 });
+        Blank();
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 30 })
+      .height(30)
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 16, right: 2 })
+      .onClick(() => {
+        this.onToggle();
+      });
     }
     .width('100%')
-    .height(30)
-    .padding({ left: 16, right: 2 })
-    .accessibilityText(this.label)
-    .onClick(() => {
-      this.onToggle();
-    });
+    .alignItems(HorizontalAlign.Start)
+    .accessibilityText(this.a11yLabel());
   }
 }
 
@@ -1727,7 +2736,11 @@ export struct ThreadWorkRow {
     Column({ space: 4 }) {
       Row({ space: 6 }) {
         Row({ space: 6 }) {
-          NativeIcon({ name: this.workIconName(), glyphSize: 14, color: IosTheme.FOREGROUND_MUTED });
+          NativeIcon({
+            name: this.workIconName(),
+            glyphSize: 14,
+            color: this.pending ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED,
+          });
           Text(this.label)
             .fontSize(13)
             .fontColor(this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
@@ -1765,23 +2778,48 @@ export struct ThreadWorkRow {
       .alignItems(VerticalAlign.Center);
 
       if (this.expanded && this.detail.length > 0) {
-        Scroll() {
-          Text(this.detail)
-            .fontSize(12)
-            .lineHeight(18)
-            .fontFamily('monospace')
-            .fontColor(IosTheme.FOREGROUND_TERTIARY)
-            .copyOption(CopyOptions.LocalDevice)
-            .width('100%');
+        // iOS work-log EdgeFade: screen-colored gradients when content continues past edges.
+        Stack({ alignContent: Alignment.TopStart }) {
+          Scroll() {
+            Text(this.detail)
+              .fontSize(12)
+              .lineHeight(18)
+              .fontFamily('monospace')
+              .fontColor(IosTheme.FOREGROUND_TERTIARY)
+              .copyOption(CopyOptions.LocalDevice)
+              .width('100%');
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT })
+          .scrollBar(BarState.Off)
+          .nestedScroll({
+            scrollForward: NestedScrollMode.SELF_FIRST,
+            scrollBackward: NestedScrollMode.SELF_FIRST,
+          })
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 });
+
+          Column()
+            .width('100%')
+            .height(16)
+            .linearGradient({
+              angle: 180,
+              colors: [[IosTheme.SUBTLE_BG, 0.0], [Color.Transparent, 1.0]],
+            })
+            .hitTestBehavior(HitTestMode.None);
+
+          Column()
+            .width('100%')
+            .height(16)
+            .linearGradient({
+              angle: 0,
+              colors: [[IosTheme.SUBTLE_BG, 0.0], [Color.Transparent, 1.0]],
+            })
+            .hitTestBehavior(HitTestMode.None)
+            .align(Alignment.BottomStart);
         }
         .width('100%')
         .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT })
-        .scrollBar(BarState.Auto)
-        .nestedScroll({
-          scrollForward: NestedScrollMode.SELF_FIRST,
-          scrollBackward: NestedScrollMode.SELF_FIRST,
-        })
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+        .clip(true)
         .borderWidth({ left: 2 })
         .borderColor(IosTheme.BORDER)
         .backgroundColor(IosTheme.SUBTLE_BG);
@@ -1823,149 +2861,714 @@ export struct ThreadContextDivider {
   }
 }
 
-/** Nested subagent / child-session card inside a parent timeline (iOS SubagentRow). */
+/** 1:1 iOS SubagentRow — status dot aligned to line 1, Title · Status + elapsed + chevron, provider/model metadata, detail preview. */
+@Component
+export struct SubagentRowView {
+  @Prop agent: SubagentRowItem | null = null;
+  @Prop compact: boolean = false;
+  onOpen: ((threadId: string) => void) | null = null;
+
+  private canOpen(): boolean {
+    return this.agent !== null && this.agent.threadId.length > 0 && this.onOpen !== null;
+  }
+
+  private tone(): SubagentRowTone {
+    if (this.agent === null) {
+      return 'stopped';
+    }
+    return resolveSubagentTone(this.agent.status, this.agent.pending);
+  }
+
+  private statusLabel(): string {
+    if (this.agent === null) {
+      return '';
+    }
+    return resolveSubagentStatusLabel(this.agent.status, this.agent.pending);
+  }
+
+  private elapsedText(): string {
+    if (this.agent === null) {
+      return '';
+    }
+    return computeSubagentElapsedLabel([this.agent], Date.now());
+  }
+
+  private metaLine(): string {
+    if (this.agent === null) {
+      return '';
+    }
+    return formatSubagentMetadataLine(this.agent);
+  }
+
+  build() {
+    if (this.agent !== null) {
+      Row({ space: 12 }) {
+        // iOS: h-5 justify-center so the 8x8 dot aligns vertically with Line 1 text.
+        Column() {
+          Column()
+            .width(8)
+            .height(8)
+            .borderRadius(4)
+            .backgroundColor(resolveSubagentToneColor(this.tone()));
+        }
+        .height(20)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center);
+
+        Column({ space: 4 }) {
+          Row({ space: 6 }) {
+            Row({ space: 5 }) {
+              Text(this.agent.title.length > 0 ? this.agent.title : 'Subagent')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(IosTheme.FOREGROUND)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1);
+              Text('·')
+                .fontSize(12)
+                .fontColor(IosTheme.FOREGROUND_MUTED);
+              Text(this.statusLabel())
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(resolveSubagentToneColor(this.tone()))
+                .maxLines(1);
+              if (this.agent.runsOn.length > 0) {
+                Text(`on ${this.agent.runsOn}`)
+                  .fontSize(12)
+                  .fontColor(IosTheme.FOREGROUND_MUTED)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .flexShrink(1);
+              }
+            }
+            .layoutWeight(1)
+            .alignItems(VerticalAlign.Center);
+
+            if (this.elapsedText().length > 0) {
+              Text(this.elapsedText())
+                .fontSize(12)
+                .fontColor(IosTheme.FOREGROUND_MUTED)
+                .maxLines(1);
+            }
+            if (this.canOpen()) {
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(12)
+                .fontColor([IosTheme.FOREGROUND_TERTIARY]);
+            }
+          }
+          .width('100%')
+          .constraintSize({ minHeight: 20 })
+          .alignItems(VerticalAlign.Center);
+
+          Row({ space: 6 }) {
+            if (this.agent.driver.length > 0) {
+              ProviderIcon({ driver: this.agent.driver, fallbackHint: this.agent.model, iconSize: 12 });
+            } else {
+              SymbolGlyph($r('sys.symbol.person_2'))
+                .fontSize(11)
+                .fontColor([IosTheme.FOREGROUND_MUTED]);
+            }
+            Text(this.metaLine())
+              .fontSize(12)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1);
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
+
+          if (this.agent.detail.length > 0) {
+            Text(this.agent.detail)
+              .fontSize(12)
+              .lineHeight(17)
+              .fontColor(this.tone() === 'failed' ? IosTheme.DANGER_FG : IosTheme.FOREGROUND_MUTED)
+              .maxLines(3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%');
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start);
+      }
+      .width('100%')
+      .padding(this.compact
+        ? { left: 0, right: 0, top: 14, bottom: 14 }
+        : { left: 12, right: 12, top: 12, bottom: 12 })
+      .borderRadius(this.compact ? 0 : 8)
+      .alignItems(VerticalAlign.Top)
+      .hitTestBehavior(HitTestMode.Default)
+      .onClick(() => {
+        if (!this.canOpen() || this.agent === null) {
+          return;
+        }
+        const handler = this.onOpen;
+        if (handler !== null) {
+          handler(this.agent.threadId);
+        }
+      });
+    }
+  }
+}
+
+/** 1:1 iOS ThreadSubagentGroup — stacked provider avatars + collapsible header when >1, rounded card with SubagentRowView items. */
+@Component
+export struct ThreadSubagentGroupCard {
+  @Prop agents: SubagentRowItem[] = [];
+  @Prop expanded: boolean = false;
+  onToggle: () => void = (): void => {};
+  onOpenSubagent: (threadId: string) => void = (_threadId: string): void => {};
+
+  private isGrouped(): boolean {
+    return this.agents.length > 1;
+  }
+
+  private headerLabel(): string {
+    return this.agents.length === 1 ? '1 subagent' : `${this.agents.length} subagents`;
+  }
+
+  private summaryText(): string {
+    return summarizeSubagentStatuses(this.agents);
+  }
+
+  private summaryColor(): string {
+    let anyFailed: boolean = false;
+    for (let i: number = 0; i < this.agents.length; i++) {
+      const tone: SubagentRowTone = resolveSubagentTone(this.agents[i].status, this.agents[i].pending);
+      if (tone === 'working') {
+        return IosTheme.SKY;
+      }
+      if (tone === 'failed') {
+        anyFailed = true;
+      }
+    }
+    return anyFailed ? IosTheme.DANGER_FG : IosTheme.FOREGROUND_MUTED;
+  }
+
+  private groupElapsed(): string {
+    return computeSubagentElapsedLabel(this.agents, Date.now());
+  }
+
+  build() {
+    Column({ space: 4 }) {
+      if (this.isGrouped()) {
+        Row({ space: 12 }) {
+          Row() {
+            ForEach(this.agents.slice(0, 3), (agent: SubagentRowItem, idx: number) => {
+              Row() {
+                if (agent.driver.length > 0) {
+                  ProviderIcon({ driver: agent.driver, fallbackHint: agent.model, iconSize: 15 });
+                } else {
+                  SymbolGlyph($r('sys.symbol.person_2'))
+                    .fontSize(13)
+                    .fontColor([IosTheme.FOREGROUND_MUTED]);
+                }
+              }
+              .width(28)
+              .height(28)
+              .borderRadius(14)
+              .backgroundColor(IosTheme.CARD_BG)
+              .border({ width: 1, color: IosTheme.BORDER })
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .margin({ left: idx === 0 ? 0 : -7 });
+            }, (agent: SubagentRowItem, idx: number): string => `av:${idx}:${agent.id}`);
+
+            if (this.agents.length > 3) {
+              Row() {
+                Text(`+${this.agents.length - 3}`)
+                  .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(IosTheme.FOREGROUND_MUTED);
+              }
+              .width(28)
+              .height(28)
+              .borderRadius(14)
+              .backgroundColor(IosTheme.CARD_BG)
+              .border({ width: 1, color: IosTheme.BORDER })
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .margin({ left: -7 });
+            }
+          }
+          .alignItems(VerticalAlign.Center);
+
+          Column({ space: 2 }) {
+            Text(this.headerLabel())
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(IosTheme.FOREGROUND)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+            if (this.summaryText().length > 0) {
+              Text(this.summaryText())
+                .fontSize(11)
+                .fontColor(this.summaryColor())
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start);
+
+          if (this.groupElapsed().length > 0) {
+            Text(this.groupElapsed())
+              .fontSize(12)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .maxLines(1);
+          }
+
+          SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+            .fontSize(11)
+            .fontColor([IosTheme.FOREGROUND_TERTIARY]);
+        }
+        .width('100%')
+        .constraintSize({ minHeight: 54 })
+        .padding({ left: 2, right: 2, top: 8, bottom: 8 })
+        .borderRadius(8)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.onToggle();
+        });
+      }
+
+      if (!this.isGrouped() || this.expanded) {
+        Column({ space: 1 }) {
+          ForEach(this.agents, (agent: SubagentRowItem, idx: number) => {
+            Column() {
+              if (idx > 0) {
+                Divider()
+                  .strokeWidth('1px')
+                  .color(IosTheme.BORDER_SUBTLE)
+                  .margin({ left: 12, right: 12 });
+              }
+              SubagentRowView({
+                agent: agent,
+                compact: false,
+                onOpen: (threadId: string): void => {
+                  this.onOpenSubagent(threadId);
+                },
+              });
+            }
+            .width('100%');
+          }, (agent: SubagentRowItem): string => `sr:${agent.id}:${agent.status}:${agent.detail.length}`);
+        }
+        .width('100%')
+        .padding(4)
+        .borderRadius(12)
+        .backgroundColor(IosTheme.SUBTLE_BG)
+        .border({ width: 0.5, color: IosTheme.BORDER });
+      }
+    }
+    .width('100%')
+    .padding({ top: 4, bottom: 4 });
+  }
+}
+
+/** Legacy single-row wrapper kept for any external callers. */
 @Component
 export struct ThreadSubagentCard {
   @Prop title: string = 'Subagent';
   @Prop status: string = '';
   @Prop pending: boolean = false;
-
-  private statusLabel(): string {
-    if (this.status.length === 0) {
-      return this.pending ? 'Running' : 'Done';
-    }
-    if (this.status === 'completed' || this.status === 'succeeded') {
-      return 'Done';
-    }
-    if (this.status === 'failed' || this.status === 'error') {
-      return 'Failed';
-    }
-    if (this.status === 'running' || this.status === 'in_progress' || this.pending) {
-      return 'Running';
-    }
-    return this.status;
-  }
-
-  private statusColor(): string {
-    const label: string = this.statusLabel();
-    if (label === 'Failed') {
-      return IosTheme.DANGER_FG;
-    }
-    if (label === 'Running') {
-      return IosTheme.PRIMARY;
-    }
-    return IosTheme.FOREGROUND_MUTED;
-  }
+  @Prop childThreadId: string = '';
+  onOpen: (() => void) | null = null;
 
   build() {
-    Row({ space: 10 }) {
-      Column()
-        .width(8)
-        .height(8)
-        .borderRadius(4)
-        .backgroundColor(this.statusColor())
-        .margin({ top: 6 });
-      Column({ space: 4 }) {
-        Row({ space: 6 }) {
-          Text(this.title)
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(IosTheme.FOREGROUND)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1);
-          Text(this.statusLabel())
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.statusColor());
+    ThreadSubagentGroupCard({
+      agents: [{
+        id: this.childThreadId.length > 0 ? this.childThreadId : this.title,
+        subagentId: this.childThreadId,
+        threadId: this.childThreadId,
+        title: this.title,
+        status: this.status,
+        driver: '',
+        model: '',
+        effort: '',
+        detail: '',
+        startedAt: '',
+        completedAt: '',
+        runsOn: '',
+        runId: '',
+        pending: this.pending,
+      }],
+      expanded: true,
+      onOpenSubagent: (_tid: string): void => {
+        const handler = this.onOpen;
+        if (handler !== null) {
+          handler();
         }
-        .width('100%');
-        Text('Subagent session')
-          .fontSize(12)
-          .fontColor(IosTheme.FOREGROUND_MUTED);
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start);
-      SymbolGlyph($r('sys.symbol.chevron_right'))
-        .fontSize(12)
-        .fontColor([IosTheme.FOREGROUND_MUTED]);
-    }
-    .width('100%')
-    .padding({ left: 12, right: 12, top: 12, bottom: 12 })
-    .borderRadius(14)
-    .backgroundColor(IosTheme.CARD_BG)
-    .borderWidth(1)
-    .borderColor(IosTheme.BORDER)
-    .alignItems(VerticalAlign.Top)
-    .accessibilityText(`${this.title} ${this.statusLabel()}`);
+      },
+    });
   }
 }
 
-
-/** iOS ThreadReasoningGroup — independent Thought / Thinking block with body visible. */
+/** iOS ThreadReasoningGroup — capped live preview while running, auto-collapsed when settled. */
 @Component
 export struct ThreadThoughtGroup {
   @Prop label: string = 'Thought';
   @Prop detail: string = '';
-  @Prop pending: boolean = false;
+  @Prop expanded: boolean = false;
+  @Prop @Watch('onPendingChanged') pending: boolean = false;
+  onToggle: () => void = (): void => {};
+  @State private previewFullExpanded: boolean = false;
+  @State private shimmerOpacity: number = 1;
+  private shimmerTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.restartShimmer();
+  }
+
+  aboutToDisappear(): void {
+    this.stopShimmer();
+  }
+
+  onPendingChanged(): void {
+    if (!this.pending) {
+      this.previewFullExpanded = false;
+    }
+    this.restartShimmer();
+  }
+
+  private stopShimmer(): void {
+    if (this.shimmerTimer >= 0) {
+      clearInterval(this.shimmerTimer);
+      this.shimmerTimer = -1;
+    }
+    this.shimmerOpacity = 1;
+  }
+
+  private animateShimmerStep(target: number): void {
+    try {
+      this.getUIContext().animateTo({ duration: 820, curve: Curve.EaseInOut }, () => {
+        this.shimmerOpacity = target;
+      });
+    } catch (_caught) {
+      this.shimmerOpacity = target;
+    }
+  }
+
+  private restartShimmer(): void {
+    this.stopShimmer();
+    if (!this.pending) {
+      return;
+    }
+    this.animateShimmerStep(0.38);
+    this.shimmerTimer = setInterval((): void => {
+      const next: number = this.shimmerOpacity > 0.6 ? 0.38 : 1;
+      this.animateShimmerStep(next);
+    }, 880);
+  }
+
+  private chromeLabel(): string {
+    if (this.pending || this.label === 'Thinking') {
+      return 'Thinking';
+    }
+    if (this.label.length > 0) {
+      return this.label;
+    }
+    return 'Thought';
+  }
+
+  private hasDetail(): boolean {
+    return this.detail.length > 0;
+  }
 
   build() {
-    // ArkUI drops a leading Text when another Text follows in this Column.
-    // Keep body first, then a dedicated Thought/Thinking Text node (QA hard-verify).
-    // Detail is also prefixed with the label at emit time as a dump belt-and-suspenders.
     Column({ space: 6 }) {
-      if (this.detail.length > 0) {
-        Text(this.detail)
+      Row({ space: 6 }) {
+        Row() {
+          NativeIcon({
+            name: NativeIcons.WORK_THINKING,
+            glyphSize: 14,
+            color: this.pending ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED,
+          });
+        }
+        .width(18)
+        .height(18)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .opacity(this.pending ? this.shimmerOpacity : 1);
+        Text(this.chromeLabel())
           .fontSize(13)
-          .lineHeight(20)
-          .fontColor(IosTheme.FOREGROUND_TERTIARY)
-          .copyOption(CopyOptions.LocalDevice)
-          .width('100%')
-          .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT });
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(1)
+          .opacity(this.pending ? this.shimmerOpacity : 1)
+          .accessibilityText(this.chromeLabel());
+        if (this.hasDetail()) {
+          DisclosureChevron({ expanded: this.expanded, glyphSize: 11, pointsDownWhenClosed: false });
+        }
+        Blank();
       }
-      Text(this.pending ? 'Thinking' : 'Thought')
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(IosTheme.FOREGROUND_MUTED)
-        .height(24)
-        .width('100%')
-        .maxLines(1)
-        .accessibilityText(this.pending ? 'Thinking' : 'Thought');
+      .width('100%')
+      .height(28)
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        if (this.hasDetail()) {
+          this.onToggle();
+        }
+      });
+
+      if (this.expanded && this.hasDetail()) {
+        if (this.pending && !this.previewFullExpanded) {
+          // Running: capped preview with bottom fade; tap to reveal full thought.
+          Stack({ alignContent: Alignment.BottomStart }) {
+            Column() {
+              MarkdownMessageContent({ text: this.detail });
+            }
+            .width('100%')
+            .padding({ left: 10, right: 4, top: 2, bottom: 14 })
+            .opacity(0.86);
+
+            Column()
+              .width('100%')
+              .height(30)
+              .linearGradient({
+                angle: 180,
+                colors: [[Color.Transparent, 0.0], [IosTheme.SCREEN_BG, 1.0]],
+              })
+              .hitTestBehavior(HitTestMode.None);
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: THOUGHT_PREVIEW_MAX_HEIGHT })
+          .clip(true)
+          .borderWidth({ left: 2 })
+          .borderColor(IosTheme.BORDER)
+          .margin({ left: 8 })
+          .onClick(() => {
+            this.previewFullExpanded = true;
+          });
+        } else {
+          Scroll() {
+            Column() {
+              MarkdownMessageContent({ text: this.detail });
+            }
+            .width('100%')
+            .padding({ left: 10, right: 4, top: 2, bottom: 4 });
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: WORK_DETAIL_MAX_HEIGHT })
+          .scrollBar(BarState.Off)
+          .nestedScroll({
+            scrollForward: NestedScrollMode.SELF_FIRST,
+            scrollBackward: NestedScrollMode.SELF_FIRST,
+          })
+          .borderWidth({ left: 2 })
+          .borderColor(IosTheme.BORDER)
+          .margin({ left: 8 });
+        }
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
-    .padding({ left: 22, right: 2, top: 8, bottom: 8 });
+    .padding({ left: 4, right: 4, top: 4, bottom: 6 });
   }
 }
 
-/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while/** Shown at the tail while the server reports an active run. */
+/** Shown at the tail while the server reports an active run (iOS ThreadThinkingRow). */
 @Component
 export struct ThreadThinkingRow {
   @Prop label: string = 'Thinking';
+  /** Replaces Thinking while the provider has not started a turn (iOS providerStartingLabel). */
+  @Prop providerStartingLabel: string = '';
+  /** iOS providerStartingDriver — provider logo replaces the thinking glyph. */
+  @Prop providerStartingDriver: string = '';
+  @Prop @Watch('onShimmerChanged') shimmer: boolean = true;
+  @State private shimmerOpacity: number = 1;
+  private shimmerTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.restartShimmer();
+  }
+
+  aboutToDisappear(): void {
+    this.stopShimmer();
+  }
+
+  onShimmerChanged(): void {
+    this.restartShimmer();
+  }
+
+  private stopShimmer(): void {
+    if (this.shimmerTimer >= 0) {
+      clearInterval(this.shimmerTimer);
+      this.shimmerTimer = -1;
+    }
+    this.shimmerOpacity = 1;
+  }
+
+  private animateShimmerStep(target: number): void {
+    try {
+      this.getUIContext().animateTo({ duration: 820, curve: Curve.EaseInOut }, () => {
+        this.shimmerOpacity = target;
+      });
+    } catch (_caught) {
+      this.shimmerOpacity = target;
+    }
+  }
+
+  private restartShimmer(): void {
+    this.stopShimmer();
+    if (!this.shimmer) {
+      return;
+    }
+    this.animateShimmerStep(0.38);
+    this.shimmerTimer = setInterval((): void => {
+      const next: number = this.shimmerOpacity > 0.6 ? 0.38 : 1;
+      this.animateShimmerStep(next);
+    }, 880);
+  }
+
+  private displayLabel(): string {
+    if (this.providerStartingLabel.length > 0) {
+      return this.providerStartingLabel;
+    }
+    return this.label.length > 0 ? this.label : 'Thinking';
+  }
+
+  private showProviderLogo(): boolean {
+    return this.providerStartingDriver.length > 0 && this.providerStartingLabel.length > 0;
+  }
 
   build() {
     Row({ space: 6 }) {
-      SymbolGlyph($r('sys.symbol.lightbulb'))
-        .fontSize(14)
-        .fontColor([IosTheme.FOREGROUND_MUTED])
-        .accessibilityLevel('no');
-      Text(this.label)
+      Row() {
+        if (this.showProviderLogo()) {
+          // iOS ThreadThinkingRow: ProviderIcon at 0.7 opacity while starting.
+          Row() {
+            ProviderIcon({ driver: this.providerStartingDriver, iconSize: 14 });
+          }
+          .opacity(0.7)
+          .width(14)
+          .height(14);
+        } else {
+          NativeIcon({
+            name: NativeIcons.WORK_THINKING,
+            glyphSize: 14,
+            color: this.shimmer ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED,
+          });
+        }
+      }
+      .width(18)
+      .height(18)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .opacity(this.shimmer ? this.shimmerOpacity : 1);
+      Text(this.displayLabel())
         .fontSize(13)
+        .fontWeight(FontWeight.Medium)
         .fontColor(IosTheme.FOREGROUND_MUTED)
-        .maxLines(1);
+        .maxLines(1)
+        .layoutWeight(1)
+        .opacity(this.shimmer ? this.shimmerOpacity : 1)
+        .accessibilityText(this.displayLabel());
     }
     .width('100%')
+    .constraintSize({ minHeight: 30 })
     .height(30)
-    .padding({ left: 2, right: 2 })
+    .padding({ left: 4, right: 4 })
     .alignItems(VerticalAlign.Center);
+  }
+}
+
+
+
+/** iOS HtmlRenderWebView degraded card — Harmony has no nested WebView feed yet. */
+@Component
+export struct ThreadHtmlRenderFallback {
+  @Prop title: string = 'HTML preview';
+  @Prop pending: boolean = false;
+
+  build() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        NativeIcon({
+          name: NativeIcons.WORK_WEB,
+          glyphSize: 16,
+          color: IosTheme.FOREGROUND_MUTED,
+        });
+        Text(this.title.length > 0 ? this.title : 'HTML preview')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(2)
+          .layoutWeight(1);
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+
+      Text(this.pending
+        ? 'Rendering HTML…'
+        : 'HTML preview is available on iOS/desktop. Harmony shows this card until WebView feed lands.')
+        .fontSize(12)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .width('100%');
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+    .borderRadius(12)
+    .backgroundColor(IosTheme.SUBTLE_BG)
+    .borderWidth(1)
+    .borderColor(IosTheme.BORDER)
+    .margin({ top: 4, bottom: 8 })
+    .accessibilityText(`HTML preview: ${this.title}`);
+  }
+}
+
+/** iOS McpAppWebView degraded card. */
+@Component
+export struct ThreadMcpAppFallback {
+  @Prop title: string = 'MCP app';
+  @Prop pending: boolean = false;
+
+  build() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        NativeIcon({
+          name: NativeIcons.WORK_TOOL,
+          glyphSize: 16,
+          color: this.pending ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED,
+        });
+        Text(this.title.length > 0 ? this.title : 'MCP app')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(2)
+          .layoutWeight(1);
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+
+      Text(this.pending
+        ? 'Loading MCP app…'
+        : 'MCP app UI runs in a WebView on iOS. Harmony shows a summary card for now.')
+        .fontSize(12)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .width('100%');
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+    .borderRadius(12)
+    .backgroundColor(IosTheme.SUBTLE_BG)
+    .borderWidth(1)
+    .borderColor(IosTheme.BORDER)
+    .margin({ top: 4, bottom: 8 })
+    .accessibilityText(`MCP app: ${this.title}`);
   }
 }
 
 @Component
 export struct AssistantMessageView {
   @Prop message: ThreadMessage | null = null;
+  @Prop showTimestamp: boolean = true;
   /** Present when this answer can be forked into a new thread. */
   onFork: (() => void) | null = null;
+  resolveMediaUrl: MarkdownMediaUrlResolver | null = null;
+  onPreviewImage: ((url: string, title: string) => void) | null = null;
+  onOpenLink: ((url: string) => void) | null = null;
+  onOpenFile: ((path: string) => void) | null = null;
 
   private displayText(): string {
     if (this.message === null || this.message.text.length === 0) {
@@ -2014,25 +3617,17 @@ export struct AssistantMessageView {
 
   build() {
     Column({ space: 6 }) {
-      MarkdownMessageContent({ text: this.displayText() });
+      MarkdownMessageContent({
+        text: this.displayText(),
+        resolveMediaUrl: this.resolveMediaUrl,
+        onPreviewImage: this.onPreviewImage,
+        onOpenLink: this.onOpenLink,
+        onOpenFile: this.onOpenFile,
+      });
 
-      if (this.streaming() || this.timeLabel().length > 0 || this.hasCopyableText()) {
+      // iOS showAssistantMeta: ONLY the terminal settled assistant conclusion renders Copy · Share · Fork · Time.
+      if (this.showTimestamp && !this.streaming()) {
         Row({ space: 6 }) {
-          if (this.streaming()) {
-            Row({ space: 4 }) {
-              Column()
-                .width(6)
-                .height(6)
-                .borderRadius(3)
-                .backgroundColor(IosTheme.STATUS_SKY);
-              Text('Generating')
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(IosTheme.STATUS_SKY);
-            }
-            .alignItems(VerticalAlign.Center);
-          }
-          // iOS assistant meta order: copy · branch · time.
           if (this.hasCopyableText()) {
             Row() {
               SymbolGlyph($r('sys.symbol.doc_filled_on_doc'))
@@ -2047,9 +3642,22 @@ export struct AssistantMessageView {
             .onClick(() => {
               this.copyMessage().catch(() => {});
             });
+            Row() {
+              SymbolGlyph($r('sys.symbol.share'))
+                .fontSize(14)
+                .fontColor([IosTheme.FOREGROUND_MUTED]);
+            }
+            .width(24)
+            .height(24)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .accessibilityText('Share response')
+            .onClick(() => {
+              this.copyMessage().catch(() => {});
+            });
             if (this.onFork !== null) {
               Row() {
-                SymbolGlyph($r('sys.symbol.arrow_triangle_merge'))
+                SymbolGlyph($r('sys.symbol.arrow_triangle_divide'))
                   .fontSize(14)
                   .fontColor([IosTheme.FOREGROUND_MUTED]);
               }
@@ -2077,7 +3685,7 @@ export struct AssistantMessageView {
       }
     }
     .width('100%')
-    .padding({ left: 4, right: 4, top: 2, bottom: 10 })
+    .padding({ left: 4, right: 4, top: 2, bottom: this.showTimestamp ? 14 : 4 })
     .alignItems(HorizontalAlign.Start);
   }
 }

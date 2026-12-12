@@ -91,7 +91,7 @@ export struct NativeIcon {
       case NativeIcons.MENU:
         return $r('sys.symbol.line_3_horizontal');
       case NativeIcons.MORE:
-        return $r('sys.symbol.ellipsis_message');
+        return $r('sys.symbol.dot_grid_1x2');
       case NativeIcons.FOLDER:
         return $r('sys.symbol.folder');
       case NativeIcons.FILES:
@@ -102,7 +102,7 @@ export struct NativeIcon {
         return $r('sys.symbol.code_slash');
       case NativeIcons.BRANCH:
       case NativeIcons.PULL_REQUESTS:
-        return $r('sys.symbol.arrow_triangle_merge');
+        return $r('sys.symbol.arrow_triangle_divide');
       case NativeIcons.THREADS:
         return $r('sys.symbol.text_bubble_left_2');
       case NativeIcons.USAGE:
@@ -163,9 +163,32 @@ export struct NativeIcon {
     return IosTheme.FOREGROUND;
   }
 
+  private navSvgResource(): Resource | null {
+    if (this.name === NativeIcons.TERMINAL) {
+      return $r('app.media.t3_nav_terminal');
+    }
+    if (this.name === NativeIcons.BRANCH || this.name === NativeIcons.PULL_REQUESTS) {
+      return $r('app.media.t3_nav_git');
+    }
+    if (this.name === NativeIcons.FOLDER) {
+      return $r('app.media.t3_nav_folder');
+    }
+    return null;
+  }
+
   build() {
-    SymbolGlyph(this.symbol())
-      .fontSize(this.glyphSize)
-      .fontColor([this.resolvedColor()]);
+    if (this.navSvgResource() !== null) {
+      Image(this.navSvgResource()!)
+        .width(this.glyphSize + 2)
+        .height(this.glyphSize + 2)
+        .objectFit(ImageFit.Contain)
+        .fillColor(this.resolvedColor())
+        .draggable(false)
+        .accessibilityLevel('no');
+    } else {
+      SymbolGlyph(this.symbol())
+        .fontSize(this.glyphSize)
+        .fontColor([this.resolvedColor()]);
+    }
   }
 }

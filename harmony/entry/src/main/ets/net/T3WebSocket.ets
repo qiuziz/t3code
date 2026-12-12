@@ -19,8 +19,8 @@ import {
   encodeRpcPing,
 } from '../rpc/RpcFrame';
 
-const PING_INTERVAL_MS: number = 5000;
-const PING_TIMEOUT_MS: number = 15000;
+const PING_INTERVAL_MS: number = 10000;
+const PING_TIMEOUT_MS: number = 30000;
 /** Mirrors the mobile client's `application-active-long` threshold. */
 const LONG_BACKGROUND_MS: number = 10_000;
 /** After a long suspension the socket gets one short answer window (official 1.5s). */

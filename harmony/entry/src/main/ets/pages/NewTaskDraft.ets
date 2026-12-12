@@ -74,6 +74,7 @@ export struct NewTaskDraft {
    * project-root launch.
    */
   @Prop workspaceLaunchSupported: boolean = false;
+  @Prop triageProjectLocked: boolean = false;
 
   @State draftText: string = '';
   @State failureMessage: string = '';
@@ -124,6 +125,11 @@ export struct NewTaskDraft {
   onBrowseWorkspace: () => void = (): void => {};
   onSelectModel: (selection: ModelSelectionPayload) => void =
     (_selection: ModelSelectionPayload): void => {};
+  onToggleFavoriteModel: (option: ModelOptionItem) => void =
+    (_option: ModelOptionItem): void => {};
+  onToggleHiddenModel: (option: ModelOptionItem) => void =
+    (_option: ModelOptionItem): void => {};
+  onRefreshModelCatalog: () => void = (): void => {};
   onUpdateRuntimeMode: (mode: string) => void = (_mode: string): void => {};
   onSubmit: (text: string) => Promise<void> = async (_text: string): Promise<void> => {};
   /**
@@ -425,14 +431,27 @@ export struct NewTaskDraft {
       modelOptions: this.modelOptions,
       currentSelection: this.effectiveModelSelection(),
       currentRuntimeMode: this.runtimeMode,
+      prompt: this.draftText,
       onSelectModel: (selection: object): void => {
-        this.sheetVisible = false;
         this.onSelectModel(selection as ModelSelectionPayload);
       },
       onUpdateRuntimeMode: (mode: string): void => {
         this.onUpdateRuntimeMode(mode);
       },
-      onToggleFavorite: (_option: ModelOptionItem): void => {},
+      onToggleFavorite: (option: ModelOptionItem): void => {
+        this.onToggleFavoriteModel(option);
+      },
+      onToggleHidden: (option: ModelOptionItem): void => {
+        this.onToggleHiddenModel(option);
+      },
+      onRefreshCatalog: (): void => {
+        this.onRefreshModelCatalog();
+      },
+      onPromptChange: (text: string): void => {
+        this.draftText = text;
+        this.lastEmittedDraftText = text;
+        this.onDraftTextChange(text);
+      },
       onClose: (): void => {
         this.sheetVisible = false;
       },
@@ -583,7 +602,9 @@ export struct NewTaskDraft {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .constraintSize({ maxWidth: 180 });
-      NativeIcon({ name: NativeIcons.CHEVRON_DOWN, glyphSize: 11, color: IosTheme.FOREGROUND_MUTED });
+      if (!this.triageProjectLocked) {
+        NativeIcon({ name: NativeIcons.CHEVRON_DOWN, glyphSize: 11, color: IosTheme.FOREGROUND_MUTED });
+      }
     }
     .padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .borderRadius(15)
@@ -754,6 +775,7 @@ export struct NewTaskDraft {
           ComposerModelControl({
             modelOption: this.activeModelOption(),
             selection: this.effectiveModelSelection(),
+            prompt: this.draftText,
             disabled: this.submitting,
             usesLargeControls: this.usesLargeControls,
             compactMode: true,
@@ -813,10 +835,11 @@ export struct NewTaskDraft {
             ComposerModelControl({
               modelOption: this.activeModelOption(),
               selection: this.effectiveModelSelection(),
+              prompt: this.draftText,
               disabled: this.submitting,
               usesLargeControls: this.usesLargeControls,
-              // Two-row New thread: short model chip (QA R16 note) — not full provider+traits.
-              compactMode: true,
+              // Expanded toolbar matches iOS: provider + model · traits (compactMode false).
+              compactMode: false,
               onPress: (): void => {
                 this.activeSheet = 'model';
                 this.sheetVisible = true;
@@ -869,7 +892,7 @@ export struct NewTaskDraft {
         .onClick(() => {
           this.onDismiss();
         });
-        Text('New thread')
+        Text(this.triageProjectLocked ? 'Triage' : 'New thread')
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
           .fontColor(IosTheme.FOREGROUND);

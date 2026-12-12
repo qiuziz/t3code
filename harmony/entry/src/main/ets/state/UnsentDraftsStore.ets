@@ -14,6 +14,7 @@ export interface UnsentTaskDraft {
   projectRoot: string;
   text: string;
   updatedAtMs: number;
+  triageEnvironmentId?: string;
   workspaceMode?: string;
   workspaceBranch?: string;
   workspaceWorktreePath?: string;
@@ -38,6 +39,7 @@ function copyTaskDraft(draft: UnsentTaskDraft): UnsentTaskDraft {
     projectRoot: draft.projectRoot,
     text: draft.text,
     updatedAtMs: draft.updatedAtMs,
+    triageEnvironmentId: draft.triageEnvironmentId,
     workspaceMode: normalizeWorkspaceMode(draft.workspaceMode),
     workspaceBranch: typeof draft.workspaceBranch === 'string' ? draft.workspaceBranch : '',
     workspaceWorktreePath:
@@ -59,6 +61,7 @@ function sanitizeTaskDraft(raw: UnsentTaskDraft | null | undefined): UnsentTaskD
     projectTitle: typeof raw.projectTitle === 'string' ? raw.projectTitle : '',
     projectRoot: typeof raw.projectRoot === 'string' ? raw.projectRoot : '',
     text: typeof raw.text === 'string' ? raw.text : '',
+    triageEnvironmentId: typeof raw.triageEnvironmentId === 'string' ? raw.triageEnvironmentId : undefined,
     updatedAtMs: typeof raw.updatedAtMs === 'number' && !Number.isNaN(raw.updatedAtMs) ? raw.updatedAtMs : 0,
     workspaceMode: normalizeWorkspaceMode(raw.workspaceMode),
     workspaceBranch: typeof raw.workspaceBranch === 'string' ? raw.workspaceBranch : '',

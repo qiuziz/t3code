@@ -1,4 +1,4 @@
-export type MarkdownBlockKind = 'paragraph' | 'heading' | 'code' | 'blockquote' | 'list' | 'table';
+export type MarkdownBlockKind = 'paragraph' | 'heading' | 'code' | 'blockquote' | 'list' | 'table' | 'image' | 'hr';
 
 export interface MarkdownInlineSpan {
   text: string;
@@ -10,6 +10,8 @@ export interface MarkdownInlineSpan {
   linkTarget: string;
   /** External http(s)/mailto link: render the label in link colour. */
   isExternalLink: boolean;
+  /** Strikethrough (~~text~~). */
+  isStrike?: boolean;
 }
 
 export type TableAlign = 'left' | 'center' | 'right';
@@ -85,12 +87,59 @@ export function parseInlineSpans(input: string): MarkdownInlineSpan[] {
         continue;
       }
     }
+    if (ch === '~' && cursor + 1 < input.length && input.charAt(cursor + 1) === '~') {
+      const endStrike: number = input.indexOf('~~', cursor + 2);
+      if (endStrike > cursor + 2) {
+        flushPlain();
+        spans.push({
+          text: input.substring(cursor + 2, endStrike),
+          isCode: false,
+          isBold: false,
+          isFileLink: false,
+          linkTarget: '',
+          isExternalLink: false,
+          isStrike: true,
+        });
+        cursor = endStrike + 2;
+        continue;
+      }
+    }
     if (ch === '[' && !(cursor > 0 && input.charAt(cursor - 1) === '!')) {
       const link: MarkdownLinkMatch | null = matchMarkdownLink(input, cursor);
       if (link !== null) {
         flushPlain();
         spans.push(linkToSpan(link));
         cursor = link.end;
+        continue;
+      }
+    }
+    if ((ch === 'h' || ch === 'H') &&
+      (input.startsWith('https://', cursor) || input.startsWith('http://', cursor))) {
+      let endUrl: number = cursor;
+      while (endUrl < input.length) {
+        const uc: string = input.charAt(endUrl);
+        if (uc === ' ' || uc === '\t' || uc === '\n' || uc === '\r' ||
+          uc === ')' || uc === ']' || uc === '>' || uc === '"' || uc === "'" ||
+          uc === '，' || uc === '。' || uc === '；' || uc === '）' || uc === '】') {
+          break;
+        }
+        endUrl += 1;
+      }
+      while (endUrl > cursor && (input.charAt(endUrl - 1) === '.' || input.charAt(endUrl - 1) === ',' || input.charAt(endUrl - 1) === ';')) {
+        endUrl -= 1;
+      }
+      if (endUrl > cursor + 8) {
+        const rawUrl: string = input.substring(cursor, endUrl);
+        flushPlain();
+        spans.push({
+          text: rawUrl,
+          isCode: false,
+          isBold: false,
+          isFileLink: false,
+          linkTarget: rawUrl,
+          isExternalLink: true,
+        });
+        cursor = endUrl;
         continue;
       }
     }
@@ -461,6 +510,44 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
       continue;
     }
 
+    if (/^([-*_])\s*\1\s*\1[\s\1]*$/.test(trimmed)) {
+      flushParagraph();
+      blocks.push({
+        kind: 'hr',
+        text: '',
+        language: '',
+        level: 0,
+        items: [],
+        headers: [],
+        aligns: [],
+        rows: [],
+      });
+      i += 1;
+      continue;
+    }
+
+    const mdImgMatch: RegExpMatchArray | null = trimmed.match(/^!\[([^\]]*)\]\(\s*<?([^>\)]+?)>?\s*\)$/);
+    if (mdImgMatch !== null) {
+      flushParagraph();
+      const altText: string = mdImgMatch[1].trim();
+      const dest: string = mdImgMatch[2].trim();
+      const lowerDest: string = dest.toLowerCase();
+      const isVideo: boolean = lowerDest.endsWith('.mp4') || lowerDest.endsWith('.mov') ||
+        lowerDest.endsWith('.webm') || lowerDest.endsWith('.m4v');
+      blocks.push({
+        kind: 'image',
+        text: altText,
+        language: isVideo ? 'video' : 'image',
+        level: 0,
+        items: [dest],
+        headers: [],
+        aligns: [],
+        rows: [],
+      });
+      i += 1;
+      continue;
+    }
+
     const headingLevel: number = isHeadingLine(trimmed);
     if (headingLevel > 0) {
       flushParagraph();
@@ -481,10 +568,27 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
     if (trimmed.startsWith('>')) {
       flushParagraph();
       const quoteLines: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith('>')) {
-        const qTrim: string = lines[i].trim();
-        quoteLines.push(qTrim.startsWith('> ') ? qTrim.substring(2) : qTrim.substring(1).trim());
-        i += 1;
+      while (i < lines.length) {
+        const rawLine: string = lines[i];
+        const qTrim: string = rawLine.trim();
+        if (qTrim.startsWith('>')) {
+          quoteLines.push(qTrim.startsWith('> ') ? qTrim.substring(2) : qTrim.substring(1).trim());
+          i += 1;
+          continue;
+        }
+        // GFM: a blank line inside a quote keeps the block open when the next line resumes with >.
+        if (qTrim.length === 0) {
+          let j: number = i + 1;
+          while (j < lines.length && lines[j].trim().length === 0) {
+            j += 1;
+          }
+          if (j < lines.length && lines[j].trim().startsWith('>')) {
+            quoteLines.push('');
+            i += 1;
+            continue;
+          }
+        }
+        break;
       }
       blocks.push({
         kind: 'blockquote',

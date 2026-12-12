@@ -17,13 +17,23 @@ export interface SavedEnvironmentSummary {
 export type SettingsPageName =
   | 'list'
   | 'environment'
+  | 'environment-detail'
+  | 'notifications'
+  | 'navigation'
+  | 'storage'
+  | 'diagnostics'
   | 'providers'
   | 'threads'
+  | 'scheduled-tasks'
   | 'projects'
+  | 'worktrees'
+  | 'workflows'
   | 'voice'
   | 'appearance'
+  | 'language'
   | 'chat'
-  | 'about';
+  | 'about'
+  | 'project-license';
 
 export interface SettingsRowDefinition {
   id: string;
@@ -70,6 +80,13 @@ const ROW_DEFINITIONS: SettingsRowDefinition[] = [
     label: 'Environments',
     // settings-search.ts: SettingsEnvironments
     keywords: ['servers', 'connections', 'pair', 'add environment', 'remote', 'tailscale', 'environment'],
+  },
+  {
+    id: 'language',
+    page: 'language',
+    icon: 'globe',
+    label: 'Language',
+    keywords: ['language', 'locale', 'chinese', 'english', '中文', '语言'],
   },
   {
     id: 'appearance',
@@ -152,12 +169,61 @@ const ROW_DEFINITIONS: SettingsRowDefinition[] = [
     ],
   },
   {
+    id: 'scheduled-tasks',
+    page: 'scheduled-tasks',
+    icon: 'bell',
+    label: 'Scheduled Tasks',
+    keywords: ['scheduled', 'cron', 'timer', 'automation', 'recurring', 'tasks', 'webhook'],
+  },
+  {
     id: 'projects',
     page: 'projects',
     icon: 'folder',
     label: 'Projects',
     // settings-search.ts: SettingsProjectOverview
     keywords: ['project', 'overview', 'checkouts', 'workspace'],
+  },
+  {
+    id: 'worktrees',
+    page: 'worktrees',
+    icon: 'folder',
+    label: 'Worktrees',
+    keywords: ['worktree', 'branch', 'origin', 'submodules', 'local', 'auto-pull', 'git'],
+  },
+  {
+    id: 'notifications',
+    page: 'notifications',
+    icon: 'bell',
+    label: 'Notifications',
+    keywords: ['notifications', 'push', 'alerts', 'permission', 'badge', 'sound', 'agc'],
+  },
+  {
+    id: 'navigation',
+    page: 'navigation',
+    icon: 'compass',
+    label: 'Navigation',
+    keywords: ['navigation', 'tabs', 'swipe', 'gestures', 'sidebar', 'start tab'],
+  },
+  {
+    id: 'storage',
+    page: 'storage',
+    icon: 'folder',
+    label: 'Client Storage',
+    keywords: ['storage', 'cache', 'clear', 'reset', 'drafts', 'local data'],
+  },
+  {
+    id: 'diagnostics',
+    page: 'diagnostics',
+    icon: 'info',
+    label: 'Diagnostics',
+    keywords: ['diagnostics', 'debug', 'logs', 'websocket', 'ping', 'protocol', 'copy'],
+  },
+  {
+    id: 'workflows',
+    page: 'workflows',
+    icon: 'clock',
+    label: 'Workflow Runs',
+    keywords: ['workflows', 'runs', 'timeline', 'steps', 'automation'],
   },
   {
     id: 'about',
@@ -180,10 +246,10 @@ const ROW_DEFINITIONS: SettingsRowDefinition[] = [
 /** Same grouping as the iOS Settings list, limited to the pages this client implements. */
 const SECTION_DEFINITIONS: SettingsSectionDefinition[] = [
   { key: 'connections', title: 'Connections', rowIds: ['environments'] },
-  { key: 'device', title: '', rowIds: ['appearance', 'chat', 'voice'] },
-  { key: 'agents', title: 'Agents', rowIds: ['providers', 'threads'] },
-  { key: 'code', title: 'Code', rowIds: ['projects'] },
-  { key: 'about', title: '', rowIds: ['about', 'archive'] },
+  { key: 'device', title: '', rowIds: ['appearance', 'language', 'notifications', 'chat', 'navigation', 'voice'] },
+  { key: 'agents', title: 'Agents', rowIds: ['providers', 'threads', 'scheduled-tasks', 'workflows'] },
+  { key: 'code', title: 'Code', rowIds: ['projects', 'worktrees'] },
+  { key: 'about', title: '', rowIds: ['storage', 'diagnostics', 'about', 'archive'] },
 ];
 
 function rowDefinitionById(id: string): SettingsRowDefinition | null {
@@ -377,6 +443,75 @@ export function formatFollowUpBehaviorLabel(mode: string): string {
   return mode === 'steer' ? 'Steer active turn' : 'Queue after active';
 }
 
+export function formatThreadEnvModeLabel(mode: string): string {
+  if (mode === 'worktree') {
+    return 'New worktree';
+  }
+  if (mode === 'local') {
+    return 'Local workspace';
+  }
+  return 'Default (inherit)';
+}
+
+export function formatWorktreeSubmodulesLabel(mode: string): string {
+  if (mode === 'recursive') {
+    return 'Recursive';
+  }
+  if (mode === 'top-level') {
+    return 'Top-level only';
+  }
+  if (mode === 'none') {
+    return 'None';
+  }
+  return 'Default (inherit)';
+}
+
 export function onOffLabel(value: boolean): string {
   return value ? 'On' : 'Off';
+}
+
+
+export function savedEnvironmentDisplayHost(baseUrl: string): string {
+  const url: string = baseUrl.trim();
+  let offset: number = 0;
+  if (url.startsWith('https://')) {
+    offset = 8;
+  } else if (url.startsWith('http://')) {
+    offset = 7;
+  } else {
+    return '';
+  }
+  const host: string = url.substring(offset).split(/[/?#]/, 1)[0];
+  if (!/^([A-Za-z0-9.-]+|\[[a-fA-F0-9:.]+\])(:[0-9]+)?$/.test(host)) {
+    return '';
+  }
+  return host;
+}
+
+export function savedEnvironmentDisplayName(environment: SavedEnvironmentSummary): string {
+  const label: string = environment.label.trim();
+  if (label.length > 0 && !label.includes('://')) {
+    return label;
+  }
+  const host: string = savedEnvironmentDisplayHost(environment.httpBaseUrl);
+  return host.length > 0 ? host : 'Saved environment';
+}
+
+export function findSavedEnvironmentDetail(
+  environmentId: string,
+  environments: SavedEnvironmentSummary[],
+): SavedEnvironmentSummary | null {
+  if (environmentId.length === 0 || environmentId !== environmentId.trim()) {
+    return null;
+  }
+  let resolved: SavedEnvironmentSummary | null = null;
+  for (let i: number = 0; i < environments.length; i += 1) {
+    if (environments[i].environmentId === environmentId) {
+      if (resolved !== null) {
+        return null;
+      }
+      resolved = environments[i];
+    }
+  }
+  return resolved;
 }

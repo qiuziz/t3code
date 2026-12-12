@@ -184,11 +184,20 @@ export struct ComposerActionButton {
     return IosTheme.PRIMARY_FOREGROUND;
   }
 
-  private glyphOpacity(): number {
-    if (this.disabled && this.variant !== 'danger') {
-      return 0.38;
+  private symbolResource(): Resource {
+    if (this.iconGlyph === '✓') {
+      return $r('sys.symbol.checkmark');
     }
-    return 1.0;
+    if (this.kind === 'resume') {
+      return $r('sys.symbol.play_fill');
+    }
+    if (this.kind === 'queue' || this.iconGlyph === '≡') {
+      return $r('sys.symbol.line_3_horizontal');
+    }
+    if (this.kind === 'steer') {
+      return $r('sys.symbol.arrow_up_left');
+    }
+    return $r('sys.symbol.arrow_up');
   }
 
   @Builder
@@ -223,11 +232,11 @@ export struct ComposerActionButton {
           .borderRadius(2)
           .backgroundColor(IosTheme.DANGER_FG);
       } else {
-        Text(this.iconGlyph)
-          .fontSize(this.usesLargeControls ? 18 : 15)
+        SymbolGlyph(this.symbolResource())
+          .fontSize(this.usesLargeControls ? 20 : 14)
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.glyphColor())
-          .opacity(this.glyphOpacity());
+          .fontColor([this.glyphColor()])
+          .opacity(this.disabled && this.variant !== 'danger' ? 0.55 : 1.0);
       }
     }
     .width(this.circleSize())
@@ -243,7 +252,7 @@ export struct ComposerActionButton {
       Row() {
         this.InnerCircle();
       }
-      .width(this.usesLargeControls ? 56 : 44)
+      .width(this.usesLargeControls ? 62 : 44)
       .height(44)
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
@@ -257,11 +266,10 @@ export struct ComposerActionButton {
       Row() {
         this.InnerCircle();
       }
-      .width(this.usesLargeControls ? 56 : 44)
+      .width(this.usesLargeControls ? 62 : 44)
       .height(44)
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
-      .enabled(!this.disabled && !this.busy)
       .onClick(() => {
         if (!this.disabled && !this.busy) {
           this.onAction();

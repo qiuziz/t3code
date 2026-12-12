@@ -8,6 +8,7 @@ import {
   PullRequestActorView,
   PullRequestCapabilitiesView,
   PullRequestCheckView,
+  PullRequestChangedFileView,
   PullRequestCommentView,
   PullRequestCommitView,
   PullRequestDetailData,
@@ -22,7 +23,7 @@ import {
 } from '../state/PullRequestsStore';
 
 /** The three reads the change request screen offers, like the iOS overview sections. */
-type PullRequestSection = 'conversation' | 'checks' | 'commits';
+type PullRequestSection = 'conversation' | 'files' | 'checks' | 'commits';
 
 interface PullRequestActionOption {
   action: string;
@@ -100,6 +101,7 @@ const EMPTY_DETAIL: PullRequestDetailData = {
   commentsTruncated: false,
   reviewThreads: [],
   commits: [],
+  changedFileEntries: [],
 };
 
 /**
@@ -126,6 +128,9 @@ export struct PullRequestDetailView {
   @State loading: boolean = false;
   @State errorMessage: string = '';
   @State section: PullRequestSection = 'conversation';
+  @State filePatchVisible: boolean = false;
+  @State filePatchPath: string = '';
+  @State filePatchBody: string = '';
   @State commentDraft: string = '';
   private lastCommentTyped: string = '';
   @State submitting: boolean = false;
@@ -978,6 +983,7 @@ export struct PullRequestDetailView {
   private SectionTabs() {
     Row({ space: 6 }) {
       this.SectionTab('Conversation', 'conversation');
+      this.SectionTab('Files', 'files');
       this.SectionTab('Checks', 'checks');
       this.SectionTab('Commits', 'commits');
     }
@@ -1219,6 +1225,124 @@ export struct PullRequestDetailView {
     .backgroundColor(IosTheme.CARD_BG)
     .border({ width: 1, color: IosTheme.BORDER })
     .alignItems(VerticalAlign.Top);
+  }
+
+
+  @Builder
+  private ChangedFileRow(file: PullRequestChangedFileView) {
+    Row({ space: 10 }) {
+      Column({ space: 2 }) {
+        Text(file.path)
+          .fontSize(13)
+          .fontFamily('monospace')
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%');
+        Text(file.status.length > 0 ? file.status : 'modified')
+          .fontSize(11)
+          .fontColor(IosTheme.FOREGROUND_TERTIARY)
+          .maxLines(1);
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+
+      if (file.additions > 0) {
+        Text(`+${file.additions}`)
+          .fontSize(12)
+          .fontFamily('monospace')
+          .fontColor(IosTheme.EMERALD);
+      }
+      if (file.deletions > 0) {
+        Text(`-${file.deletions}`)
+          .fontSize(12)
+          .fontFamily('monospace')
+          .fontColor(IosTheme.DANGER_FG);
+      }
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+    .borderRadius(10)
+    .backgroundColor(IosTheme.CARD_BG)
+    .border({ width: 1, color: IosTheme.BORDER })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.filePatchPath = file.path;
+      this.filePatchBody = file.patch.length > 0 ? file.patch :
+        'No patch preview for this file on Harmony yet. Open Diff from Git when the host provides a live review.';
+      this.filePatchVisible = true;
+    });
+  }
+
+  @Builder
+  private ChangedFiles(detail: PullRequestDetailData) {
+    Column({ space: 10 }) {
+      if (detail.changedFileEntries.length === 0) {
+        Text(detail.changedFiles > 0
+          ? `${detail.changedFiles} files changed — host did not return a browsable file list for this PR (diff unavailable or empty). Open Diff from the thread Git sheet when present.`
+          : 'No changed files reported.')
+          .fontSize(13)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .width('100%');
+      } else {
+        Text(`${detail.changedFileEntries.length} files`)
+          .fontSize(12)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .width('100%');
+        ForEach(detail.changedFileEntries, (file: PullRequestChangedFileView) => {
+          this.ChangedFileRow(file);
+        }, (file: PullRequestChangedFileView) => `pr-file:${file.path}:${file.status}`);
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private FilePatchSheet() {
+    Column() {
+      Row() {
+        Text(this.filePatchPath.length > 0 ? this.filePatchPath : 'File')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
+          .layoutWeight(1)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        Button('Close')
+          .height(32)
+          .fontSize(13)
+          .backgroundColor(IosTheme.ROW_HOVER_BG)
+          .fontColor(IosTheme.FOREGROUND)
+          .onClick(() => {
+            this.filePatchVisible = false;
+            this.filePatchPath = '';
+            this.filePatchBody = '';
+          });
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 14, bottom: 10 })
+      .alignItems(VerticalAlign.Center);
+
+      Divider().strokeWidth(1).color(IosTheme.BORDER);
+
+      Scroll() {
+        Text(this.filePatchBody.length > 0 ? this.filePatchBody : ' ')
+          .fontSize(12)
+          .fontFamily('monospace')
+          .lineHeight(18)
+          .fontColor(IosTheme.FOREGROUND)
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 12, bottom: 24 })
+          .copyOption(CopyOptions.LocalDevice);
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .align(Alignment.TopStart);
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(IosTheme.SCREEN_BG);
   }
 
   @Builder
@@ -1626,7 +1750,7 @@ export struct PullRequestDetailView {
   @Builder
   private ErrorState() {
     Column({ space: 8 }) {
-      Text("Couldn't load pull request")
+      Text("Pull request unavailable")
         .fontSize(15)
         .fontWeight(FontWeight.Bold)
         .fontColor(IosTheme.DANGER_FG);
@@ -1659,6 +1783,8 @@ export struct PullRequestDetailView {
           this.SectionTabs();
           if (this.section === 'conversation') {
             this.Conversation(this.detailValue());
+          } else if (this.section === 'files') {
+            this.ChangedFiles(this.detailValue());
           } else if (this.section === 'checks') {
             this.Checks(this.detailValue());
           } else {
@@ -1708,7 +1834,9 @@ export struct PullRequestDetailView {
       .height('100%')
       .backgroundColor(IosTheme.SCREEN_BG);
 
-      if (this.reviewSheetVisible) {
+      if (this.filePatchVisible) {
+        this.FilePatchSheet();
+      } else if (this.reviewSheetVisible) {
         this.ReviewSheet(this.detailValue());
       } else if (this.mergeSheetVisible) {
         this.MergeSheet(this.detailValue());

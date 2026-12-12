@@ -6,6 +6,7 @@
 import { ThreadSummary } from '../../state/ThreadStore';
 import { UnsentTaskDraft } from '../../state/UnsentDraftsStore';
 import { IosTheme } from './IosTheme';
+import { ThreadSwipePolicy } from './ThreadListSwipePolicy';
 
 export const SETTLED_INITIAL_COUNT: number = 10;
 export const SETTLED_PAGE_COUNT: number = 25;
@@ -100,6 +101,7 @@ export interface SnoozePresetOption {
 export interface ThreadListEntry {
   kind: ThreadListEntryKind;
   renderKey: string;
+  swipePresentation?: ThreadSwipePolicy;
   sectionKind: ThreadListSectionKind;
   sectionLabel: string;
   sectionCount: number;
@@ -474,7 +476,27 @@ export function resolveThreadStatusBadge(status: ThreadListStatusKind): ThreadSt
  * only, so the id doubles as the name.
  */
 export function formatProviderLabel(providerInstanceId: string): string {
-  return providerInstanceId.trim();
+  const raw: string = providerInstanceId.trim();
+  if (raw.length === 0) {
+    return "";
+  }
+  const lower: string = raw.toLowerCase();
+  if (lower === "acpregistry_cbc" || lower === "codebuddy") {
+    return "CodeBuddy";
+  }
+  if (lower === "acpregistry_qiuqiu" || lower === "qiuqiu") {
+    return "秘秋秋";
+  }
+  if (lower === "claudeagent" || lower === "claude") {
+    return "Claude";
+  }
+  if (lower === "codex") {
+    return "Codex";
+  }
+  if (lower.startsWith("acpregistry_")) {
+    return raw.substring("acpRegistry_".length);
+  }
+  return raw;
 }
 
 function isProviderWordChar(code: number): boolean {
@@ -739,10 +761,11 @@ export function extractThreadMetadata(
   const projectTitle: string = asNonEmptyString(thread.projectTitle);
   const projectLabel: string = projectTitle.length > 0 ? projectTitle : projectId;
   const projectKey: string = projectId.length > 0 ? projectId : projectLabel;
-  const environmentKey: string = asNonEmptyString(thread.environmentId);
+  const rawEnvironmentKey: string = asNonEmptyString(thread.environmentId);
   const rawEnvironmentLabel: string = asNonEmptyString(thread.environmentLabel);
   const fallbackHost: string = asNonEmptyString(fallbackHostLabel);
   const environmentLabel: string = rawEnvironmentLabel.length > 0 ? rawEnvironmentLabel : fallbackHost;
+  const environmentKey: string = rawEnvironmentKey.length > 0 ? rawEnvironmentKey : fallbackHost;
   const providerInstanceId: string = asNonEmptyString(thread.providerInstanceId);
   const providerLabel: string = formatProviderLabel(providerInstanceId);
 
@@ -1264,13 +1287,39 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
     }
   }
 
-  pinned.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
-  active.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
-  working.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
-  snoozed.sort((a: ThreadWithMeta, b: ThreadWithMeta) => {
-    return parseTimestampMs(a.meta.snoozedUntil) - parseTimestampMs(b.meta.snoozedUntil);
+  const compareIdTieBreak = (a: ThreadWithMeta, b: ThreadWithMeta): number => {
+    const idCmp: number = a.thread.id.localeCompare(b.thread.id);
+    if (idCmp !== 0) {
+      return idCmp;
+    }
+    return a.thread.environmentId.localeCompare(b.thread.environmentId);
+  };
+  const compareUpdatedDescStable = (a: ThreadWithMeta, b: ThreadWithMeta): number => {
+    const diff: number = compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt);
+    return diff !== 0 ? diff : compareIdTieBreak(a, b);
+  };
+  // Mirrors iOS sortWorkingThreadsBySend: order by last user send / creation time (not streaming updatedAt)
+  // so running threads stay stable instead of jumping on every streamed token or tool update.
+  const workingSendTimestampMs = (t: ThreadSummary): number => {
+    const createdMs: number = parseTimestampMs(t.createdAt ?? '');
+    const authoredIso: string =
+      (t.latestUserAuthoredMessageAt !== undefined && t.latestUserAuthoredMessageAt.length > 0)
+        ? t.latestUserAuthoredMessageAt
+        : (t.latestUserMessageAt.length > 0 ? t.latestUserMessageAt : t.latestRunRequestedAt);
+    const sendMs: number = parseTimestampMs(authoredIso);
+    return Math.max(createdMs, sendMs);
+  };
+  pinned.sort(compareUpdatedDescStable);
+  active.sort(compareUpdatedDescStable);
+  working.sort((a: ThreadWithMeta, b: ThreadWithMeta): number => {
+    const diff: number = workingSendTimestampMs(b.thread) - workingSendTimestampMs(a.thread);
+    return diff !== 0 ? diff : compareIdTieBreak(a, b);
   });
-  settled.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
+  snoozed.sort((a: ThreadWithMeta, b: ThreadWithMeta): number => {
+    const diff: number = parseTimestampMs(a.meta.snoozedUntil) - parseTimestampMs(b.meta.snoozedUntil);
+    return diff !== 0 ? diff : compareIdTieBreak(a, b);
+  });
+  settled.sort(compareUpdatedDescStable);
 
   const unloadedSettledCount: number =
     input.unloadedSettledCount !== undefined && input.unloadedSettledCount > 0

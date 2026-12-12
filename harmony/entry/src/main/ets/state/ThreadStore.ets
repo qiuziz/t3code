@@ -1,3 +1,12 @@
+import {
+  ProjectSourceInput, ProjectSourceResult, projectSourcePath, projectSourceProblem, projectSourceRemote,
+  projectSourceTitle, ProjectCloneStatusRow, ProjectCloneUpdate, projectCloneUpdateFor,
+} from '../pages/components/ProjectSourceModel';
+import {
+  GuestShareConnectWire, GuestShareResultWire, GuestShareReview, GuestShareSessionWire, GuestShareStateWire,
+  guestShareCanManage, guestShareReview, guestShareReviewState, guestShareTunnel, validateGuestInvite,
+} from '../pages/components/GuestShareModel';
+import { BackgroundWorkItem, BackgroundWorkWire, toBackgroundWork } from '../pages/components/BackgroundWorkModel';
 import { EnvironmentApi, ThreadHistoryItem, ThreadHistoryPage } from '../net/EnvironmentApi';
 import { RpcClient, RpcSubscription } from '../rpc/RpcClient';
 import { EMPTY_PAYLOAD } from '../rpc/RpcFrame';
@@ -11,6 +20,8 @@ import {
 import { randomUuidV4 } from '../net/Crypto';
 import { formatErrorMessage } from '../model/ViewModels';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { notifyAgentAlertIfBackgrounded, notifyRunCompletedIfBackgrounded } from '../push/CompletionNotifier';
+import { AgentAlertPhase, requestAlertPhase } from '../push/NotificationPreferences';
 
 const METHOD_SUBSCRIBE_SHELL: string = 'orchestration.subscribeShell';
 const METHOD_SUBSCRIBE_THREAD: string = 'orchestration.subscribeThread';
@@ -33,7 +44,10 @@ const HISTORY_HYDRATE_BATCH_SIZE: number = 8;
 export interface ThreadSummary {
   id: string;
   title: string;
+  createdAt?: string;
   updatedAt: string;
+  unsettledAt?: string;
+  latestUserAuthoredMessageAt?: string;
   status: string;
   projectId: string;
   projectTitle: string;
@@ -101,6 +115,24 @@ export interface ModelSelection {
   options?: ProviderOptionSelection[];
 }
 
+export interface ModelOptionChoice {
+  id: string;
+  label: string;
+  description?: string;
+  isDefault?: boolean;
+}
+
+export interface ModelOptionDescriptor {
+  id: string;
+  label: string;
+  description?: string;
+  type: string;
+  options?: ModelOptionChoice[];
+  defaultValue?: string | boolean;
+  currentValue?: string | boolean;
+  promptInjectedValues?: string[];
+}
+
 /**
  * A pickable model. Carries both the short contract used by the new-task flow
  * and the providerKey/driver fields the thread composer groups by.
@@ -113,11 +145,17 @@ export interface ModelOption {
   providerKey: string;
   providerLabel: string;
   providerDriver: string;
+  providerIconUrl?: string;
   selection: ModelSelection;
   isDefault: boolean;
   isLegacy: boolean;
   unavailable: boolean;
   isUnavailable: boolean;
+  isFavorite?: boolean;
+  isHidden?: boolean;
+  canHide?: boolean;
+  supportedRuntimeModes?: string[];
+  optionDescriptors?: ModelOptionDescriptor[];
 }
 
 /** Slash panel row sourced from server.getConfig providers (commands + skills). */
@@ -182,6 +220,22 @@ export interface ThreadMessage {
   subagentTitle?: string;
   /** Subagent status label. */
   subagentStatus?: string;
+  /** Subagent stable id when itemType is subagent. */
+  subagentId?: string;
+  /** Subagent provider driver (claudeAgent, codex, gemini, pi, cursor). */
+  subagentDriver?: string;
+  /** Subagent model display label or slug. */
+  subagentModel?: string;
+  /** Subagent reasoning effort label. */
+  subagentEffort?: string;
+  /** Subagent progress/result detail preview. */
+  subagentDetail?: string;
+  /** Subagent ISO start timestamp. */
+  subagentStartedAt?: string;
+  /** Subagent ISO completion timestamp. */
+  subagentCompletedAt?: string;
+  /** Remote linked machine label when running on a linked environment. */
+  subagentRunsOn?: string;
   /** Official turn-item type for a work row (`command_execution`, `dynamic_tool`, ...). */
   itemType?: string;
   /** The thread the turn item belongs to; inherited rows read from their source thread. */
@@ -463,7 +517,10 @@ interface RawThreadLineage {
 interface RawShellThread {
   id?: string;
   title?: string;
+  createdAt?: string;
   updatedAt?: string;
+  unsettledAt?: string | null;
+  latestUserAuthoredMessageAt?: string | null;
   status?: string;
   projectId?: string;
   providerInstanceId?: string;
@@ -493,6 +550,7 @@ interface RawShellThread {
   latestRunCompletedAt?: string | null;
   pendingRuntimeRequest?: RawPendingRuntimeRequest | null;
   pendingGuestMessageCount?: number;
+  pendingBackgroundTasks?: BackgroundWorkWire[];
   hasActionableProposedPlan?: boolean;
 }
 
@@ -570,6 +628,50 @@ interface RawModelSelection {
   provider?: string;
   instanceId?: string;
   model?: string;
+  options?: RawProviderOptionSelection[];
+}
+
+interface RawProviderOptionSelection {
+  id?: string;
+  value?: string | boolean;
+}
+
+interface RawProviderThreadNativeMetadata {
+  modelSelection?: object | null;
+}
+
+interface RawProviderContextUsage {
+  usedTokens?: number;
+  maxTokens?: number;
+}
+
+interface RawProviderThread {
+  id?: string;
+  providerInstanceId?: string;
+  nativeMetadata?: RawProviderThreadNativeMetadata | null;
+  contextUsage?: RawProviderContextUsage | null;
+}
+
+interface RawProviderOptionChoice {
+  id?: string;
+  label?: string;
+  description?: string;
+  isDefault?: boolean;
+}
+
+interface RawProviderOptionDescriptor {
+  id?: string;
+  label?: string;
+  description?: string;
+  type?: string;
+  options?: RawProviderOptionChoice[];
+  defaultValue?: string | boolean;
+  currentValue?: string | boolean;
+  promptInjectedValues?: string[];
+}
+
+interface RawModelCapabilities {
+  optionDescriptors?: RawProviderOptionDescriptor[];
 }
 
 interface RawProviderModelEntry {
@@ -579,6 +681,7 @@ interface RawProviderModelEntry {
   isCustom?: boolean;
   isDefault?: boolean;
   isLegacy?: boolean;
+  capabilities?: RawModelCapabilities;
 }
 
 interface RawProviderAuthEntry {
@@ -590,6 +693,7 @@ interface RawProviderSkillEntry {
   description?: string;
   shortDescription?: string;
   displayName?: string;
+  iconUrl?: string;
   path?: string;
   enabled?: boolean;
   userInvocable?: boolean;
@@ -600,17 +704,31 @@ interface RawProviderSlashCommandEntry {
   description?: string;
 }
 
+interface ProviderWorkspaceRefreshInput {
+  instanceId: string;
+  cwd: string;
+}
+
+interface RawProviderWorkspaceSnapshot {
+  cwd: string;
+  skills?: RawProviderSkillEntry[];
+  slashCommands?: RawProviderSlashCommandEntry[];
+}
+
 interface RawProviderEntry {
   instanceId?: string;
   driver?: string;
   displayName?: string;
+  iconUrl?: string;
   enabled?: boolean;
   installed?: boolean;
   availability?: string;
   auth?: RawProviderAuthEntry;
   models?: RawProviderModelEntry[];
+  workspaceSnapshots?: RawProviderWorkspaceSnapshot[];
   skills?: RawProviderSkillEntry[];
   slashCommands?: RawProviderSlashCommandEntry[];
+  supportedRuntimeModes?: string[];
 }
 
 interface RawProviderInstanceEntry {
@@ -629,11 +747,46 @@ interface RawProjectOverrideEntry {
   defaultProjectScripts?: RawProjectScript[];
 }
 
+interface RawModelFavoriteEntry {
+  provider?: string;
+  model?: string;
+}
+
+interface ModelFavoriteToggleEntry {
+  provider: string;
+  model: string;
+  favorite: boolean;
+}
+
+interface ModelFavoriteSettingsPatch {
+  setModelFavorites: ModelFavoriteToggleEntry[];
+}
+
+interface UpdateSettingsRpcPayload {
+  patch: ModelFavoriteSettingsPatch;
+}
+
+interface ModelHiddenToggleEntry {
+  provider: string;
+  model: string;
+  hidden: boolean;
+}
+
+interface ModelHiddenSettingsPatch {
+  setModelsHidden: ModelHiddenToggleEntry[];
+}
+
+interface UpdateHiddenSettingsRpcPayload {
+  patch: ModelHiddenSettingsPatch;
+}
+
 interface RawServerSettingsEntry {
   providerInstances?: Record<string, RawProviderInstanceEntry>;
   projectSettingsOverrides?: Record<string, RawProjectOverrideEntry>;
   // Null means "never configured"; defaults fill missing keys, not null.
   providerModelPreferences?: Record<string, RawModelPreferencesEntry> | null;
+  // Null = never migrated; [] = configured empty. Matches contracts ModelFavorites.
+  favorites?: RawModelFavoriteEntry[] | null;
   defaultThreadEnvMode?: string | null;
   newWorktreesStartFromOrigin?: boolean;
   defaultProjectScripts?: RawProjectScript[];
@@ -658,6 +811,7 @@ interface RawStopCapabilities {
   threadStop?: boolean;
   freshContext?: boolean;
   sideChats?: boolean;
+  triage?: boolean;
 }
 
 interface RawShellStreamItem {
@@ -713,6 +867,14 @@ interface RawTurnItem {
   senderThreadId?: string;
   freshContext?: boolean;
   childThreadId?: string;
+  subagentId?: string;
+  driver?: string;
+  providerInstanceId?: string;
+  model?: string | null;
+  modelSelection?: RawSubagentModelSelection | null;
+  progress?: string | null;
+  result?: string | null;
+  remoteChild?: RawSubagentRemoteChild | null;
   id?: string;
   threadId?: string;
   type?: string;
@@ -869,16 +1031,51 @@ interface RawRequestTurnItem {
 
 interface RawAppThread {
   id?: string;
+  guestShare?: GuestShareStateWire | null;
   title?: string;
   status?: string;
   worktreePath?: string | null;
   branch?: string | null;
   archivedAt?: string | null;
   deletedAt?: string | null;
+  modelSelection?: object | null;
+  activeProviderThreadId?: string | null;
+}
+
+interface RawSubagentRemoteChild {
+  environmentId?: string;
+  threadId?: string;
+  label?: string;
+}
+
+interface RawSubagentModelSelection {
+  model?: string;
+  reasoningEffort?: string;
+  effort?: string;
+}
+
+interface RawSubagent {
+  id?: string;
+  threadId?: string;
+  childThreadId?: string | null;
+  runId?: string | null;
+  title?: string | null;
+  prompt?: string;
+  status?: string;
+  driver?: string;
+  model?: string | null;
+  modelSelection?: RawSubagentModelSelection | null;
+  progress?: string | null;
+  result?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  updatedAt?: string;
+  remoteChild?: RawSubagentRemoteChild | null;
 }
 
 interface RawThreadProjection {
   thread?: RawAppThread;
+  subagents?: RawSubagent[];
   messages?: RawConversationMessage[];
   visibleTurnItems?: RawProjectedTurnItem[];
   turnItems?: RawTurnItem[];
@@ -886,6 +1083,7 @@ interface RawThreadProjection {
   runtimeRequests?: RawRuntimeRequest[];
   plans?: RawPlanArtifact[];
   checkpoints?: RawCheckpoint[];
+  providerThreads?: RawProviderThread[];
   /** The queue waits for the user; the composer offers Resume instead of sending. */
   queuePaused?: boolean;
   projection?: RawThreadProjection;
@@ -1020,7 +1218,10 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
   return {
     id: raw.id,
     title: title,
+    createdAt: safeString(raw.createdAt),
     updatedAt: updatedAt,
+    unsettledAt: safeString(raw.unsettledAt),
+    latestUserAuthoredMessageAt: safeString(raw.latestUserAuthoredMessageAt),
     status: status,
     projectId: projectId,
     projectTitle: project !== undefined ? safeString(project.title) : '',
@@ -1530,7 +1731,41 @@ function extractTurnItemAsMessage(
     if (id.length === 0 || detail.length === 0) {
       return null;
     }
-    return { id: id, role: 'system', text: detail, createdAt: createdAt, updatedAt: updatedAt, pending: false };
+    const noticeMsg: ThreadMessage = {
+      id: id, role: 'system', text: detail, createdAt: createdAt, updatedAt: updatedAt, pending: false,
+    };
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      noticeMsg.runId = rawItem.runId;
+    }
+    return noticeMsg;
+  }
+  if (itemType === 'compaction') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    if (id.length === 0) {
+      return null;
+    }
+    const status: string = typeof rawItem.status === 'string' ? rawItem.status : '';
+    const label: string = status === 'failed' ? 'Context compaction failed' : 'Context compacted';
+    const compMsg: ThreadMessage = {
+      id: id, role: 'system', text: label, createdAt: createdAt, updatedAt: updatedAt, pending: false,
+    };
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      compMsg.runId = rawItem.runId;
+    }
+    return compMsg;
+  }
+  if (itemType === 'run_interrupt_result') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    if (id.length === 0) {
+      return null;
+    }
+    const intMsg: ThreadMessage = {
+      id: id, role: 'system', text: 'Turn interrupted', createdAt: createdAt, updatedAt: updatedAt, pending: false,
+    };
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      intMsg.runId = rawItem.runId;
+    }
+    return intMsg;
   }
 
   if (itemType === 'subagent') {
@@ -1538,9 +1773,11 @@ function extractTurnItemAsMessage(
     if (id.length === 0) {
       return null;
     }
-    const title: string = typeof rawItem.title === 'string' && rawItem.title.length > 0
-      ? rawItem.title
-      : (typeof rawItem.text === 'string' ? rawItem.text : 'Subagent');
+    const title: string = typeof rawItem.title === 'string' && rawItem.title.trim().length > 0
+      ? rawItem.title.trim()
+      : (typeof rawItem.prompt === 'string' && rawItem.prompt.trim().length > 0
+        ? rawItem.prompt.trim().split(/\r?\n/)[0].slice(0, 80)
+        : (typeof rawItem.text === 'string' && rawItem.text.trim().length > 0 ? rawItem.text.trim() : 'Subagent'));
     const status: string = typeof rawItem.status === 'string' ? rawItem.status : '';
     const message: ThreadMessage = {
       id: id,
@@ -1553,11 +1790,50 @@ function extractTurnItemAsMessage(
       subagentTitle: title,
       subagentStatus: status,
     };
+    if (typeof rawItem.subagentId === 'string' && rawItem.subagentId.length > 0) {
+      message.subagentId = rawItem.subagentId;
+    }
+    if (typeof rawItem.driver === 'string' && rawItem.driver.length > 0) {
+      message.subagentDriver = rawItem.driver;
+    }
+    if (typeof rawItem.model === 'string' && rawItem.model.length > 0) {
+      message.subagentModel = rawItem.model;
+    } else if (rawItem.modelSelection !== undefined && rawItem.modelSelection !== null &&
+      typeof rawItem.modelSelection.model === 'string' && rawItem.modelSelection.model.length > 0) {
+      message.subagentModel = rawItem.modelSelection.model;
+    }
+    if (rawItem.modelSelection !== undefined && rawItem.modelSelection !== null) {
+      const eff: string = typeof rawItem.modelSelection.reasoningEffort === 'string'
+        ? rawItem.modelSelection.reasoningEffort
+        : (typeof rawItem.modelSelection.effort === 'string' ? rawItem.modelSelection.effort : '');
+      if (eff.length > 0) {
+        message.subagentEffort = eff;
+      }
+    }
+    const detailText: string = typeof rawItem.result === 'string' && rawItem.result.trim().length > 0
+      ? rawItem.result.trim()
+      : (typeof rawItem.progress === 'string' && rawItem.progress.trim().length > 0 ? rawItem.progress.trim() : '');
+    if (detailText.length > 0) {
+      message.subagentDetail = detailText;
+    }
+    if (typeof rawItem.startedAt === 'string' && rawItem.startedAt.length > 0) {
+      message.subagentStartedAt = rawItem.startedAt;
+    }
+    if (typeof rawItem.completedAt === 'string' && rawItem.completedAt.length > 0) {
+      message.subagentCompletedAt = rawItem.completedAt;
+    }
+    if (rawItem.remoteChild !== undefined && rawItem.remoteChild !== null &&
+      typeof rawItem.remoteChild.label === 'string' && rawItem.remoteChild.label.length > 0) {
+      message.subagentRunsOn = rawItem.remoteChild.label;
+    }
     if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
       message.runId = rawItem.runId;
     }
     if (typeof rawItem.childThreadId === 'string' && rawItem.childThreadId.length > 0) {
       message.senderThreadId = rawItem.childThreadId;
+    } else if (rawItem.remoteChild !== undefined && rawItem.remoteChild !== null &&
+      typeof rawItem.remoteChild.threadId === 'string' && rawItem.remoteChild.threadId.length > 0) {
+      message.senderThreadId = rawItem.remoteChild.threadId;
     }
     if (typeof rawItem.threadId === 'string' && rawItem.threadId.length > 0) {
       message.sourceThreadId = rawItem.threadId;
@@ -1631,6 +1907,22 @@ function extractTurnItemAsMessage(
     const toolName: string = typeof rawItem.toolName === 'string' && rawItem.toolName.length > 0
       ? rawItem.toolName
       : (typeof rawItem.title === 'string' ? rawItem.title : '');
+    if (toolName === 'view_image' && rawItem.input !== undefined && rawItem.input !== null && typeof rawItem.input === 'object') {
+      const inputObj: Record<string, Object> = rawItem.input as Record<string, Object>;
+      const imgPath: Object | undefined = inputObj['path'];
+      if (typeof imgPath === 'string' && imgPath.trim().length > 0) {
+        const imgMsg: ThreadMessage = createWorkMessage(
+          rawItem,
+          'viewed_image',
+          imgPath.trim(),
+          createdAt,
+          updatedAt,
+          '',
+        );
+        attachRunInfo(imgMsg, runMap);
+        return imgMsg;
+      }
+    }
     const inputText: string = stringifyWorkValue(rawItem.input);
     const outputText: string = stringifyWorkValue(rawItem.output);
     let detail: string = '';
@@ -1721,6 +2013,33 @@ function extractTurnItemAsMessage(
   return null;
 }
 
+function toProviderOptionSelections(
+  rawOptions: RawProviderOptionSelection[] | undefined,
+): ProviderOptionSelection[] | undefined {
+  if (!Array.isArray(rawOptions) || rawOptions.length === 0) {
+    return undefined;
+  }
+  const out: ProviderOptionSelection[] = [];
+  for (let i: number = 0; i < rawOptions.length; i++) {
+    const item: RawProviderOptionSelection = rawOptions[i];
+    if (item === undefined || item === null) {
+      continue;
+    }
+    const id: string = typeof item.id === 'string' ? item.id.trim() : '';
+    if (id.length === 0) {
+      continue;
+    }
+    if (typeof item.value === 'boolean') {
+      out.push({ id: id, value: item.value });
+      continue;
+    }
+    if (typeof item.value === 'string') {
+      out.push({ id: id, value: item.value });
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function toModelSelection(raw: object | null | undefined): ModelSelection | null {
   if (raw === undefined || raw === null) {
     return null;
@@ -1734,7 +2053,51 @@ function toModelSelection(raw: object | null | undefined): ModelSelection | null
   if (instanceId.length === 0 || model.length === 0) {
     return null;
   }
+  const options: ProviderOptionSelection[] | undefined = toProviderOptionSelections(wire.options);
+  if (options !== undefined) {
+    return { instanceId: instanceId, model: model, options: options };
+  }
   return { instanceId: instanceId, model: model };
+}
+
+/** iOS deriveReportedModelSelection: active provider thread's nativeMetadata.modelSelection. */
+function deriveReportedModelSelection(
+  projection: RawThreadProjection,
+): ModelSelection | null {
+  const thread: RawAppThread | undefined = projection.thread;
+  if (thread === undefined || thread === null) {
+    return null;
+  }
+  const activeId: string = typeof thread.activeProviderThreadId === 'string'
+    ? thread.activeProviderThreadId.trim()
+    : '';
+  const threadSelection: ModelSelection | null = toModelSelection(thread.modelSelection);
+  const instanceId: string = threadSelection !== null ? threadSelection.instanceId : '';
+  if (activeId.length === 0 || instanceId.length === 0) {
+    return null;
+  }
+  if (!Array.isArray(projection.providerThreads)) {
+    return null;
+  }
+  for (let i: number = 0; i < projection.providerThreads.length; i++) {
+    const candidate: RawProviderThread = projection.providerThreads[i];
+    if (candidate === undefined || candidate === null) {
+      continue;
+    }
+    const id: string = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+    const providerInstanceId: string = typeof candidate.providerInstanceId === 'string'
+      ? candidate.providerInstanceId.trim()
+      : '';
+    if (id !== activeId || providerInstanceId !== instanceId) {
+      continue;
+    }
+    const meta: RawProviderThreadNativeMetadata | null | undefined = candidate.nativeMetadata;
+    if (meta === undefined || meta === null) {
+      return null;
+    }
+    return toModelSelection(meta.modelSelection);
+  }
+  return null;
 }
 
 function normalizeThreadEnvMode(raw: string | null | undefined): string {
@@ -1955,7 +2318,7 @@ function trimmedText(value: string | undefined): string {
 }
 
 /** Skills + slash commands for the composer Skills panel (iOS command menu parity). */
-function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuItem[] {
+function buildSlashMenuItems(config: RawServerConfigEntry, target: string = '', cwd: string = ''): ProviderSlashMenuItem[] {
   const commandsOut: ProviderSlashMenuItem[] = [];
   const skillsOut: ProviderSlashMenuItem[] = [];
   const providers: RawProviderEntry[] | undefined = config.providers;
@@ -1964,13 +2327,17 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
     for (let i: number = 0; i < providers.length; i++) {
       const provider: RawProviderEntry = providers[i];
       const instanceId: string = trimmedText(provider.instanceId);
-      if (instanceId.length === 0) {
+      if (instanceId.length === 0 || (target.length > 0 && instanceId !== target)) {
         continue;
       }
       if (provider.enabled !== true || provider.installed !== true) {
         continue;
       }
-      const skills: RawProviderSkillEntry[] | undefined = provider.skills;
+      const snapshots: RawProviderWorkspaceSnapshot[] | undefined = provider.workspaceSnapshots;
+      const scoped: RawProviderWorkspaceSnapshot | undefined = cwd.length > 0 && Array.isArray(snapshots)
+        ? snapshots.find((snapshot: RawProviderWorkspaceSnapshot): boolean => snapshot.cwd === cwd)
+        : undefined;
+      const skills: RawProviderSkillEntry[] | undefined = scoped?.skills ?? provider.skills;
       if (Array.isArray(skills)) {
         for (let s: number = 0; s < skills.length; s++) {
           const skill: RawProviderSkillEntry = skills[s];
@@ -1978,7 +2345,7 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
           if (name.length === 0) {
             continue;
           }
-          if (skill.enabled === false) {
+          if (skill.enabled === false || (target.length > 0 && skill.enabled !== true)) {
             continue;
           }
           if (skill.userInvocable === false) {
@@ -2002,7 +2369,7 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
           });
         }
       }
-      const commands: RawProviderSlashCommandEntry[] | undefined = provider.slashCommands;
+      const commands: RawProviderSlashCommandEntry[] | undefined = scoped?.slashCommands ?? provider.slashCommands;
       if (Array.isArray(commands)) {
         for (let c: number = 0; c < commands.length; c++) {
           const command: RawProviderSlashCommandEntry = commands[c];
@@ -2010,7 +2377,7 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
           if (name.length === 0) {
             continue;
           }
-          const key: string = `cmd:${name.toLowerCase()}`;
+          const key: string = target.length > 0 ? `provider-cmd:${name.toLowerCase()}` : `cmd:${name.toLowerCase()}`;
           if (seen[key] === true) {
             continue;
           }
@@ -2077,10 +2444,102 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
       continue;
     }
     seen[key] = true;
-    commandRows.push(row);
+    if (target.length === 0 || seen[`skill:${row.name.toLowerCase()}`] !== true) {
+      commandRows.push(row);
+    }
   }
   // Commands section first so /cmd is always above long $skill catalogs.
   return commandRows.concat(skillsOut);
+}
+
+
+/** Favorites keys as `instanceId:model` for O(1) lookup while building options. */
+function favoriteKeySet(settings: RawServerSettingsEntry | undefined): Set<string> {
+  const keys: Set<string> = new Set<string>();
+  if (settings === undefined || settings.favorites === undefined || settings.favorites === null) {
+    return keys;
+  }
+  const list: RawModelFavoriteEntry[] = settings.favorites;
+  for (let i: number = 0; i < list.length; i++) {
+    const fav: RawModelFavoriteEntry = list[i];
+    const provider: string = typeof fav.provider === 'string' ? fav.provider.trim() : '';
+    const model: string = typeof fav.model === 'string' ? fav.model.trim() : '';
+    if (provider.length > 0 && model.length > 0) {
+      keys.add(`${provider}:${model}`);
+    }
+  }
+  return keys;
+}
+
+function parseNonEmptyStrings(raw: string[] | undefined): string[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const out: string[] = [];
+  for (let i: number = 0; i < raw.length; i++) {
+    if (typeof raw[i] === 'string' && raw[i].trim().length > 0) {
+      out.push(raw[i].trim());
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function parseModelOptionDescriptors(raw: RawProviderOptionDescriptor[] | undefined): ModelOptionDescriptor[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const out: ModelOptionDescriptor[] = [];
+  for (let i: number = 0; i < raw.length; i++) {
+    const entry: RawProviderOptionDescriptor = raw[i];
+    const id: string = typeof entry.id === 'string' ? entry.id.trim() : '';
+    const label: string = typeof entry.label === 'string' ? entry.label.trim() : '';
+    const type: string = typeof entry.type === 'string' ? entry.type.trim() : '';
+    if (id.length === 0 || label.length === 0 || (type !== 'select' && type !== 'boolean')) {
+      continue;
+    }
+    let choices: ModelOptionChoice[] | undefined = undefined;
+    if (Array.isArray(entry.options)) {
+      const parsedChoices: ModelOptionChoice[] = [];
+      for (let j: number = 0; j < entry.options.length; j++) {
+        const rawChoice: RawProviderOptionChoice = entry.options[j];
+        const choiceId: string = typeof rawChoice.id === 'string' ? rawChoice.id.trim() : '';
+        const choiceLabel: string = typeof rawChoice.label === 'string' ? rawChoice.label.trim() : '';
+        if (choiceId.length === 0 || choiceLabel.length === 0) {
+          continue;
+        }
+        const choice: ModelOptionChoice = {
+          id: choiceId,
+          label: choiceLabel,
+          description: typeof rawChoice.description === 'string' && rawChoice.description.trim().length > 0
+            ? rawChoice.description.trim()
+            : undefined,
+          isDefault: rawChoice.isDefault === true ? true : undefined,
+        };
+        parsedChoices.push(choice);
+      }
+      if (parsedChoices.length > 0) {
+        choices = parsedChoices;
+      }
+    }
+    const descriptor: ModelOptionDescriptor = {
+      id: id,
+      label: label,
+      description: typeof entry.description === 'string' && entry.description.trim().length > 0
+        ? entry.description.trim()
+        : undefined,
+      type: type,
+      options: choices,
+      defaultValue: typeof entry.defaultValue === 'string' || typeof entry.defaultValue === 'boolean'
+        ? entry.defaultValue
+        : undefined,
+      currentValue: typeof entry.currentValue === 'string' || typeof entry.currentValue === 'boolean'
+        ? entry.currentValue
+        : undefined,
+      promptInjectedValues: parseNonEmptyStrings(entry.promptInjectedValues),
+    };
+    out.push(descriptor);
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 /** Mirrors the provider filter of apps/mobile/src/lib/modelOptions.ts buildModelOptions. */
@@ -2093,6 +2552,7 @@ function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
   const settings: RawServerSettingsEntry | undefined = config.settings;
   const preferences: Record<string, RawModelPreferencesEntry> | null | undefined =
     settings !== undefined ? settings.providerModelPreferences : undefined;
+  const favoriteKeys: Set<string> = favoriteKeySet(settings);
   for (let i: number = 0; i < providers.length; i++) {
     const provider: RawProviderEntry = providers[i];
     const instanceId: string = typeof provider.instanceId === 'string' ? provider.instanceId.trim() : '';
@@ -2114,9 +2574,11 @@ function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
       continue;
     }
     const driver: string = typeof provider.driver === 'string' ? provider.driver : '';
+    const providerIconUrl: string | undefined = typeof provider.iconUrl === 'string' && provider.iconUrl.trim().length > 0 ? provider.iconUrl.trim() : undefined;
     const displayName: string = typeof provider.displayName === 'string' ? provider.displayName.trim() : '';
     const driverLabel: string = driver.length > 0 ? driverDisplayLabel(driver) : instanceId;
     const providerLabel: string = displayName.length > 0 ? displayName : driverLabel;
+    const supportedRuntimeModes: string[] | undefined = parseNonEmptyStrings(provider.supportedRuntimeModes);
     const hidden: string[] = hiddenModelsFor(preferences, instanceId);
     const models: RawProviderModelEntry[] | undefined = provider.models;
     if (!Array.isArray(models)) {
@@ -2130,14 +2592,14 @@ function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
         continue;
       }
       const isCustom: boolean = model.isCustom === true;
-      if (!isCustom && hidden.indexOf(slug) >= 0) {
-        continue;
-      }
+      const isHidden: boolean = !isCustom && hidden.indexOf(slug) >= 0;
       const name: string = typeof model.name === 'string' && model.name.trim().length > 0
         ? model.name.trim()
         : slug;
       const selection: ModelSelection = { instanceId: instanceId, model: slug };
       const isLegacy: boolean = model.isLegacy === true;
+      const optionDescriptors: ModelOptionDescriptor[] | undefined =
+        model.capabilities !== undefined ? parseModelOptionDescriptors(model.capabilities.optionDescriptors) : undefined;
       const option: ModelOption = {
         key: `${instanceId}:${slug}`,
         label: name,
@@ -2146,12 +2608,18 @@ function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
         providerKey: instanceId,
         providerLabel: providerLabel,
         providerDriver: driver,
+        providerIconUrl: providerIconUrl,
         selection: selection,
         isDefault: model.isDefault === true,
         isLegacy: isLegacy,
         // Legacy models stay selectable; the default picker never seeds one.
         unavailable: false,
         isUnavailable: false,
+        isFavorite: favoriteKeys.has(`${instanceId}:${slug}`),
+        isHidden: isHidden,
+        canHide: !isCustom,
+        supportedRuntimeModes: supportedRuntimeModes,
+        optionDescriptors: optionDescriptors,
       };
       out.push(option);
     }
@@ -2164,7 +2632,7 @@ function selectionIsOffered(options: ModelOption[], selection: ModelSelection): 
   for (let i: number = 0; i < options.length; i++) {
     const candidate: ModelSelection = options[i].selection;
     if (candidate.instanceId === selection.instanceId && candidate.model === selection.model) {
-      return !options[i].unavailable && !options[i].isLegacy;
+      return !options[i].unavailable && !options[i].isLegacy && options[i].isHidden !== true;
     }
   }
   return false;
@@ -2309,6 +2777,33 @@ function defaultApprovalOptions(): ApprovalOptionView[] {
   ];
 }
 
+interface GuestShareSettingsWire { guestSharingEnabled?: boolean; }
+interface GuestShareConfigWire { settings?: GuestShareSettingsWire; }
+interface GuestShareRequestWire { threadId: string; }
+
+interface ProjectCloneStartWire {
+  projectId: string;
+  title: string;
+  createdAt: string;
+  remoteUrl: string;
+  destinationPath: string;
+}
+
+interface ProjectCreateSourceWire {
+  type: string;
+  commandId: string;
+  projectId: string;
+  title: string;
+  workspaceRoot: string;
+  createWorkspaceRootIfMissing: boolean;
+  defaultModelSelection: null;
+}
+
+interface ProjectSourceReplyWire {
+  id?: string;
+  projectId?: string;
+}
+
 export class ThreadStore {
   private readonly client: RpcClient;
   private readonly threadMap: Map<string, ThreadSummary> = new Map<string, ThreadSummary>();
@@ -2328,6 +2823,7 @@ export class ThreadStore {
   private shellSubscription: RpcSubscription<ShellStreamItem> | null = null;
   private threadSubscription: RpcSubscription<ThreadStreamItem> | null = null;
   private activeThreadId: string | null = null;
+  private activeContextTokens: number = 0;
   private activeThreadStatusValue: string = 'idle';
   private activeThreadWorktreePath: string | null = null;
   private activeRunId: string | null = null;
@@ -2338,9 +2834,13 @@ export class ThreadStore {
   private hasMoreHistoryValue: boolean = false;
   private threadLoadingValue: boolean = false;
   private threadSnapshotReceived: boolean = false;
+  private guestShareState: GuestShareStateWire | null = null;
+  private guestShareSnapshotKnown: boolean = false;
+  private guestShareCreating: boolean = false;
   private threadStopSupported: boolean = false;
   private freshContextSupported: boolean = false;
   private sideChatsSupported: boolean = false;
+  private triageSupported: boolean = false;
   /** Thread ids created via forkSideChat on this connection. */
   private sideChatThreadIds: string[] = [];
   /** A stop was dispatched and the server has not settled the run yet. */
@@ -2370,6 +2870,7 @@ export class ThreadStore {
   private modelOptionsSettings: RawServerSettingsEntry | undefined = undefined;
   private serverEnvironmentLabel: string = '';
   private slashMenuCache: ProviderSlashMenuItem[] = [];
+  private slashMenuConfig: RawServerConfigEntry | undefined;
   private serverDefaultThreadEnvMode: string = '';
   private serverNewWorktreesStartFromOrigin: boolean = true;
   private shellLaunchThreadHints: Map<string, RawShellThread> = new Map<string, RawShellThread>();
@@ -2398,12 +2899,17 @@ export class ThreadStore {
   private optimisticUserIds: string[] = [];
   /** The branch the thread works on, read from the thread projection. */
   private activeThreadBranchValue: string = '';
+  /** Session-reported model options from providerThreads nativeMetadata (iOS reportedSelection). */
+  private activeReportedModelSelection: ModelSelection | null = null;
   /** The number of runs this thread has run. */
   private activeThreadTurnCountValue: number = 0;
   /** True while an older history page is loading, so the UI can show it. */
   private historyLoadingValue: boolean = false;
 
-  constructor(client: RpcClient, api?: EnvironmentApi) {
+  private readonly notificationEnvironmentId: string;
+
+  constructor(client: RpcClient, api?: EnvironmentApi, notificationEnvironmentId: string = '') {
+    this.notificationEnvironmentId = notificationEnvironmentId;
     this.client = client;
     this.api = api;
   }
@@ -2774,6 +3280,8 @@ export class ThreadStore {
     this.historyCursorValue = null;
     this.hasMoreHistoryValue = false;
     this.threadSnapshotReceived = false;
+    this.guestShareState = null;
+    this.guestShareSnapshotKnown = false;
     this.threadLoadingValue = true;
     this.emitMessagesChanged();
     // Opening clears Done/unread on the list (iOS thread.visit with opened:true).
@@ -2814,6 +3322,64 @@ export class ThreadStore {
     });
   }
 
+  /** Ephemeral live shell data only: not added to ThreadSummary or durable RecentThreads. */
+  private requireGuestShareOwner(threadId: string, generation: number): void {
+    if (this.closed || this.openGeneration !== generation || this.activeThreadId !== threadId ||
+      !this.threadSnapshotReceived || !this.guestShareSnapshotKnown) {
+      throw new Error('The original thread is no longer available.');
+    }
+  }
+
+  private async checkGuestShare(threadId: string, generation: number): Promise<GuestShareReview> {
+    this.requireGuestShareOwner(threadId, generation);
+    const api: EnvironmentApi | undefined = this.api;
+    if (api === undefined) throw new Error('This connection cannot check guest link permissions.');
+    const session: GuestShareSessionWire = (await api.guestShareSessionState()) as GuestShareSessionWire;
+    this.requireGuestShareOwner(threadId, generation);
+    if (!guestShareCanManage(session)) throw new Error('This connection cannot create guest links.');
+    const config: GuestShareConfigWire = (await this.client.request(METHOD_GET_CONFIG, EMPTY_PAYLOAD)) as GuestShareConfigWire;
+    this.requireGuestShareOwner(threadId, generation);
+    if (config.settings?.guestSharingEnabled !== true) throw new Error('Guest links are off on this Desktop.');
+    const conn: GuestShareConnectWire = (await api.guestShareLinkState()) as GuestShareConnectWire;
+    this.requireGuestShareOwner(threadId, generation);
+    const hostname: string = guestShareTunnel(conn);
+    if (hostname.length === 0) throw new Error('Guest links need a managed T3 Connect tunnel.');
+    return guestShareReview(hostname, this.guestShareState, Date.now());
+  }
+
+  async reviewGuestShare(threadId: string): Promise<GuestShareReview> {
+    return await this.checkGuestShare(threadId, this.openGeneration);
+  }
+
+  async createGuestShare(threadId: string, reviewedHostname: string, reviewedActive: boolean): Promise<string> {
+    const generation: number = this.openGeneration;
+    if (this.guestShareCreating) throw new Error('Creation is already in progress.');
+    this.guestShareCreating = true;
+    try {
+      const review: GuestShareReview = await this.checkGuestShare(threadId, generation);
+      this.requireGuestShareOwner(threadId, generation);
+      if (review.pending || review.hostname !== reviewedHostname || review.active !== reviewedActive) {
+        throw new Error('Guest sharing changed. Review this thread before trying again.');
+      }
+      const input: GuestShareRequestWire = { threadId: threadId };
+      const result: GuestShareResultWire = (await this.client.request('guestShare.create', input)) as GuestShareResultWire;
+      this.requireGuestShareOwner(threadId, generation);
+      const invite: string = validateGuestInvite(result, review.hostname, Date.now());
+      if (invite.length === 0) throw new Error('The Desktop did not return a verified guest invite.');
+      this.guestShareState = guestShareReviewState(result.share);
+      return invite;
+    } finally {
+      this.guestShareCreating = false;
+    }
+  }
+
+  /** Ephemeral live shell data only: not added to ThreadSummary or durable RecentThreads. */
+  currentBackgroundWork(): BackgroundWorkItem[] {
+    const ownerThreadId: string | null = this.activeThreadId;
+    if (this.closed || ownerThreadId === null) return [];
+    return toBackgroundWork(this.shellLaunchThreadHints.get(ownerThreadId)?.pendingBackgroundTasks);
+  }
+
   currentThreadId(): string | null {
     return this.activeThreadId;
   }
@@ -2848,6 +3414,7 @@ export class ThreadStore {
     this.checkpointMap.clear();
     this.queuePausedValue = false;
     this.activeThreadBranchValue = '';
+    this.activeReportedModelSelection = null;
     this.activeThreadTurnCountValue = 0;
     this.historyLoadingValue = false;
   }
@@ -3032,6 +3599,14 @@ export class ThreadStore {
     return toModelSelection(hint.modelSelection);
   }
 
+  /**
+   * iOS reportedModelSelection: options the active provider thread last reported.
+   * Composer uses these to fill trait gaps the picker left unset.
+   */
+  reportedModelSelectionForActiveThread(): ModelSelection | null {
+    return this.activeReportedModelSelection;
+  }
+
   /** The runtime mode a fresh thread starts with; the last thread's mode or the default. */
   launchRuntimeMode(): string {
     return this.defaultRuntimeMode;
@@ -3122,9 +3697,11 @@ export class ThreadStore {
     this.threadStopSupported = config.environment?.capabilities?.threadStop === true;
     this.freshContextSupported = config.environment?.capabilities?.freshContext === true;
     this.sideChatsSupported = config.environment?.capabilities?.sideChats === true;
+    this.triageSupported = config.environment?.capabilities?.triage === true;
     const envLabel: string = config.environment !== undefined ? trimmedText(config.environment.label) : '';
     this.serverEnvironmentLabel = envLabel;
     this.slashMenuCache = buildSlashMenuItems(config);
+    this.slashMenuConfig = config;
     this.modelOptionsSettings = config.settings;
     this.serverDefaultThreadEnvMode = normalizeThreadEnvMode(
       config.settings !== undefined ? config.settings.defaultThreadEnvMode : undefined,
@@ -3166,7 +3743,26 @@ export class ThreadStore {
    * Skills + slash commands for the composer Skills panel.
    * When providerInstanceId is set, prefer that provider's rows but keep built-ins.
    */
-  slashMenuItems(providerInstanceId?: string): ProviderSlashMenuItem[] {
+  /** Read-scoped on the already paired Desktop. No secret reload or model refresh flags. */
+  async refreshThreadSlashMenu(instanceId: string, cwd: string): Promise<ProviderSlashMenuItem[] | null> {
+    if (this.closed || instanceId.length === 0 || cwd.length === 0) {
+      return null;
+    }
+    const request: ProviderWorkspaceRefreshInput = { instanceId: instanceId, cwd: cwd };
+    const raw: object = await this.client.request('server.refreshProviders', request);
+    if (this.closed) {
+      return null;
+    }
+    const config: RawServerConfigEntry = raw as RawServerConfigEntry;
+    const providers: RawProviderEntry[] | undefined = config.providers;
+    if (!Array.isArray(providers) || !providers.some((provider: RawProviderEntry): boolean =>
+      trimmedText(provider.instanceId) === instanceId)) {
+      return null;
+    }
+    return buildSlashMenuItems(config, instanceId, cwd);
+  }
+
+  slashMenuItems(providerInstanceId?: string, cwd?: string): ProviderSlashMenuItem[] {
     if (!this.modelOptionsLoaded) {
       return [];
     }
@@ -3174,14 +3770,10 @@ export class ThreadStore {
     if (target.length === 0) {
       return this.slashMenuCache.slice();
     }
-    const out: ProviderSlashMenuItem[] = [];
-    for (let i: number = 0; i < this.slashMenuCache.length; i++) {
-      const item: ProviderSlashMenuItem = this.slashMenuCache[i];
-      if (item.providerInstanceId.length === 0 || item.providerInstanceId === target) {
-        out.push(item);
-      }
+    if (this.slashMenuConfig === undefined) {
+      return [];
     }
-    return out;
+    return buildSlashMenuItems(this.slashMenuConfig, target, cwd ?? '');
   }
 
   /**
@@ -3205,12 +3797,12 @@ export class ThreadStore {
       return sticky;
     }
     for (let i: number = 0; i < options.length; i++) {
-      if (options[i].isDefault && !options[i].unavailable && !options[i].isLegacy) {
+      if (options[i].isDefault && !options[i].unavailable && !options[i].isLegacy && options[i].isHidden !== true) {
         return options[i].selection;
       }
     }
     for (let i: number = 0; i < options.length; i++) {
-      if (!options[i].unavailable && !options[i].isLegacy) {
+      if (!options[i].unavailable && !options[i].isLegacy && options[i].isHidden !== true) {
         return options[i].selection;
       }
     }
@@ -3290,10 +3882,81 @@ export class ThreadStore {
     }
   }
 
+  observeProjectClone(
+    projectId: string, onUpdate: (update: ProjectCloneUpdate) => void,
+  ): () => void {
+    if (this.closed) return (): void => {};
+    const sub: RpcSubscription<ProjectCloneStatusRow[]> =
+      this.client.subscribe<ProjectCloneStatusRow[]>('subscribeProjectClones', EMPTY_PAYLOAD);
+    let watching: boolean = true;
+    const close: () => void = (): void => {
+      if (!watching) return;
+      watching = false;
+      sub.interrupt();
+    };
+    sub.onChunk((rows: ProjectCloneStatusRow[]): void => {
+      if (!watching || this.closed || !Array.isArray(rows)) return;
+      const update: ProjectCloneUpdate | null = projectCloneUpdateFor(rows, projectId);
+      if (update === null) return;
+      onUpdate(update);
+      if (update.phase !== 'running') close();
+    });
+    sub.done.then((): void => {
+      if (!watching || this.closed) return;
+      watching = false;
+      onUpdate({ phase: 'unavailable', percent: -1 });
+    }).catch((): void => {
+      if (!watching || this.closed) return;
+      watching = false;
+      onUpdate({ phase: 'unavailable', percent: -1 });
+    });
+    return close;
+  }
+
+  /** Add or start a clone only on this owner's authenticated Desktop socket. */
+  async addProjectSource(input: ProjectSourceInput): Promise<ProjectSourceResult> {
+    if (this.closed) throw new Error('The connection has closed.');
+    const problem: string = projectSourceProblem(input);
+    if (problem.length > 0) throw new Error(problem);
+    const workspaceRoot: string = projectSourcePath(input.path);
+    const projectId: string = randomUuidV4();
+    const title: string = projectSourceTitle(workspaceRoot);
+    if (input.mode === 'clone') {
+      const payload: ProjectCloneStartWire = {
+        projectId: projectId,
+        title: title,
+        createdAt: new Date().toISOString(),
+        remoteUrl: projectSourceRemote(input.remoteUrl),
+        destinationPath: workspaceRoot,
+      };
+      const result: ProjectSourceReplyWire =
+        (await this.client.request('projectClone.start', payload)) as ProjectSourceReplyWire;
+      if (result.projectId !== projectId) throw new Error('The clone was not confirmed by this Desktop.');
+      return { projectId: projectId, cloneStarted: true };
+    }
+    const mutation: ProjectCreateSourceWire = {
+      type: 'project.create',
+      commandId: randomUuidV4(),
+      projectId: projectId,
+      title: title,
+      workspaceRoot: workspaceRoot,
+      createWorkspaceRootIfMissing: input.mode === 'create',
+      defaultModelSelection: null,
+    };
+    const result: ProjectSourceReplyWire =
+      (await this.client.request('projects.mutate', mutation)) as ProjectSourceReplyWire;
+    if (result.id !== projectId) throw new Error('The project was not confirmed by this Desktop.');
+    return { projectId: projectId, cloneStarted: false };
+  }
+
   /**
    * The server's "no project" scratch project, created on first use. Its shell row
    * arrives with the next delta; a local hint keeps the draft openable meanwhile.
    */
+  supportsTriage(): boolean {
+    return !this.closed && this.triageSupported;
+  }
+
   async ensureScratchProject(): Promise<string> {
     if (this.closed) {
       throw new Error('The thread store is closed');
@@ -3309,6 +3972,160 @@ export class ThreadStore {
       this.shellLaunchProjects.set(projectId, hint);
     }
     return projectId;
+  }
+
+  /**
+   * iOS ThreadSettingsSheet toggleFavorite → server.updateSettings setModelFavorites.
+   * Optimistically flips the cached catalog so the star updates before the next getConfig.
+   */
+  async toggleModelFavorite(provider: string, model: string, favorite: boolean): Promise<void> {
+    const instanceId: string = provider.trim();
+    const slug: string = model.trim();
+    if (instanceId.length === 0 || slug.length === 0) {
+      return;
+    }
+    const key: string = `${instanceId}:${slug}`;
+    // Optimistic: rebuild the matching cache row so ArkTS sees a fresh object.
+    const rebuilt: ModelOption[] = [];
+    for (let i: number = 0; i < this.modelOptionsCache.length; i++) {
+      const row: ModelOption = this.modelOptionsCache[i];
+      if (row.key === key) {
+        const copy: ModelOption = {
+          key: row.key,
+          label: row.label,
+          subtitle: row.subtitle,
+          provider: row.provider,
+          providerKey: row.providerKey,
+          providerLabel: row.providerLabel,
+          providerDriver: row.providerDriver,
+          providerIconUrl: row.providerIconUrl,
+          selection: row.selection,
+          isDefault: row.isDefault,
+          isLegacy: row.isLegacy,
+          unavailable: row.unavailable,
+          isUnavailable: row.isUnavailable,
+          isFavorite: favorite,
+          isHidden: row.isHidden,
+          canHide: row.canHide,
+          supportedRuntimeModes: row.supportedRuntimeModes,
+          optionDescriptors: row.optionDescriptors,
+        };
+        rebuilt.push(copy);
+      } else {
+        rebuilt.push(row);
+      }
+    }
+    this.modelOptionsCache = rebuilt;
+    if (this.modelOptionsSettings !== undefined) {
+      const prev: RawModelFavoriteEntry[] =
+        this.modelOptionsSettings.favorites !== undefined && this.modelOptionsSettings.favorites !== null
+          ? this.modelOptionsSettings.favorites.slice()
+          : [];
+      const next: RawModelFavoriteEntry[] = [];
+      for (let i: number = 0; i < prev.length; i++) {
+        const fav: RawModelFavoriteEntry = prev[i];
+        const p: string = typeof fav.provider === 'string' ? fav.provider : '';
+        const m: string = typeof fav.model === 'string' ? fav.model : '';
+        if (!(p === instanceId && m === slug)) {
+          next.push(fav);
+        }
+      }
+      if (favorite) {
+        next.push({ provider: instanceId, model: slug });
+      }
+      this.modelOptionsSettings.favorites = next;
+    }
+    // Matches contracts ServerSettingsPatch.setModelFavorites.
+    const favoriteEntry: ModelFavoriteToggleEntry = {
+      provider: instanceId,
+      model: slug,
+      favorite: favorite,
+    };
+    const favorites: ModelFavoriteToggleEntry[] = [favoriteEntry];
+    const patchObject: ModelFavoriteSettingsPatch = {
+      setModelFavorites: favorites,
+    };
+    const payload: UpdateSettingsRpcPayload = {
+      patch: patchObject,
+    };
+    await this.client.request('server.updateSettings', payload);
+  }
+
+  /**
+   * iOS ThreadSettingsSheet toggleHidden -> server.updateSettings setModelsHidden.
+   */
+  async toggleModelHidden(provider: string, model: string, hidden: boolean): Promise<void> {
+    const instanceId: string = provider.trim();
+    const slug: string = model.trim();
+    if (instanceId.length === 0 || slug.length === 0) {
+      return;
+    }
+    const key: string = `${instanceId}:${slug}`;
+    const rebuilt: ModelOption[] = [];
+    for (let i: number = 0; i < this.modelOptionsCache.length; i++) {
+      const row: ModelOption = this.modelOptionsCache[i];
+      if (row.key === key) {
+        const copy: ModelOption = {
+          key: row.key,
+          label: row.label,
+          subtitle: row.subtitle,
+          provider: row.provider,
+          providerKey: row.providerKey,
+          providerLabel: row.providerLabel,
+          providerDriver: row.providerDriver,
+          providerIconUrl: row.providerIconUrl,
+          selection: row.selection,
+          isDefault: row.isDefault,
+          isLegacy: row.isLegacy,
+          unavailable: row.unavailable,
+          isUnavailable: row.isUnavailable,
+          isFavorite: row.isFavorite,
+          isHidden: hidden,
+          canHide: row.canHide,
+          supportedRuntimeModes: row.supportedRuntimeModes,
+          optionDescriptors: row.optionDescriptors,
+        };
+        rebuilt.push(copy);
+      } else {
+        rebuilt.push(row);
+      }
+    }
+    this.modelOptionsCache = rebuilt;
+    if (this.modelOptionsSettings !== undefined) {
+      const prefs: Record<string, RawModelPreferencesEntry> =
+        this.modelOptionsSettings.providerModelPreferences !== undefined &&
+        this.modelOptionsSettings.providerModelPreferences !== null
+          ? this.modelOptionsSettings.providerModelPreferences
+          : {};
+      const currentPref: RawModelPreferencesEntry = prefs[instanceId] !== undefined ? prefs[instanceId] : {};
+      const prevHidden: string[] = Array.isArray(currentPref.hiddenModels) ? currentPref.hiddenModels.slice() : [];
+      const nextHidden: string[] = [];
+      for (let i: number = 0; i < prevHidden.length; i++) {
+        if (prevHidden[i] !== slug) {
+          nextHidden.push(prevHidden[i]);
+        }
+      }
+      if (hidden) {
+        nextHidden.push(slug);
+      }
+      prefs[instanceId] = {
+        hiddenModels: nextHidden,
+        modelOrder: currentPref.modelOrder,
+      };
+      this.modelOptionsSettings.providerModelPreferences = prefs;
+    }
+    const hiddenEntry: ModelHiddenToggleEntry = {
+      provider: instanceId,
+      model: slug,
+      hidden: hidden,
+    };
+    const patchObject: ModelHiddenSettingsPatch = {
+      setModelsHidden: [hiddenEntry],
+    };
+    const payload: UpdateHiddenSettingsRpcPayload = {
+      patch: patchObject,
+    };
+    await this.client.request('server.updateSettings', payload);
   }
 
   /** Switches the model of an existing thread; the server owns the change. */
@@ -3560,6 +4377,10 @@ export class ThreadStore {
     });
     out.sort((a: ThreadSummary, b: ThreadSummary) => compareIsoDesc(a.updatedAt, b.updatedAt));
     return out;
+  }
+
+  activeContextUsedTokens(): number {
+    return this.activeContextTokens;
   }
 
   messages(): ThreadMessage[] {
@@ -4500,11 +5321,27 @@ export class ThreadStore {
       this.archivedThreadMap.set(summary.id, summary);
       return removed;
     }
+    const previous: ThreadSummary | undefined = this.threadMap.get(summary.id);
     this.archivedThreadMap.delete(summary.id);
     this.threadMap.set(summary.id, summary);
     if (this.activeThreadId === summary.id && this.activeRunId === null) {
       // The live run owns the status while it works; the list row only fills the gaps.
       this.activeThreadStatusValue = normalizeThreadDisplayStatus(summary.status);
+    }
+    if (this.shellSynchronizedValue && previous !== undefined) {
+      const requestPhase: AgentAlertPhase | null = requestAlertPhase(summary.pendingRuntimeRequestKind);
+      if (requestPhase !== null && summary.pendingRuntimeRequestCreatedAt.length > 0 &&
+        (summary.pendingRuntimeRequestKind !== previous.pendingRuntimeRequestKind ||
+          summary.pendingRuntimeRequestCreatedAt !== previous.pendingRuntimeRequestCreatedAt)) {
+        notifyAgentAlertIfBackgrounded(summary.id, summary.title, requestPhase,
+          requestPhase === 'waiting_for_input' ? 'Agent needs your input' : 'Agent needs approval',
+          this.notificationEnvironmentId, summary.pendingRuntimeRequestCreatedAt);
+      }
+      if (summary.latestRunId.length > 0 && previous.latestRunId === summary.latestRunId &&
+        isWorkingRunStatus(previous.runtimeStatus)) {
+        notifyRunCompletedIfBackgrounded(summary.id, summary.title, summary.runtimeStatus,
+          summary.projectTitle, this.notificationEnvironmentId, summary.latestRunId);
+      }
     }
     return true;
   }
@@ -4682,6 +5519,10 @@ export class ThreadStore {
       this.hasMoreHistoryValue = projection.hasMoreHistory;
     }
 
+    const snapshotThread: RawAppThread | undefined = projection.thread;
+    this.guestShareSnapshotKnown = snapshotThread !== undefined && snapshotThread.id === this.activeThreadId &&
+      (snapshotThread.deletedAt === undefined || snapshotThread.deletedAt === null);
+    this.guestShareState = this.guestShareSnapshotKnown ? guestShareReviewState(snapshotThread?.guestShare) : null;
     if (projection.thread !== undefined && typeof projection.thread.status === 'string') {
       this.activeThreadStatusValue = normalizeThreadDisplayStatus(projection.thread.status);
     }
@@ -4691,6 +5532,7 @@ export class ThreadStore {
     this.activeThreadBranchValue = typeof projection.thread?.branch === 'string'
       ? projection.thread.branch
       : '';
+    this.activeReportedModelSelection = deriveReportedModelSelection(projection);
     this.activeRunId = null;
     this.activeTurnRunId = null;
     this.runMap.clear();
@@ -4877,6 +5719,47 @@ export class ThreadStore {
       }
     }
     this.optimisticUserIds = stillOptimistic;
+
+    // Extract active provider thread context token usage (iOS compactBeforeSendTokens).
+    let usedTokens: number = 0;
+    const activePtId: string = projection.thread !== undefined && typeof projection.thread.activeProviderThreadId === 'string'
+      ? projection.thread.activeProviderThreadId
+      : '';
+    if (Array.isArray(projection.providerThreads)) {
+      for (let i: number = 0; i < projection.providerThreads.length; i++) {
+        const pt: RawProviderThread = projection.providerThreads[i];
+        const cu: RawProviderContextUsage | null | undefined = pt.contextUsage;
+        if (cu !== undefined && cu !== null && typeof cu.usedTokens === 'number' && cu.usedTokens > 0) {
+          if (activePtId.length > 0 && pt.id === activePtId) {
+            usedTokens = cu.usedTokens;
+            break;
+          }
+          if (cu.usedTokens > usedTokens) {
+            usedTokens = cu.usedTokens;
+          }
+        }
+      }
+    }
+    this.activeContextTokens = usedTokens;
+
+    // Stably sort messageOrder chronologically by createdAt so older rawMessages
+    // outside the visibleTurnItems tail window never get appended after newer messages.
+    const indexById: Map<string, number> = new Map<string, number>();
+    for (let i: number = 0; i < this.messageOrder.length; i++) {
+      indexById.set(this.messageOrder[i], i);
+    }
+    this.messageOrder.sort((aId: string, bId: string): number => {
+      const aMsg: ThreadMessage | undefined = this.messageMap.get(aId);
+      const bMsg: ThreadMessage | undefined = this.messageMap.get(bId);
+      const aTs: number = aMsg !== undefined && aMsg.createdAt.length > 0 ? Date.parse(aMsg.createdAt) : NaN;
+      const bTs: number = bMsg !== undefined && bMsg.createdAt.length > 0 ? Date.parse(bMsg.createdAt) : NaN;
+      if (!isNaN(aTs) && !isNaN(bTs) && aTs !== bTs) {
+        return aTs - bTs;
+      }
+      const aIdx: number = indexById.get(aId) ?? 0;
+      const bIdx: number = indexById.get(bId) ?? 0;
+      return aIdx - bIdx;
+    });
   }
 
   private applyThreadEvent(event: RawDomainEvent): boolean {
@@ -4890,6 +5773,15 @@ export class ThreadStore {
     const eventType: string = typeof event.type === 'string' ? event.type : '';
     const occurredAt: string = typeof event.occurredAt === 'string' ? event.occurredAt : '';
     if (event.payload === undefined) {
+      return false;
+    }
+    if (eventType === 'thread.guest-share-updated') {
+      const updated: RawAppThread = event.payload as RawAppThread;
+      if (this.activeThreadId !== null && updated.id === this.activeThreadId) {
+        this.guestShareState = guestShareReviewState(updated.guestShare);
+        this.guestShareSnapshotKnown = updated.deletedAt === undefined || updated.deletedAt === null;
+        return true;
+      }
       return false;
     }
     if (eventType === 'message.updated') {
@@ -5059,6 +5951,8 @@ export class ThreadStore {
       return false;
     }
     if (eventType === 'thread.deleted') {
+      this.guestShareState = null;
+      this.guestShareSnapshotKnown = false;
       this.activeThreadStatusValue = 'deleted';
       this.activeRunId = null;
       this.activeTurnRunId = null;
@@ -5067,6 +5961,45 @@ export class ThreadStore {
       return true;
     }
     return false;
+  }
+
+  private resolveActiveThreadTitle(): string {
+    if (this.activeThreadId === null || this.activeThreadId.length === 0) {
+      return 'T3 Code';
+    }
+    return this.resolveThreadNotifyTitle(this.activeThreadId);
+  }
+
+  /** Title for completion alerts; falls back across active + archived lists. */
+  private resolveThreadNotifyTitle(threadId: string): string {
+    if (threadId.length === 0) {
+      return 'T3 Code';
+    }
+    const listed: ThreadSummary | undefined = this.threadMap.get(threadId);
+    if (listed !== undefined && listed.title.trim().length > 0) {
+      return listed.title;
+    }
+    const archived: ThreadSummary | undefined = this.archivedThreadMap.get(threadId);
+    if (archived !== undefined && archived.title.trim().length > 0) {
+      return archived.title;
+    }
+    return 'T3 Code';
+  }
+
+  /** Project title for iOS-aligned `Done: {project}` completion bodies. */
+  private resolveThreadNotifyProject(threadId: string): string {
+    if (threadId.length === 0) {
+      return '';
+    }
+    const listed: ThreadSummary | undefined = this.threadMap.get(threadId);
+    if (listed !== undefined && listed.projectTitle.trim().length > 0) {
+      return listed.projectTitle;
+    }
+    const archived: ThreadSummary | undefined = this.archivedThreadMap.get(threadId);
+    if (archived !== undefined && archived.projectTitle.trim().length > 0) {
+      return archived.projectTitle;
+    }
+    return '';
   }
 
   /** True while a queued run waits for the user to release the queue. */

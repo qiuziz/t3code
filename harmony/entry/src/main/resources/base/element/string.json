@@ -15,6 +15,10 @@
     {
       "name": "microphone_reason",
       "value": "Record voice input for dictation"
+    },
+    {
+      "name": "shortcut_new_task",
+      "value": "New Task"
     }
   ]
 }

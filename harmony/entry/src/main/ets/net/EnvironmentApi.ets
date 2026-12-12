@@ -212,6 +212,38 @@ export class EnvironmentApi {
     return headers;
   }
 
+  async pairedSessionState(): Promise<object> {
+    const url: string = endpointUrl(this.env.httpBaseUrl, '/api/auth/session');
+    const headers: Record<string, string> = this.authGetHeaders();
+    if (this.env.tokenType.toLowerCase() === 'dpop') {
+      const signer = this.env.dpop;
+      if (signer === undefined) throw new Error('This connection cannot verify session permissions.');
+      headers['authorization'] = `DPoP ${this.env.accessToken}`;
+      headers['dpop'] = await signer.createProof({ method: 'GET', url: url, accessToken: this.env.accessToken });
+    }
+    return await this.http.getJson(url, headers);
+  }
+
+  async guestShareSessionState(): Promise<object> {
+    return await this.http.getJson(endpointUrl(this.env.httpBaseUrl, '/api/auth/session'), this.authGetHeaders());
+  }
+
+  async triageSessionState(): Promise<object> {
+    const url: string = endpointUrl(this.env.httpBaseUrl, '/api/auth/session');
+    const headers: Record<string, string> = this.authGetHeaders();
+    if (this.env.tokenType.toLowerCase() === 'dpop') {
+      const signer = this.env.dpop;
+      if (signer === undefined) throw new Error('This connection cannot check triage permissions.');
+      headers['authorization'] = `DPoP ${this.env.accessToken}`;
+      headers['dpop'] = await signer.createProof({ method: 'GET', url: url, accessToken: this.env.accessToken });
+    }
+    return await this.http.getJson(url, headers);
+  }
+
+  async guestShareLinkState(): Promise<object> {
+    return await this.http.getJson(endpointUrl(this.env.httpBaseUrl, '/api/connect/link-state'), this.authGetHeaders());
+  }
+
   /**
    * The shell seed. Both trims are sent because the untrimmed snapshot for a busy account is
    * several MB and the device cannot hold it; trimmed it is ~185 KB and lists the newest
@@ -271,7 +303,10 @@ export class EnvironmentApi {
     return await this.http.getJson(url, this.authGetHeaders());
   }
 
-  /** Bound for a later milestone; no caller reaches it yet. */
+  /**
+   * First-page (and caller-paged) unified diff for a change request.
+   * Harmony PR Files tab uses this when `pullRequests.detail` omits file entries.
+   */
   async pullRequestDiff(body: object): Promise<object> {
     const url: string = endpointUrl(this.env.httpBaseUrl, '/api/pull-requests/diff');
     return await this.http.postJson(url, this.authHeaders(), body);

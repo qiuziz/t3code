@@ -21,6 +21,7 @@ export const PROVIDER_ICON_BY_DRIVER: Map<string, ProviderIconSpec> = new Map<st
   ['opencode', { key: 'opencode', tintsIcon: true, accent: '' }],
   ['pi', { key: 'pi', tintsIcon: true, accent: '' }],
   ['antigravity', { key: 'antigravity', tintsIcon: false, accent: '#5b87bf' }],
+  ['acpRegistry', { key: 'acpRegistry', tintsIcon: true, accent: '' }],
 ]);
 
 /**
@@ -69,6 +70,9 @@ export function resolveProviderIconKey(driverOrLabel: string): string {
   if (lower.indexOf('fx') >= 0) {
     return 'fx';
   }
+  if (lower === 'acpregistry' || lower.indexOf('acp') >= 0) {
+    return 'acpRegistry';
+  }
   return 'default';
 }
 
@@ -103,7 +107,24 @@ export function providerIconResource(key: string): Resource {
       return $r('app.media.t3_provider_pi');
     case 'antigravity':
       return $r('app.media.t3_provider_antigravity');
+    case 'acpRegistry':
+      return $r('app.media.t3_provider_acpRegistry');
     default:
       return $r('app.media.t3_provider_default');
   }
+}
+
+/**
+ * Mirrors packages/contracts/src/acpRegistry.ts resolveOfficialAcpRegistryIconUrl.
+ * Only permits official https://cdn.agentclientprotocol.com/ icon URLs.
+ */
+export function resolveOfficialAcpRegistryIconUrl(raw: string | undefined | null): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  const trimmed: string = raw.trim();
+  if (!trimmed.startsWith('https://cdn.agentclientprotocol.com/')) {
+    return '';
+  }
+  return trimmed;
 }

@@ -149,19 +149,18 @@ export class PairingAuth {
   /** Returns null when the saved credential is expired or its DPoP key cannot be restored. */
   async resume(): Promise<PairedEnvironment | null> {
     const credential: StoredCredential | null = await this.store.load();
-    if (credential === null) {
-      return null;
-    }
+    return credential === null ? null : await this.restoreCredential(credential);
+  }
+
+  private async restoreCredential(credential: StoredCredential): Promise<PairedEnvironment | null> {
     if (credential.expiresAtMs <= Date.now()) {
       return null;
     }
-    // Re-save so a legacy single-credential preference migrates into the multi-env list.
-    await this.store.save(credential);
     const isDpopBound: boolean = credential.tokenType.toLowerCase() === 'dpop';
     let signer: DpopSigner | undefined = undefined;
     if (isDpopBound) {
       try {
-        signer = await DpopSigner.loadOrCreate(this.store);
+        signer = await DpopSigner.loadOrCreate(credential.dpopPrivateJwk);
       } catch (_caught) {
         return null;
       }
@@ -216,13 +215,32 @@ export class PairingAuth {
     return await this.store.list();
   }
 
-  /** Switch the active saved credential and rebuild a PairedEnvironment (same as resume). */
+  /** Validate the exact credential without changing the active selection. */
+  async restoreSaved(environmentId: string): Promise<PairedEnvironment | null> {
+    const credentials: StoredCredential[] = await this.store.list();
+    for (let i: number = 0; i < credentials.length; i++) {
+      if (credentials[i].environmentId === environmentId) {
+        return await this.restoreCredential(credentials[i]);
+      }
+    }
+    return null;
+  }
+
+  async activateSaved(environmentId: string): Promise<boolean> {
+    return (await this.store.setActive(environmentId)) !== null;
+  }
+
   async resumeSaved(environmentId: string): Promise<PairedEnvironment | null> {
-    const selected: StoredCredential | null = await this.store.setActive(environmentId);
-    if (selected === null) {
+    const env: PairedEnvironment | null = await this.restoreSaved(environmentId);
+    if (env === null || !(await this.activateSaved(environmentId))) {
       return null;
     }
-    return await this.resume();
+    return env;
+  }
+
+  /** Remove a saved credential from local storage. */
+  async removeSaved(environmentId: string): Promise<void> {
+    await this.store.remove(environmentId);
   }
 
 }

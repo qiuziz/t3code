@@ -1,10 +1,28 @@
+import { writeWidgetAgentCount } from '../widget/WidgetSnapshot';
+import { WorkspaceCommandPalette } from './components/WorkspaceCommandPalette';
+import { WorkspaceCommand, workspaceCommandById } from './components/WorkspaceCommands';
+import { KeyCode } from '@kit.InputKit';
+import { PENDING_NEW_TASK_SHORTCUT_KEY, newTaskShortcutPending } from '../model/LauncherShortcut';
+import { decodePendingThreadPromptLink, exactPromptLinkTarget, PENDING_THREAD_PROMPT_LINK_KEY,
+  ThreadPromptLink } from '../model/ThreadPromptLink';
+import { registerIncomingShareTarget } from '../model/IncomingShare';
+import { ThreadPromptLinkReview } from './ThreadPromptLinkReview';
+import { ProjectCloneUpdate, ProjectSourceInput, ProjectSourceResult } from './components/ProjectSourceModel';
+import { scheduledTaskWriteAllowed, ScheduledTaskEditSession } from '../model/ScheduledTaskEdit';
+import { GuestShareReview } from './components/GuestShareModel';
+import { APP_DISPLAY_LANGUAGE_KEY, AppDisplayLanguage, appText } from '../model/AppLanguage';
+import { AppLanguageStore } from '../state/AppLanguageStore';
+import { BackgroundWorkItem } from './components/BackgroundWorkModel';
+import { CompactShelfReturnState } from './components/CompactShelfReturnState';
 import { IosTheme } from './components/IosTheme';
 import {
   applyAppearanceTokens,
   applyApplicationColorMode,
+  installAppearancePreferencePersistence,
   readStoredColorScheme,
 } from './components/AppearancePrefs';
-import { display, KeyboardAvoidMode } from '@kit.ArkUI';
+import { installShelfPreferencePersistence } from './components/ShelfPrefs';
+import { curves, display, KeyboardAvoidMode } from '@kit.ArkUI';
 import { EnvironmentApi } from '../net/EnvironmentApi';
 import { randomUuidV4 } from '../net/Crypto';
 import { common } from '@kit.AbilityKit';
@@ -28,6 +46,7 @@ import {
   PendingRuntimeRequestView,
   ProjectScriptSummary,
   ProjectSummary,
+  ProviderSlashMenuItem,
   ProposedPlanView,
   QueuedRunView,
   SendMessageMode,
@@ -41,7 +60,7 @@ import {
 import { RecentThreads, RecentThreadSnapshot, RECENT_THREADS_SCHEMA_VERSION } from '../state/RecentThreads';
 import { DiffStore } from '../state/DiffStore';
 import { ThreadHeaderStore } from '../state/ThreadHeaderStore';
-import { FilesStore, resolveAssetUrl } from '../state/FilesStore';
+import { FilesConnectionRef, FilesStore, resolveAssetUrl } from '../state/FilesStore';
 import { TerminalOutputStore } from '../state/TerminalOutputStore';
 import { PtyTerminalSessionInfo, PtyTerminalStore } from '../state/PtyTerminalStore';
 import { UnsentDraftsStore, UnsentTaskDraft } from '../state/UnsentDraftsStore';
@@ -53,12 +72,15 @@ import {
 } from '../state/AttachmentUploadStore';
 import { UsageStore } from '../state/UsageStore';
 import { PullRequestEntryView, PullRequestsStore } from '../state/PullRequestsStore';
+import { IssueEntryView, IssuesStore } from '../state/IssuesStore';
 import { ConnectionPhase, formatErrorMessage, isThreadActiveStatus } from '../model/ViewModels';
 import { ComposerFollowUpBehavior } from './components/ComposerActionButton';
 import { ComposerContextChipItem } from './components/ComposerContextChips';
 import {
   ModelOptionItem,
   ModelSelectionPayload,
+  ProviderOptionChoice,
+  ProviderOptionDescriptor,
   ProviderOptionSelection,
 } from './components/ComposerModelControl';
 import { ComposerSlashItem } from './components/ComposerSlashSheet';
@@ -74,11 +96,20 @@ import { UsageView } from './UsageView';
 import { SettingsView } from './SettingsView';
 import { SavedEnvironmentSummary } from './SettingsModel';
 import { getCachedPushRegistrationSnapshot } from '../push/PushRegistration';
+import { NotificationRoute, parseNotificationRoute } from '../push/NotificationRoute';
 import { StoredCredential } from '../auth/CredentialStore';
 import { PullRequestProjectOption, PullRequestsView } from './PullRequestsView';
+import { IssuesView } from './IssuesView';
+import { WorkflowsReadView } from './WorkflowsReadView';
 import { WorkspaceTabsBar } from './components/WorkspaceTabsBar';
+import { WORKSPACE_NAVIGATION_PREFS_KEY, WORKSPACE_NAVIGATION_DEFAULTS,
+  resolveWorkspaceStartTab } from './components/WorkspaceNavigationPrefs';
 import { sweepStalePdfPreviewCacheOnce } from './components/PdfPreviewDownload';
 import { ProjectScriptView, TerminalSessionSummaryView } from './components/ThreadHeaderTerminalMenu';
+import {
+  canPrepareTriage, prepareTriageDraft, sameTriageLease, TriageLease, TriagePreparedDraft, TriageSessionWire,
+  triageDraftAllowed,
+} from '../model/TriageDraft';
 import { NewTaskDraft } from './NewTaskDraft';
 import { NewTaskProjectPicker } from './NewTaskProjectPicker';
 
@@ -175,7 +206,42 @@ function toModelOptionItems(options: ModelOption[]): ModelOptionItem[] {
     const selection: ModelSelectionPayload = {
       instanceId: option.selection.instanceId,
       model: option.selection.model,
+      options: option.selection.options,
     };
+    let descriptors: ProviderOptionDescriptor[] | undefined = undefined;
+    if (option.optionDescriptors !== undefined && option.optionDescriptors.length > 0) {
+      const mappedDescs: ProviderOptionDescriptor[] = [];
+      for (let d: number = 0; d < option.optionDescriptors.length; d++) {
+        const src = option.optionDescriptors[d];
+        let mappedChoices: ProviderOptionChoice[] | undefined = undefined;
+        if (src.options !== undefined && src.options.length > 0) {
+          const choices: ProviderOptionChoice[] = [];
+          for (let c: number = 0; c < src.options.length; c++) {
+            const srcChoice = src.options[c];
+            const mappedChoice: ProviderOptionChoice = {
+              id: srcChoice.id,
+              label: srcChoice.label,
+              description: srcChoice.description,
+              isDefault: srcChoice.isDefault,
+            };
+            choices.push(mappedChoice);
+          }
+          mappedChoices = choices;
+        }
+        const descType: 'select' | 'boolean' = src.type === 'boolean' ? 'boolean' : 'select';
+        const mappedDesc: ProviderOptionDescriptor = {
+          id: src.id,
+          label: src.label,
+          description: src.description,
+          type: descType,
+          options: mappedChoices,
+          currentValue: src.currentValue,
+          promptInjectedValues: src.promptInjectedValues,
+        };
+        mappedDescs.push(mappedDesc);
+      }
+      descriptors = mappedDescs;
+    }
     const slug: string = option.selection.model.trim();
     const item: ModelOptionItem = {
       key: option.key,
@@ -186,9 +252,15 @@ function toModelOptionItems(options: ModelOption[]): ModelOptionItem[] {
       providerKey: option.providerKey,
       providerLabel: option.providerLabel,
       providerDriver: option.providerDriver,
+            providerIconUrl: option.providerIconUrl,
       isDefault: option.isDefault,
       isLegacy: option.isLegacy,
       isUnavailable: option.isUnavailable,
+      isFavorite: option.isFavorite === true,
+      isHidden: option.isHidden === true,
+      canHide: option.canHide === true,
+      supportedRuntimeModes: option.supportedRuntimeModes,
+      optionDescriptors: descriptors,
       selection: selection,
     };
     out.push(item);
@@ -314,9 +386,40 @@ function toTerminalCommandChoices(items: CommandExecutionItemView[]): TerminalCo
   return out;
 }
 
+const QA_SCOPED_THREAD_PREVIEW_PAGE: string = 'qa-scoped-thread-preview';
+
 @Entry
 @Component
 struct Index {
+  @StorageProp(APP_DISPLAY_LANGUAGE_KEY) appLocale: AppDisplayLanguage = 'en';
+  @State commandPaletteVisible: boolean = false;
+
+  private canOpenCommandPalette(): boolean {
+    return this.appForeground && this.phase === 'connected' && this.activeEnv !== null &&
+      this.showsWorkspaceTabs() && !this.creatingThread;
+  }
+
+  private openCommandPalette(): void {
+    if (this.canOpenCommandPalette()) {
+      this.commandPaletteVisible = true;
+    }
+  }
+
+  private dismissCommandPalette(): void {
+    this.commandPaletteVisible = false;
+  }
+
+  private chooseWorkspaceCommand(id: string): void {
+    this.dismissCommandPalette();
+    const prefs: string = AppStorage.get<string>(WORKSPACE_NAVIGATION_PREFS_KEY) ?? WORKSPACE_NAVIGATION_DEFAULTS;
+    const command: WorkspaceCommand | null = workspaceCommandById(prefs, id);
+    if (command !== null) {
+      this.workspacePage = command.page;
+      if (command.page === 'settings') {
+        void this.refreshSavedEnvironments();
+      }
+    }
+  }
   @State serverUrl: string = 'https://t3.qiuz.site';
   @State pairingUrl: string = '';
   @State phase: ConnectionPhase = 'idle';
@@ -327,8 +430,8 @@ struct Index {
   @State threads: ThreadSummary[] = [];
   @State archivedThreads: ThreadSummary[] = [];
   @State selectedThreadId: string = '';
-  /** Phone: half-width thread list overlay on the open thread (iOS drawer). */
-  @State sidebarDrawerOpen: boolean = false;
+  /** Tablet/fold dual-pane: collapse the always-visible sidebar to full-bleed thread. */
+  @State wideSidebarCollapsed: boolean = false;
   @State selectedThreadTitle: string = 'Thread';
   @State selectedThreadProjectId: string = '';
   @State selectedThreadProjectTitle: string = '';
@@ -342,6 +445,7 @@ struct Index {
   @State selectedThreadTurnCount: number = 0;
   @State selectedThreadPinned: boolean = false;
   @State selectedThreadSettled: boolean = false;
+  @State selectedThreadContextTokens: number = 0;
   @State selectedThreadSnoozed: boolean = false;
   @State messages: ThreadMessage[] = [];
   @State pendingRuntimeRequests: PendingRuntimeRequestView[] = [];
@@ -363,8 +467,13 @@ struct Index {
 
   // The new-task flow: pick a project, pick a model, then send the first message.
   @State draftVisible: boolean = false;
-  @State projectPickerVisible: boolean = false;
+  @State @Watch('onTriagePickerChanged')
+  projectPickerVisible: boolean = false;
+  @State triageDraftEnvironmentId: string = '';
+  private triagePickerEpoch: number = 0;
+  private triagePreparing: boolean = false;
   @State filesVisible: boolean = false;
+  @State filesInitialPreviewPath: string = '';
   @State diffVisible: boolean = false;
   @State diffInitialMode: string = 'working-tree';
   @State terminalVisible: boolean = false;
@@ -387,11 +496,14 @@ struct Index {
   @State draftModelOptions: ModelOptionItem[] = [];
   @State draftSlashItems: ComposerSlashItem[] = [];
   @State threadSlashItems: ComposerSlashItem[] = [];
+  private threadSlashRefreshKey: string = '';
+  private threadSlashRefreshAt: number = 0;
   @State serverEnvironmentLabel: string = '';
   @State draftModelInstanceId: string = '';
   @State draftModelName: string = '';
   @State draftModelLabel: string = '';
   @State draftModelProvider: string = '';
+  @State draftModelOptionsSelection: ProviderOptionSelection[] | undefined = undefined;
   @State draftRuntimeMode: string = 'full-access';
   @State draftSubmitting: boolean = false;
   @State unsentTaskDrafts: UnsentTaskDraft[] = [];
@@ -401,6 +513,10 @@ struct Index {
   @State draftAttachments: UploadedChatAttachment[] = [];
   @State draftInitialWorkspace: DraftWorkspaceSelection | null = null;
   @State threadInitialDraftText: string = '';
+  @State undoBannerMessage: string = '';
+  @State undoBannerKind: string = '';
+  @State undoBannerThreadId: string = '';
+  private undoBannerTimer: number = -1;
   /** Armed by /clear; next send starts a fresh provider session. */
   @State threadFreshSessionPending: boolean = false;
   @State threadAttachments: UploadedChatAttachment[] = [];
@@ -408,8 +524,11 @@ struct Index {
   // Model catalog and the open thread's own selection, fed to ThreadView's composer.
   @State threadModelOptions: ModelOptionItem[] = [];
   @State threadModelSelection: ModelSelectionPayload | null = null;
+  @State threadReportedModelSelection: ModelSelectionPayload | null = null;
   @State threadRuntimeMode: string = 'full-access';
 
+  @StorageProp('t3SafeAreaTopVp') safeAreaTopVp: number = 38;
+  @StorageProp('t3SafeAreaBottomVp') safeAreaBottomVp: number = 28;
   @State currentBreakpoint: string = 'sm';
   @State isFoldableDevice: boolean = false;
 
@@ -422,6 +541,8 @@ struct Index {
   private diffStore: DiffStore | null = null;
   private threadHeaderStore: ThreadHeaderStore | null = null;
   private filesStore: FilesStore | null = null;
+  /** Stable ref handed to ThreadFiles; contents follow connect / teardown. */
+  private readonly filesConnectionRef: FilesConnectionRef = new FilesConnectionRef();
   private terminalOutputStore: TerminalOutputStore | null = null;
   private ptyTerminalStore: PtyTerminalStore | null = null;
   private unsentDraftsStore: UnsentDraftsStore | null = null;
@@ -431,17 +552,21 @@ struct Index {
   private terminalBackHandler: (() => boolean) | null = null;
   private archiveBackHandler: (() => boolean) | null = null;
   private pullRequestsBackHandler: (() => boolean) | null = null;
+  private workflowRunsBackHandler: (() => boolean) | null = null;
+  private issuesBackHandler: (() => boolean) | null = null;
   private settingsBackHandler: (() => boolean) | null = null;
   private threadViewBackHandler: (() => boolean) | null = null;
   private ptyChangeHandler: (() => void) | null = null;
   private terminalSessionsSignature: string = '';
   private usageStore: UsageStore | null = null;
   private pullRequestsStore: PullRequestsStore | null = null;
+  private issuesStore: IssuesStore | null = null;
   private reconnectTimer: number = -1;
   private reconnectDelayMs: number = 0;
   private recentSaveTimer: number = -1;
   private recentThreads: RecentThreads | null = null;
   private lastEnvironmentKey: string = '';
+  private readonly compactShelfReturn = new CompactShelfReturnState();
   private backgroundedAtMs: number = 0;
   // Guards late `openThread`/composer continuations from a superseded selection.
   private threadSelectionGeneration: number = 0;
@@ -454,8 +579,24 @@ struct Index {
   private readonly attachmentUrlCache: Map<string, CachedAttachmentUrl> =
     new Map<string, CachedAttachmentUrl>();
 
+  @StorageLink(PENDING_NEW_TASK_SHORTCUT_KEY) @Watch('onNewTaskShortcutChanged')
+  pendingNewTaskShortcutDeadline: number = 0;
+  @StorageLink(PENDING_THREAD_PROMPT_LINK_KEY) @Watch('onThreadPromptLinkChanged')
+  pendingThreadPromptLink: string = '';
+  @State threadPromptReview: ThreadPromptLink | null = null;
+  @State promptReviewFromShare: boolean = false;
+  private pendingIncomingSharePresentation: (() => void) | null = null;
+  private promptReviewEpoch: number = -1;
+  private promptReviewSelection: number = -1;
+
   @StorageLink('t3PendingPairingUrl') @Watch('onPendingPairingUrlChanged')
   pendingPairingUrl: string = '';
+  @StorageLink('t3PendingNotificationRoute') @Watch('onPendingNotificationRouteChanged')
+  pendingNotificationRoute: string = '';
+  private notificationRouteInFlight: boolean = false;
+  private notificationRouteReady: boolean = false;
+  private notificationRouteRetryTimer: number = -1;
+  private notificationRouteRetryDelayMs: number = 1000;
   @StorageLink('t3AppForeground') @Watch('onForegroundChanged')
   appForeground: boolean = true;
   @StorageLink('t3FollowUpBehavior')
@@ -463,11 +604,25 @@ struct Index {
   @StorageLink('t3UsesLargeControls')
   usesLargeControlsPref: boolean = false;
 
+  private isWorkspacePageVisible(): boolean {
+    // Keep this predicate aligned with the workspace lanes rendered by build().
+    return this.workspacePage === 'settings' || this.workspacePage === 'usage' ||
+      this.workspacePage === 'pull-requests' || this.workspacePage === 'issues' || this.workspacePage === 'workflows';
+  }
+
   /**
    * HarmonyOS sends the system back gesture to the root page, which would drop the
    * whole app. The iOS client pops the thread first, so mirror that.
    */
   onBackPress(): boolean {
+    if (this.commandPaletteVisible) {
+      this.dismissCommandPalette();
+      return true;
+    }
+    if (this.threadPromptReview !== null) {
+      this.threadPromptReview = null;
+      return true;
+    }
     if (this.showConnectView) {
       if (this.canCancelConnect()) {
         this.handleCancelConnect();
@@ -481,11 +636,17 @@ struct Index {
       }
       return true;
     }
-    if (this.workspacePage.length > 0) {
+    if (this.isWorkspacePageVisible()) {
       if (this.workspacePage === 'settings' && this.settingsBackHandler?.() === true) {
         return true;
       }
       if (this.workspacePage === 'pull-requests' && this.pullRequestsBackHandler?.() === true) {
+        return true;
+      }
+      if (this.workspacePage === 'issues' && this.issuesBackHandler?.() === true) {
+        return true;
+      }
+      if (this.workspacePage === 'workflows' && this.workflowRunsBackHandler?.() === true) {
         return true;
       }
       this.workspacePage = '';
@@ -529,16 +690,39 @@ struct Index {
   }
 
   aboutToAppear(): void {
-    applyAppearanceTokens(readStoredColorScheme());
+    registerIncomingShareTarget(() => this.captureIncomingShareTarget());
+    // Idempotent with EntryAbility; keeps prefs wired if Index remounts alone.
     try {
       const ability: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      AppLanguageStore.load(ability);
+      installAppearancePreferencePersistence(ability);
+      installShelfPreferencePersistence(ability);
+      applyAppearanceTokens(readStoredColorScheme());
       applyApplicationColorMode(readStoredColorScheme(), ability.getApplicationContext());
     } catch (_caught) {
+      installAppearancePreferencePersistence();
+      installShelfPreferencePersistence();
+      applyAppearanceTokens(readStoredColorScheme());
     }
 
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
     PersistentStorage.persistProp('t3FollowUpBehavior', 'queue');
     PersistentStorage.persistProp('t3UsesLargeControls', false);
+    PersistentStorage.persistProp('t3DefaultStartTab', 'threads');
+    PersistentStorage.persistProp('t3SwipeGesturesEnabled', true);
+    PersistentStorage.persistProp(WORKSPACE_NAVIGATION_PREFS_KEY, WORKSPACE_NAVIGATION_DEFAULTS);
+    const defaultTab: string = resolveWorkspaceStartTab(
+      AppStorage.get<string>(WORKSPACE_NAVIGATION_PREFS_KEY) ?? WORKSPACE_NAVIGATION_DEFAULTS,
+      AppStorage.get<string>('t3DefaultStartTab') ?? 'threads');
+    if (defaultTab === 'pulls') {
+      this.workspacePage = 'pull-requests';
+    } else if (defaultTab === 'issues') {
+      this.workspacePage = 'issues';
+    } else if (defaultTab === 'usage') {
+      this.workspacePage = 'usage';
+    } else if (defaultTab === 'workflows') {
+      this.workspacePage = 'workflows';
+    }
     this.syncFoldState();
     const sweepHost: common.Context | undefined = this.getUIContext().getHostContext();
     if (sweepHost !== undefined) {
@@ -568,7 +752,236 @@ struct Index {
     this.handleConnectAction();
   }
 
+  private onNewTaskShortcutChanged(): void {
+    this.consumeNewTaskLauncherShortcut();
+  }
+
+  /** No backend call: only reveal the regular local New Task chooser. */
+  private consumeNewTaskLauncherShortcut(): void {
+    const deadline: number = this.pendingNewTaskShortcutDeadline;
+    if (deadline === 0) {
+      return;
+    }
+    if (!newTaskShortcutPending(deadline, Date.now())) {
+      this.pendingNewTaskShortcutDeadline = 0;
+      return;
+    }
+    if (!this.appForeground || this.phase !== 'connected' || this.threadStore === null || this.activeEnv === null) {
+      return;
+    }
+    this.pendingNewTaskShortcutDeadline = 0;
+    if (this.draftVisible || this.projectPickerVisible || this.showConnectView || this.filesVisible ||
+      this.diffVisible || this.terminalVisible || this.archiveVisible || this.pendingNotificationRoute ||
+      this.workspacePage === QA_SCOPED_THREAD_PREVIEW_PAGE) {
+      return;
+    }
+    this.workspacePage = '';
+    this.projectPickerVisible = true;
+  }
+
+  private onThreadPromptLinkChanged(): void {
+    this.consumeThreadPromptLink();
+  }
+
+  private showThreadPromptUnavailable(): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({
+        message: 'Open the original conversation with an empty editor to use its prompt link.',
+      });
+    } catch (_caught) {
+    }
+  }
+
+  private captureIncomingShareTarget(): ((text: string) => void) | null {
+    this.pendingIncomingSharePresentation = null;
+    const target: ThreadPromptLink = {
+      environmentId: this.activeEnv?.environmentId ?? '',
+      threadId: this.selectedThreadId,
+      prompt: '',
+    };
+    if (this.threadPromptReview !== null || !this.currentThreadAllowsLinkedPrompt(target, false)) {
+      return null;
+    }
+    const epoch: number = this.connectionEpoch;
+    const selection: number = this.threadSelectionGeneration;
+    return (text: string): void => {
+      const deadline: number = Date.now() + 5000;
+      const present = (): void => {
+        if (Date.now() >= deadline || this.threadPromptReview !== null || epoch !== this.connectionEpoch ||
+          selection !== this.threadSelectionGeneration || !this.currentThreadAllowsLinkedPrompt(target)) {
+          return;
+        }
+        this.promptReviewEpoch = epoch;
+        this.promptReviewSelection = selection;
+        this.promptReviewFromShare = true;
+        this.threadPromptReview = { environmentId: target.environmentId, threadId: target.threadId, prompt: text };
+      };
+      if (this.appForeground) {
+        present();
+      } else {
+        this.pendingIncomingSharePresentation = present;
+        setTimeout((): void => {
+          if (this.pendingIncomingSharePresentation === present) {
+            this.pendingIncomingSharePresentation = null;
+          }
+        }, 5000);
+      }
+    };
+  }
+
+  private currentThreadAllowsLinkedPrompt(link: ThreadPromptLink, foregroundRequired: boolean = true): boolean {
+    return (!foregroundRequired || this.appForeground) && this.phase === 'connected' && this.activeEnv !== null &&
+      this.activeEnv.expiresAtMs > Date.now() && this.threadStore !== null &&
+      exactPromptLinkTarget(link, this.activeEnv.environmentId, this.selectedThreadId) &&
+      this.threadStore.currentThreadId() === link.threadId &&
+      this.findThreadSummary(this.threads, link.threadId) !== null &&
+      this.workspacePage.length === 0 && !this.showConnectView &&
+      !this.pendingNotificationRoute && !this.draftVisible && !this.projectPickerVisible &&
+      !this.filesVisible && !this.diffVisible && !this.terminalVisible && !this.archiveVisible &&
+      this.threadSendInFlight === 0 && this.threadAttachments.length === 0 &&
+      this.threadInitialDraftText.length === 0 && this.unsentDraftsStore !== null &&
+      this.unsentDraftsStore.getThreadDraft(link.threadId).length === 0;
+  }
+
+  private consumeThreadPromptLink(): void {
+    if (this.pendingThreadPromptLink.length === 0 || !this.appForeground || this.phase !== 'connected') {
+      return;
+    }
+    const link: ThreadPromptLink | null = decodePendingThreadPromptLink(this.pendingThreadPromptLink, Date.now());
+    this.pendingThreadPromptLink = '';
+    if (link === null || this.threadPromptReview !== null || !this.currentThreadAllowsLinkedPrompt(link)) {
+      this.showThreadPromptUnavailable();
+      return;
+    }
+    this.promptReviewEpoch = this.connectionEpoch;
+    this.promptReviewSelection = this.threadSelectionGeneration;
+    this.promptReviewFromShare = false;
+    this.threadPromptReview = link;
+  }
+
+  private applyThreadPromptReview(): void {
+    const link: ThreadPromptLink | null = this.threadPromptReview;
+    this.threadPromptReview = null;
+    if (link === null || this.promptReviewEpoch !== this.connectionEpoch ||
+      this.promptReviewSelection !== this.threadSelectionGeneration || !this.currentThreadAllowsLinkedPrompt(link)) {
+      this.showThreadPromptUnavailable();
+      return;
+    }
+    // The accepted value reaches only this visible composer. Avoid writing the legacy
+    // bare-thread-ID draft store: different environments can share a thread ID.
+    this.threadInitialDraftText = link.prompt;
+  }
+
+  private onPendingNotificationRouteChanged(): void {
+    this.cancelNotificationRouteRetry();
+    this.notificationRouteRetryDelayMs = 1000;
+    void this.consumeNotificationRoute();
+  }
+
+  private cancelNotificationRouteRetry(): void {
+    if (this.notificationRouteRetryTimer >= 0) {
+      clearTimeout(this.notificationRouteRetryTimer);
+      this.notificationRouteRetryTimer = -1;
+    }
+  }
+
+  private scheduleNotificationRouteRetry(): void {
+    if (this.notificationRouteRetryTimer >= 0 || !this.appForeground) {
+      return;
+    }
+    this.notificationRouteRetryTimer = setTimeout(() => {
+      this.notificationRouteRetryTimer = -1;
+      void this.consumeNotificationRoute();
+    }, this.notificationRouteRetryDelayMs);
+    this.notificationRouteRetryDelayMs = Math.min(this.notificationRouteRetryDelayMs * 2, MAX_RECONNECT_DELAY_MS);
+  }
+
+  private showNotificationRouteUnavailable(message: string): void {
+    this.getUIContext().getPromptAction().showToast({ message: message });
+  }
+
+  private finishNotificationRoute(raw: string, message: string = ''): void {
+    if (raw !== this.pendingNotificationRoute) {
+      return;
+    }
+    this.pendingNotificationRoute = '';
+    if (message.length > 0) {
+      this.showNotificationRouteUnavailable(message);
+    }
+  }
+
+  /** A tap can arrive before credential restoration or while switching hosts. */
+  private async consumeNotificationRoute(): Promise<void> {
+    const raw: string = this.pendingNotificationRoute;
+    if (raw.length === 0 || !this.notificationRouteReady || this.notificationRouteInFlight ||
+      this.phase === 'pairing' || this.phase === 'connecting') {
+      return;
+    }
+    const route: NotificationRoute | null = parseNotificationRoute(raw);
+    if (route === null || route.environmentId.length === 0) {
+      this.finishNotificationRoute(raw, 'This notification does not identify a T3 environment.');
+      return;
+    }
+    this.notificationRouteInFlight = true;
+    try {
+      if (this.activeEnv === null || this.activeEnv.environmentId !== route.environmentId) {
+        const auth: PairingAuth = this.ensureAuthServices();
+        const env: PairedEnvironment | null = await auth.restoreSaved(route.environmentId);
+        if (raw !== this.pendingNotificationRoute) {
+          return;
+        }
+        if (env === null) {
+          this.finishNotificationRoute(raw, 'Pair with the notification’s T3 environment to open this thread.');
+          return;
+        }
+        this.setActiveEnvironment(env);
+        this.restoreRecentThreads(env);
+        this.serverUrl = env.httpBaseUrl;
+        this.showConnectView = false;
+        await this.connectWithEnvironment(env);
+      }
+      if (raw !== this.pendingNotificationRoute || this.activeEnv === null ||
+        this.activeEnv.environmentId !== route.environmentId || this.phase !== 'connected' ||
+        this.threadStore === null) {
+        // The socket's normal reconnect loop will retry the still-pending tap.
+        return;
+      }
+      // Do not persist an offline/unusable host as active. A superseding tap
+      // continues from the host that actually connected, not a stale preference.
+      const activated: boolean = await this.ensureAuthServices().activateSaved(route.environmentId);
+      if (raw !== this.pendingNotificationRoute || this.activeEnv === null ||
+        this.activeEnv.environmentId !== route.environmentId || this.phase !== 'connected' ||
+        this.threadStore === null) {
+        return;
+      }
+      if (!activated) {
+        this.finishNotificationRoute(raw, 'Pair with the notification’s T3 environment to open this thread.');
+        return;
+      }
+      this.workspacePage = '';
+      // handleSelectThread initiates navigation before its first await. Do not serialize
+      // newer taps behind composer loading; the thread generation guards late responses.
+      void this.handleSelectThread(route.threadId);
+      this.finishNotificationRoute(raw);
+    } catch (_caught) {
+      if (raw === this.pendingNotificationRoute) {
+        this.scheduleNotificationRouteRetry();
+      }
+    } finally {
+      this.notificationRouteInFlight = false;
+      if (this.pendingNotificationRoute.length > 0 && this.pendingNotificationRoute !== raw) {
+        void this.consumeNotificationRoute();
+      }
+    }
+  }
+
   aboutToDisappear(): void {
+    registerIncomingShareTarget(null);
+    this.pendingIncomingSharePresentation = null;
+    this.threadPromptReview = null;
+    this.pendingThreadPromptLink = '';
+    this.notificationRouteReady = false;
+    this.cancelNotificationRouteRetry();
     this.flushRecentThreads();
     this.teardownSession();
     if (this.httpClient !== null) {
@@ -581,15 +994,21 @@ struct Index {
 
   private onForegroundChanged(): void {
     this.cancelReconnect();
+    this.cancelNotificationRouteRetry();
     if (!this.appForeground) {
+      this.threadPromptReview = null;
       this.backgroundedAtMs = Date.now();
       this.flushRecentThreads();
       return;
     }
+    const presentShare: (() => void) | null = this.pendingIncomingSharePresentation;
+    this.pendingIncomingSharePresentation = null;
+    presentShare?.();
     const backgroundedForMs: number = this.backgroundedAtMs > 0
       ? Date.now() - this.backgroundedAtMs
       : (AppStorage.get<number>('t3LastBackgroundMs') ?? 0);
     this.backgroundedAtMs = 0;
+    void this.consumeNotificationRoute();
     const socket: T3WebSocket | null = this.webSocket;
     if (socket !== null) {
       socket.resumeFromBackground(backgroundedForMs);
@@ -627,6 +1046,12 @@ struct Index {
   }
 
   private requirePairing(): void {
+    const raw: string = this.pendingNotificationRoute;
+    const route: NotificationRoute | null = parseNotificationRoute(raw);
+    const expiredEnvironmentId: string = this.activeEnv?.environmentId ?? '';
+    if (route !== null && expiredEnvironmentId.length > 0 && route.environmentId === expiredEnvironmentId) {
+      this.finishNotificationRoute(raw, 'Pair with the notification’s T3 environment to open this thread.');
+    }
     // The cache belongs to the paired environment; keep it so re-pairing the same
     // host restores the rendered thread instead of a blank list.
     this.flushRecentThreads();
@@ -690,6 +1115,8 @@ struct Index {
       const auth: PairingAuth = this.ensureAuthServices();
       const resumed: PairedEnvironment | null = await auth.resume();
       if (resumed === null) {
+        this.pendingNewTaskShortcutDeadline = 0;
+        this.pendingThreadPromptLink = '';
         if (await auth.hasExpiredCredential()) {
           this.statusMessage = 'Your saved credential has expired. Pair again to reconnect.';
           this.errorMessage = '';
@@ -706,6 +1133,9 @@ struct Index {
       this.errorMessage = formatErrorMessage(caught as Object);
       this.statusMessage = 'Failed to restore the saved credential';
       this.showConnectView = true;
+    } finally {
+      this.notificationRouteReady = true;
+      void this.consumeNotificationRoute();
     }
   }
 
@@ -773,6 +1203,7 @@ struct Index {
     // rendered thread/list. Only a different environment invalidates the caches.
     const environmentKey: string = `${env.environmentId}|${env.httpBaseUrl}`;
     if (this.lastEnvironmentKey.length > 0 && this.lastEnvironmentKey !== environmentKey) {
+      this.compactShelfReturn.clear();
       this.recentMessages.clear();
       this.threads = [];
       this.archivedThreads = [];
@@ -786,6 +1217,7 @@ struct Index {
       this.queueCount = 0;
       this.terminalCommandItems = [];
       this.selectedThreadId = '';
+      AppStorage.setOrCreate('t3SelectedThreadId', '');
       this.selectedThreadTitle = 'Thread';
       this.selectedThreadProjectId = '';
       this.selectedThreadProjectTitle = '';
@@ -823,6 +1255,7 @@ struct Index {
       this.archiveVisible = false;
       this.workspacePage = '';
       this.threadModelSelection = null;
+    this.threadReportedModelSelection = null;
       if (this.recentThreads !== null) {
         this.recentThreads.clear();
       }
@@ -848,6 +1281,9 @@ struct Index {
     if (this.selectedThreadId.length === 0 && snapshot.selectedThreadId.length > 0) {
       this.threadSelectionGeneration += 1;
       this.selectedThreadId = snapshot.selectedThreadId;
+      if (snapshot.selectedThreadId.length > 0) {
+        AppStorage.setOrCreate('t3SelectedThreadId', snapshot.selectedThreadId);
+      }
       this.selectedThreadTitle = snapshot.selectedTitle;
       this.selectedThreadProjectTitle = snapshot.selectedProjectTitle;
       this.selectedThreadStatus = snapshot.selectedStatus;
@@ -958,11 +1394,13 @@ struct Index {
       const activeHttp: T3HttpClient | null = this.httpClient;
       const api: EnvironmentApi | undefined =
         activeHttp === null ? undefined : new EnvironmentApi(activeHttp, env);
-      const store: ThreadStore = new ThreadStore(socket.client, api);
+      const store: ThreadStore = new ThreadStore(socket.client, api, env.environmentId);
       this.threadStore = store;
       this.diffStore = new DiffStore(socket.client);
       this.threadHeaderStore = new ThreadHeaderStore(socket.client);
       this.filesStore = new FilesStore(socket.client);
+      this.filesConnectionRef.filesStore = this.filesStore;
+      this.filesConnectionRef.client = socket.client;
       this.terminalOutputStore = new TerminalOutputStore(socket.client);
       this.ptyTerminalStore = new PtyTerminalStore(socket.client);
       const ptyStore: PtyTerminalStore = this.ptyTerminalStore;
@@ -976,7 +1414,8 @@ struct Index {
       ptyStore.onChange(ptyHandler);
       this.attachmentUploadStore = api !== undefined ? AttachmentUploadStore.create(socket.client, api) : null;
       this.usageStore = new UsageStore(socket.client);
-      this.pullRequestsStore = new PullRequestsStore(socket.client);
+      this.pullRequestsStore = new PullRequestsStore(socket.client, api !== undefined ? api : null);
+      this.issuesStore = new IssuesStore(socket.client, api ?? null);
       this.connectionEpoch += 1;
       this.bindThreadStore(store);
 
@@ -992,8 +1431,12 @@ struct Index {
       this.syncThreadsFromStore(store);
       this.reconnectDelayMs = 0;
       this.phase = 'connected';
+      this.notificationRouteReady = true;
       this.statusMessage = 'Connected';
       this.showConnectView = false;
+      this.consumeNewTaskLauncherShortcut();
+      this.consumeThreadPromptLink();
+      void this.consumeNotificationRoute();
 
       if (this.selectedThreadId.length > 0) {
         await this.loadThreadComposerState(this.selectedThreadId, this.threadSelectionGeneration);
@@ -1080,8 +1523,25 @@ struct Index {
     }
     this.threads = nextThreads.slice();
     this.archivedThreads = store.archivedThreads();
-    this.filesWorkspaceRoot = store.currentThreadWorkspaceRoot();
+    // Reconnect: a fresh store has not reopened the thread / re-synced the shell yet, so its
+    // workspace root reads ''. Pushing '' into an open Review sheet made it show
+    // "Review unavailable" (QA 0.1.20). Keep the last known root while a thread is selected;
+    // leaving / switching threads clears it explicitly.
+    const nextWorkspaceRoot: string = store.currentThreadWorkspaceRoot();
+    if (nextWorkspaceRoot.length > 0 || this.selectedThreadId.length === 0) {
+      this.filesWorkspaceRoot = nextWorkspaceRoot;
+    }
     this.shellSynchronized = synchronized;
+    if (synchronized && store === this.threadStore) {
+      const context = this.getUIContext().getHostContext();
+      if (context !== undefined) {
+        const activeStatuses: string[] = ['preparing', 'queued', 'starting', 'running', 'waiting'];
+        const activeCount: number = nextThreads.filter((thread: ThreadSummary): boolean =>
+          activeStatuses.includes(thread.runtimeStatus) || activeStatuses.includes(thread.latestRunStatus)).length;
+        writeWidgetAgentCount(context, activeCount);
+      }
+    }
+
     this.shellHasMore = store.hasMoreThreads();
     this.shellOlderSettledCount = store.olderSettledCount();
     if (this.selectedThreadId.length > 0) {
@@ -1104,6 +1564,59 @@ struct Index {
       this.syncTerminalSessionsFromStore();
     }
     this.scheduleRecentThreadsSave();
+  }
+
+  private async verifyScheduledTaskWrite(ownerId: string, expectedClient: RpcClient): Promise<boolean> {
+    const env: PairedEnvironment | null = this.activeEnv;
+    const socket: T3WebSocket | null = this.webSocket;
+    const http: T3HttpClient | null = this.httpClient;
+    if (ownerId.length === 0 || env === null || socket === null || http === null) return false;
+    const epoch: number = this.connectionEpoch;
+    const live = (): boolean => this.appForeground && this.workspacePage === 'settings' &&
+      this.phase === 'connected' && this.activeEnv === env && this.webSocket === socket &&
+      socket.client === expectedClient && this.connectionEpoch === epoch && env.environmentId === ownerId;
+    if (!live()) return false;
+    const session: ScheduledTaskEditSession = (await new EnvironmentApi(http, env).pairedSessionState()) as ScheduledTaskEditSession;
+    return live() && scheduledTaskWriteAllowed(session);
+  }
+
+  private async reviewGuestShare(threadId: string): Promise<GuestShareReview> {
+    const store: ThreadStore | null = this.threadStore;
+    const owner: string = this.activeEnv?.environmentId ?? '';
+    const epoch: number = this.connectionEpoch;
+    if (store === null || owner.length === 0 || this.phase !== 'connected' || this.selectedThreadId !== threadId) {
+      throw new Error('Open the thread on its owning Desktop first.');
+    }
+    const review: GuestShareReview = await store.reviewGuestShare(threadId);
+    if (this.threadStore !== store || this.activeEnv?.environmentId !== owner ||
+      epoch !== this.connectionEpoch || this.phase !== 'connected' || this.selectedThreadId !== threadId) {
+      throw new Error('The selected thread changed.');
+    }
+    return review;
+  }
+
+  private async createGuestShare(threadId: string, hostname: string, active: boolean): Promise<string> {
+    const store: ThreadStore | null = this.threadStore;
+    const owner: string = this.activeEnv?.environmentId ?? '';
+    const epoch: number = this.connectionEpoch;
+    if (store === null || owner.length === 0 || this.phase !== 'connected' || this.selectedThreadId !== threadId) {
+      throw new Error('Open the thread on its owning Desktop first.');
+    }
+    const invite: string = await store.createGuestShare(threadId, hostname, active);
+    if (this.threadStore !== store || this.activeEnv?.environmentId !== owner ||
+      epoch !== this.connectionEpoch || this.phase !== 'connected' || this.selectedThreadId !== threadId) {
+      throw new Error('The selected thread changed.');
+    }
+    return invite;
+  }
+
+  private visibleBackgroundWork(rows: ThreadSummary[], archived: ThreadSummary[]): BackgroundWorkItem[] {
+    const store: ThreadStore | null = this.threadStore;
+    if (this.phase !== 'connected' || this.activeEnv === null || store === null ||
+      this.selectedThreadId.length === 0 || store.currentThreadId() !== this.selectedThreadId) return [];
+    const matched: ThreadSummary | null = this.findThreadSummary(rows, this.selectedThreadId) ??
+      this.findThreadSummary(archived, this.selectedThreadId);
+    return matched === null ? [] : store.currentBackgroundWork();
   }
 
   private findThreadSummary(list: ThreadSummary[], threadId: string): ThreadSummary | null {
@@ -1135,7 +1648,14 @@ struct Index {
     this.selectedThreadStatus = store.currentThreadStatus();
     this.canStopThread = store.canStopCurrentThread();
     this.stopPending = store.isStopPending();
-    this.filesWorkspaceRoot = store.currentThreadWorkspaceRoot();
+    // Reconnect: a fresh store has not reopened the thread / re-synced the shell yet, so its
+    // workspace root reads ''. Pushing '' into an open Review sheet made it show
+    // "Review unavailable" (QA 0.1.20). Keep the last known root while a thread is selected;
+    // leaving / switching threads clears it explicitly.
+    const nextWorkspaceRoot: string = store.currentThreadWorkspaceRoot();
+    if (nextWorkspaceRoot.length > 0 || this.selectedThreadId.length === 0) {
+      this.filesWorkspaceRoot = nextWorkspaceRoot;
+    }
     this.hasMoreHistory = store.hasMoreHistory();
     const liveBranch: string = store.currentThreadBranch();
     if (liveBranch.length > 0) {
@@ -1150,8 +1670,10 @@ struct Index {
     this.canResumeQueue = store.canResumeQueue();
     this.queueCount = store.queueCount();
     this.terminalCommandItems = toTerminalCommandChoices(store.currentThreadCommandItems());
+    this.threadReportedModelSelection = toSelectionPayload(store.reportedModelSelectionForActiveThread());
     if (store.hasCurrentThreadSnapshot()) {
       const messages: ThreadMessage[] = store.messages();
+      this.selectedThreadContextTokens = store.activeContextUsedTokens();
       this.messages = messages;
       this.cacheRenderedMessages(this.selectedThreadId, messages);
       this.scheduleRecentThreadsSave();
@@ -1181,6 +1703,8 @@ struct Index {
       this.threadHeaderStore = null;
     }
     this.filesStore = null;
+    this.filesConnectionRef.filesStore = null;
+    this.filesConnectionRef.client = null;
     if (this.ptyTerminalStore !== null) {
       if (this.ptyChangeHandler !== null) {
         this.ptyTerminalStore.removeChangeHandler(this.ptyChangeHandler);
@@ -1202,6 +1726,10 @@ struct Index {
     this.attachmentUploadStore = null;
     this.usageStore = null;
     this.pullRequestsStore = null;
+    if (this.issuesStore !== null) {
+      this.issuesStore.dispose();
+      this.issuesStore = null;
+    }
     this.connectionEpoch += 1;
     if (this.threadStore !== null) {
       const store: ThreadStore = this.threadStore;
@@ -1215,13 +1743,23 @@ struct Index {
     }
   }
 
+  private springCurve(): ICurve {
+    return curves.interpolatingSpring(0, 1, 228, 30);
+  }
+
+  private setWideSidebarCollapsed(collapsed: boolean): void {
+    this.getUIContext().animateTo({ curve: this.springCurve() }, () => {
+      this.wideSidebarCollapsed = collapsed;
+    });
+  }
+
   private leaveThread(): void {
     this.threadSelectionGeneration += 1;
-    this.sidebarDrawerOpen = false;
-    // Drive the phone list↔thread exit slide (TransitionEffect on the pane below).
-    this.getUIContext().animateTo({ duration: 260, curve: Curve.EaseInOut }, () => {
+    // Phone/folded: pop directly back to standalone ThreadList with spring transition.
+    this.getUIContext().animateTo({ curve: this.springCurve() }, () => {
       this.selectedThreadId = '';
     });
+    AppStorage.setOrCreate('t3SelectedThreadId', '');
     this.selectedThreadProjectId = '';
     this.selectedThreadProjectRoot = '';
     this.selectedThreadProjectScripts = [];
@@ -1263,10 +1801,8 @@ struct Index {
 
   private async handleSelectThread(threadId: string): Promise<void> {
     if (threadId === this.selectedThreadId) {
-      this.sidebarDrawerOpen = false;
       return;
     }
-    this.sidebarDrawerOpen = false;
     this.threadSelectionGeneration += 1;
     const generation: number = this.threadSelectionGeneration;
     this.errorMessage = '';
@@ -1290,6 +1826,7 @@ struct Index {
     this.threadLoading = true;
     this.hasMoreHistory = false;
     this.threadModelSelection = null;
+    this.threadReportedModelSelection = null;
     this.selectedThreadTitle = 'Thread';
     this.selectedThreadProjectId = '';
     this.selectedThreadProjectTitle = '';
@@ -1309,10 +1846,11 @@ struct Index {
     this.selectedThreadSnoozed = false;
     this.canStopThread = false;
     this.stopPending = false;
-    // Drive the phone list→thread enter slide.
-    this.getUIContext().animateTo({ duration: 280, curve: Curve.EaseInOut }, () => {
+    // Phone/folded: push cleanly to standalone ThreadView with spring transition.
+    this.getUIContext().animateTo({ curve: this.springCurve() }, () => {
       this.selectedThreadId = threadId;
     });
+    AppStorage.setOrCreate('t3SelectedThreadId', threadId);
     const summary: ThreadSummary | null =
       this.findThreadSummary(this.threads, threadId) ??
       this.findThreadSummary(this.archivedThreads, threadId);
@@ -1363,14 +1901,16 @@ struct Index {
       generation !== this.threadSelectionGeneration) {
       return;
     }
+    this.threadSlashItems = [];
     this.threadModelSelection = toSelectionPayload(store.modelSelectionForThread(threadId));
+    this.threadReportedModelSelection = toSelectionPayload(store.reportedModelSelectionForActiveThread());
     this.threadRuntimeMode = store.runtimeModeForThread(threadId);
     try {
       const options: ModelOption[] = await store.modelOptions();
       if (store === this.threadStore && threadId === this.selectedThreadId &&
         generation === this.threadSelectionGeneration) {
         this.threadModelOptions = toModelOptionItems(options);
-        this.syncCatalogFromStore(store, this.threadModelSelection !== null ? this.threadModelSelection.instanceId : '');
+        this.syncThreadSlashCatalog(store);
       }
     } catch (_caught) {
       // Keep the last known model catalog during connection recovery.
@@ -1384,6 +1924,7 @@ struct Index {
     }
     const payload: ModelSelectionPayload = selection as ModelSelectionPayload;
     this.threadModelSelection = payload;
+    this.syncThreadSlashCatalog(store);
     const options: ProviderOptionSelection[] = [];
     if (payload.options !== undefined) {
       for (let i: number = 0; i < payload.options.length; i++) {
@@ -1400,6 +1941,160 @@ struct Index {
         model: payload.model,
         options: options.length > 0 ? options : undefined,
       });
+    } catch (caught) {
+      this.errorMessage = formatErrorMessage(caught as Object);
+    }
+  }
+
+  private async handleToggleFavoriteModel(option: ModelOptionItem): Promise<void> {
+    const store: ThreadStore | null = this.threadStore;
+    if (store === null) {
+      return;
+    }
+    const wantFavorite: boolean = option.isFavorite !== true;
+    // Optimistic UI flip in both catalogs that may show this model.
+    const flip = (list: ModelOptionItem[]): ModelOptionItem[] => {
+      const next: ModelOptionItem[] = [];
+      for (let i: number = 0; i < list.length; i++) {
+        const row: ModelOptionItem = list[i];
+        if (row.key === option.key) {
+          const copy: ModelOptionItem = {
+            key: row.key,
+            label: row.label,
+            shortName: row.shortName,
+            subtitle: row.subtitle,
+            providerKey: row.providerKey,
+            providerLabel: row.providerLabel,
+            providerDriver: row.providerDriver,
+            providerIconUrl: row.providerIconUrl,
+            isDefault: row.isDefault,
+            isLegacy: row.isLegacy,
+            isUnavailable: row.isUnavailable,
+            isHidden: row.isHidden,
+            isFavorite: wantFavorite,
+            supportedRuntimeModes: row.supportedRuntimeModes,
+            optionDescriptors: row.optionDescriptors,
+            selection: row.selection,
+          };
+          next.push(copy);
+        } else {
+          next.push(row);
+        }
+      }
+      return next;
+    };
+    this.threadModelOptions = flip(this.threadModelOptions);
+    this.draftModelOptions = flip(this.draftModelOptions);
+    try {
+      await store.toggleModelFavorite(option.selection.instanceId, option.selection.model, wantFavorite);
+    } catch (caught) {
+      // Revert optimistic flip on failure.
+      const revertWant: boolean = !wantFavorite;
+      const revertFlip = (list: ModelOptionItem[]): ModelOptionItem[] => {
+        const next: ModelOptionItem[] = [];
+        for (let i: number = 0; i < list.length; i++) {
+          const row: ModelOptionItem = list[i];
+          if (row.key === option.key) {
+            const copy: ModelOptionItem = {
+              key: row.key,
+              label: row.label,
+              shortName: row.shortName,
+              subtitle: row.subtitle,
+              providerKey: row.providerKey,
+              providerLabel: row.providerLabel,
+              providerDriver: row.providerDriver,
+            providerIconUrl: row.providerIconUrl,
+              isDefault: row.isDefault,
+              isLegacy: row.isLegacy,
+              isUnavailable: row.isUnavailable,
+              isHidden: row.isHidden,
+              isFavorite: revertWant,
+              supportedRuntimeModes: row.supportedRuntimeModes,
+              optionDescriptors: row.optionDescriptors,
+              selection: row.selection,
+            };
+            next.push(copy);
+          } else {
+            next.push(row);
+          }
+        }
+        return next;
+      };
+      this.threadModelOptions = revertFlip(this.threadModelOptions);
+      this.draftModelOptions = revertFlip(this.draftModelOptions);
+      this.errorMessage = formatErrorMessage(caught as Object);
+    }
+  }
+
+  private async handleToggleHiddenModel(option: ModelOptionItem): Promise<void> {
+    const store: ThreadStore | null = this.threadStore;
+    if (store === null) {
+      return;
+    }
+    const wantHidden: boolean = option.isHidden !== true;
+    const flipHidden = (list: ModelOptionItem[], nextHidden: boolean): ModelOptionItem[] => {
+      const next: ModelOptionItem[] = [];
+      for (let i: number = 0; i < list.length; i++) {
+        const row: ModelOptionItem = list[i];
+        if (row.key === option.key) {
+          const copy: ModelOptionItem = {
+            key: row.key,
+            label: row.label,
+            shortName: row.shortName,
+            subtitle: row.subtitle,
+            providerKey: row.providerKey,
+            providerLabel: row.providerLabel,
+            providerDriver: row.providerDriver,
+            providerIconUrl: row.providerIconUrl,
+            isDefault: row.isDefault,
+            isLegacy: row.isLegacy,
+            isUnavailable: row.isUnavailable,
+            isHidden: nextHidden,
+            canHide: row.canHide,
+            isFavorite: row.isFavorite,
+            supportedRuntimeModes: row.supportedRuntimeModes,
+            optionDescriptors: row.optionDescriptors,
+            selection: row.selection,
+          };
+          next.push(copy);
+        } else {
+          next.push(row);
+        }
+      }
+      return next;
+    };
+    this.threadModelOptions = flipHidden(this.threadModelOptions, wantHidden);
+    this.draftModelOptions = flipHidden(this.draftModelOptions, wantHidden);
+    try {
+      await store.toggleModelHidden(option.selection.instanceId, option.selection.model, wantHidden);
+    } catch (caught) {
+      this.threadModelOptions = flipHidden(this.threadModelOptions, !wantHidden);
+      this.draftModelOptions = flipHidden(this.draftModelOptions, !wantHidden);
+      this.errorMessage = formatErrorMessage(caught as Object);
+    }
+  }
+
+  private async handleRefreshModelCatalog(): Promise<void> {
+    const store: ThreadStore | null = this.threadStore;
+    if (store === null) {
+      return;
+    }
+    try {
+      await store.refreshModelOptions();
+      if (this.selectedThreadProjectId.length > 0) {
+        const threadOpts: ModelOption[] = await store.modelOptions(this.selectedThreadProjectId);
+        this.threadModelOptions = toModelOptionItems(threadOpts);
+      } else {
+        const allOpts: ModelOption[] = await store.modelOptions();
+        this.threadModelOptions = toModelOptionItems(allOpts);
+      }
+      if (this.draftProjectId.length > 0) {
+        const draftOpts: ModelOption[] = await store.modelOptions(this.draftProjectId);
+        this.draftModelOptions = toModelOptionItems(draftOpts);
+      } else {
+        const allOpts: ModelOption[] = await store.modelOptions();
+        this.draftModelOptions = toModelOptionItems(allOpts);
+      }
     } catch (caught) {
       this.errorMessage = formatErrorMessage(caught as Object);
     }
@@ -1467,20 +2162,88 @@ struct Index {
     }
   }
 
+  private onTriagePickerChanged(): void {
+    this.triagePickerEpoch += 1;
+  }
+
+  private triagePickerAvailable(): boolean {
+    return this.phase === 'connected' && this.threadStore?.supportsTriage() === true &&
+      (!this.draftVisible || (this.draftCurrentText.trim().length === 0 && this.draftAttachments.length === 0 &&
+        !this.draftSubmitting && this.triageDraftEnvironmentId.length === 0));
+  }
+
+  private triageReviewKey(): string {
+    const env: PairedEnvironment | null = this.activeEnv;
+    return env !== null ? JSON.stringify([env.environmentId, this.connectionEpoch, this.triagePickerEpoch,
+      this.threadSelectionGeneration]) : '';
+  }
+
+  private currentTriageLease(): TriageLease | null {
+    const env: PairedEnvironment | null = this.activeEnv;
+    if (env === null || !this.appForeground || !this.triagePickerAvailable() || !this.projectPickerVisible ||
+      this.workspacePage.length > 0 || this.showConnectView) return null;
+    return { environmentId: env.environmentId, connectionEpoch: this.connectionEpoch,
+      pickerEpoch: this.triagePickerEpoch, selectionEpoch: this.threadSelectionGeneration };
+  }
+
+  private async handlePrepareTriage(pickerMounted: () => boolean): Promise<void> {
+    const env: PairedEnvironment | null = this.activeEnv;
+    const store: ThreadStore | null = this.threadStore;
+    const socket: T3WebSocket | null = this.webSocket;
+    const http: T3HttpClient | null = this.httpClient;
+    const lease: TriageLease | null = this.currentTriageLease();
+    if (this.triagePreparing || env === null || store === null || socket === null || http === null ||
+      lease === null || !pickerMounted()) throw new Error('The selected Desktop is no longer available.');
+    const current = (): boolean => pickerMounted() && env === this.activeEnv && store === this.threadStore &&
+      socket === this.webSocket && sameTriageLease(lease, this.currentTriageLease());
+    this.triagePreparing = true;
+    try {
+      const api: EnvironmentApi = new EnvironmentApi(http, env);
+      const session: TriageSessionWire = (await api.triageSessionState()) as TriageSessionWire;
+      if (!current() || !canPrepareTriage(session, store.supportsTriage())) {
+        throw new Error('Triage requires this Desktop’s permission to operate threads.');
+      }
+      const prepared: TriagePreparedDraft | null = await prepareTriageDraft(
+        (): Promise<string> => store.ensureScratchProject(),
+        async (projectId: string): Promise<boolean> => {
+          // Do not accept the placeholder inserted by ensureScratchProject.
+          for (let attempt: number = 0; attempt < 40 && current(); attempt++) {
+            const project: ProjectSummary | null = store.projectById(projectId);
+            if (project !== null && project.workspaceRoot.trim().length > 0) return true;
+            await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 250); });
+          }
+          return false;
+        },
+        (tag: string, payload: object): Promise<object> => socket.client.request(tag, payload), current);
+      if (prepared === null || !current()) throw new Error('The Desktop did not confirm a triage draft.');
+      await this.openDraftForProject(prepared.projectId, false, current, prepared.prompt, env.environmentId);
+    } finally {
+      this.triagePreparing = false;
+    }
+  }
+
   /** Opens the draft composer with the project's model default already chosen. */
-  private async openDraftForProject(projectId: string, preserveDraft: boolean = false): Promise<void> {
+  private async openDraftForProject(projectId: string, preserveDraft: boolean = false,
+    stillCurrent: (() => boolean) | null = null, initialText: string = '', triageOwner: string = '', draftId: string = ''): Promise<void> {
     const store: ThreadStore | null = this.threadStore;
     if (store === null) {
       throw new Error('The thread store is not ready');
     }
-    // Opening a draft (or changing its project) supersedes any submit still in flight.
-    this.invalidateDraftSubmission();
-    const project: ProjectSummary | null = store.projectById(projectId);
+    // Opening an ordinary draft (or changing its project) supersedes an in-flight submit.
+    if (stillCurrent === null) this.invalidateDraftSubmission();
     let options: ModelOption[] = [];
     try {
       options = await store.modelOptions(projectId);
     } catch (_catalogError) {
       options = [];
+    }
+    const project: ProjectSummary | null = store.projectById(projectId);
+    if (stillCurrent !== null) {
+      if (!stillCurrent() || store !== this.threadStore || project === null ||
+        project.workspaceRoot.trim().length === 0 || this.unsentDraftsStore === null) {
+        throw new Error('The triage draft could not be opened on its original Desktop.');
+      }
+      this.invalidateDraftSubmission();
     }
     this.draftModelOptions = toModelOptionItems(options);
     this.syncCatalogFromStore(store);
@@ -1492,10 +2255,12 @@ struct Index {
       this.draftInitialWorkspace = null;
     }
     if (!preserveDraft) {
-      this.activeUnsentDraftId = randomUuidV4();
-      this.draftInitialText = '';
-      this.draftCurrentText = '';
+      this.activeUnsentDraftId = draftId.length > 0 ? draftId : randomUuidV4();
+      this.triageDraftEnvironmentId = triageOwner;
+      this.draftInitialText = initialText;
+      this.draftCurrentText = initialText;
       this.draftAttachments = [];
+      if (triageOwner.length > 0) this.handleDraftTextChanged(initialText);
     } else if (this.draftCurrentText.trim().length > 0 && this.unsentDraftsStore !== null) {
       if (this.activeUnsentDraftId.length === 0) {
         this.activeUnsentDraftId = randomUuidV4();
@@ -1521,6 +2286,7 @@ struct Index {
       projectRoot: this.draftProjectRoot,
       text: text,
       updatedAtMs: Date.now(),
+      triageEnvironmentId: this.triageDraftEnvironmentId.length > 0 ? this.triageDraftEnvironmentId : undefined,
       workspaceMode: workspace !== null ? workspace.mode : 'local',
       workspaceBranch: workspace !== null ? workspace.branch : '',
       workspaceWorktreePath: workspace !== null ? workspace.worktreePath : '',
@@ -1528,8 +2294,33 @@ struct Index {
     };
   }
 
+  private visibleTaskDrafts(environmentId: string): UnsentTaskDraft[] {
+    return this.unsentTaskDrafts.filter((draft: UnsentTaskDraft): boolean =>
+      (draft.triageEnvironmentId ?? '').length === 0 || draft.triageEnvironmentId === environmentId);
+  }
+
   private async handleResumeUnsentDraft(draft: UnsentTaskDraft): Promise<void> {
     const store: ThreadStore | null = this.threadStore;
+    const owner: string = draft.triageEnvironmentId ?? '';
+    if (owner.length > 0) {
+      if (this.phase === 'connected' && triageDraftAllowed(owner, this.activeEnv?.environmentId ?? '',
+        (store?.projectById(draft.projectId)?.workspaceRoot.trim().length ?? 0) > 0)) {
+        const epoch: number = this.connectionEpoch;
+        const selection: number = this.threadSelectionGeneration;
+        const version: number = this.draftSubmitVersion;
+        // Ordinary draft resume is eager; a triage draft only commits after the same owner checks.
+        try {
+          await this.openDraftForProject(draft.projectId, false,
+            (): boolean => this.connectionEpoch === epoch && this.threadSelectionGeneration === selection &&
+              version === this.draftSubmitVersion && this.phase === 'connected' && this.threadStore === store &&
+              this.activeEnv?.environmentId === owner && this.workspacePage.length === 0 && !this.draftVisible,
+            draft.text, owner, draft.id);
+        } catch (_stale) {
+        }
+      }
+      return;
+    }
+    this.triageDraftEnvironmentId = '';
     this.invalidateDraftSubmission();
     this.errorMessage = '';
     this.draftProjectId = draft.projectId;
@@ -1624,11 +2415,16 @@ struct Index {
       this.draftModelName = '';
       this.draftModelLabel = '';
       this.draftModelProvider = '';
+      this.draftModelOptionsSelection = undefined;
       return;
     }
     const key: string = `${selection.instanceId}:${selection.model}`;
     this.draftModelInstanceId = selection.instanceId;
     this.draftModelName = selection.model;
+    this.draftModelOptionsSelection =
+      selection.options !== undefined && selection.options.length > 0
+        ? selection.options.slice()
+        : undefined;
     let label: string = selection.model;
     let provider: string = '';
     for (let i: number = 0; i < this.draftModelOptions.length; i++) {
@@ -1644,7 +2440,11 @@ struct Index {
   }
 
   private handleSelectDraftModel(selection: ModelSelectionPayload): void {
-    this.applyDraftModel({ instanceId: selection.instanceId, model: selection.model });
+    this.applyDraftModel({
+      instanceId: selection.instanceId,
+      model: selection.model,
+      options: selection.options !== undefined && selection.options.length > 0 ? selection.options.slice() : undefined,
+    });
   }
 
   private handleDraftRuntimeMode(mode: string): void {
@@ -1686,31 +2486,63 @@ struct Index {
     }
   }
 
-  private syncCatalogFromStore(store: ThreadStore, providerInstanceId: string = ''): void {
+  private async refreshThreadSlashCatalog(): Promise<void> {
+    const store: ThreadStore | null = this.threadStore;
+    const threadId: string = this.selectedThreadId;
+    const generation: number = this.threadSelectionGeneration;
+    const owner: PairedEnvironment | null = this.activeEnv;
+    const provider = this.threadModelSelection ?? this.threadReportedModelSelection;
+    const instanceId: string = provider !== null ? provider.instanceId.trim() : '';
+    const cwd: string = this.selectedThreadWorktreePath || this.selectedThreadProjectRoot;
+    if (store === null || owner === null || this.phase !== 'connected' || threadId.length === 0 ||
+      instanceId.length === 0 || cwd.length === 0) {
+      return;
+    }
+    const key: string = JSON.stringify([owner.environmentId, generation, threadId, instanceId, cwd]);
+    const now: number = Date.now();
+    if (key === this.threadSlashRefreshKey && now - this.threadSlashRefreshAt < 30000) {
+      return;
+    }
+    this.threadSlashRefreshKey = key;
+    this.threadSlashRefreshAt = now;
+    try {
+      const rows = await store.refreshThreadSlashMenu(instanceId, cwd);
+      const currentProvider = this.threadModelSelection ?? this.threadReportedModelSelection;
+      if (rows !== null && store === this.threadStore && owner === this.activeEnv &&
+        generation === this.threadSelectionGeneration && threadId === this.selectedThreadId &&
+        this.phase === 'connected' && currentProvider !== null && currentProvider.instanceId.trim() === instanceId &&
+        cwd === (this.selectedThreadWorktreePath || this.selectedThreadProjectRoot)) {
+        this.threadSlashItems = this.mapSlashRows(rows);
+      }
+    } catch (_caught) {
+      // Older/read-restricted hosts keep only their existing same-provider config rows.
+    }
+  }
+
+  private syncThreadSlashCatalog(store: ThreadStore): void {
+    const provider = this.threadModelSelection ?? this.threadReportedModelSelection;
+    const instanceId: string = provider !== null ? provider.instanceId.trim() : '';
+    const cwd: string = this.selectedThreadWorktreePath || this.selectedThreadProjectRoot;
+    const rows = store.slashMenuItems(instanceId, cwd);
+    this.threadSlashItems = this.mapSlashRows(rows.filter((row) => instanceId.length > 0 || row.providerInstanceId.length === 0));
+  }
+
+  private syncCatalogFromStore(store: ThreadStore): void {
     const label: string = store.environmentLabel().trim();
     if (label.length > 0) {
       this.serverEnvironmentLabel = label;
       void this.persistEnvironmentLabel(label);
     }
-    const items = store.slashMenuItems(providerInstanceId);
+    this.draftSlashItems = this.mapSlashRows(store.slashMenuItems());
+  }
+
+  private mapSlashRows(items: ProviderSlashMenuItem[]): ComposerSlashItem[] {
     const mapped: ComposerSlashItem[] = [];
     for (let i: number = 0; i < items.length; i++) {
       const row = items[i];
-      const mappedItem: ComposerSlashItem = {
-        id: row.id,
-        kind: row.kind,
-        name: row.name,
-        label: row.label,
-        description: row.description,
-      };
-      mapped.push(mappedItem);
+      mapped.push({ id: row.id, kind: row.kind, name: row.name, label: row.label, description: row.description });
     }
-    if (providerInstanceId.length > 0) {
-      this.threadSlashItems = mapped;
-    } else {
-      this.draftSlashItems = mapped;
-      this.threadSlashItems = mapped;
-    }
+    return mapped;
   }
 
   /** The environment chip names the host the draft will start on. */
@@ -1750,7 +2582,35 @@ struct Index {
     return {
       instanceId: this.draftModelInstanceId,
       model: this.draftModelName,
+      options: this.draftModelOptionsSelection,
     };
+  }
+
+  private observeProjectClone(
+    projectId: string, onUpdate: (update: ProjectCloneUpdate) => void,
+  ): () => void {
+    const store: ThreadStore | null = this.threadStore;
+    const owner: string = this.activeEnv?.environmentId ?? '';
+    if (store === null || this.phase !== 'connected' || owner.length === 0) {
+      onUpdate({ phase: 'unavailable', percent: -1 });
+      return (): void => {};
+    }
+    return store.observeProjectClone(projectId, (update: ProjectCloneUpdate): void => {
+      if (this.threadStore === store && this.activeEnv?.environmentId === owner) onUpdate(update);
+    });
+  }
+
+  private async handleAddProjectSource(input: ProjectSourceInput): Promise<ProjectSourceResult> {
+    const store: ThreadStore | null = this.threadStore;
+    const owner: string = this.activeEnv?.environmentId ?? '';
+    if (store === null || this.phase !== 'connected' || owner.length === 0) {
+      throw new Error('Connect to the Desktop that owns the destination folder.');
+    }
+    const result: ProjectSourceResult = await store.addProjectSource(input);
+    if (this.threadStore !== store || this.activeEnv?.environmentId !== owner) {
+      throw new Error('The Desktop changed. Check the original Desktop before retrying.');
+    }
+    return result;
   }
 
   private async handleSelectProject(project: ProjectSummary): Promise<void> {
@@ -1804,6 +2664,11 @@ struct Index {
     if (store === null) {
       throw new Error('The thread store is not ready');
     }
+    if (this.triageDraftEnvironmentId.length > 0 && !triageDraftAllowed(this.triageDraftEnvironmentId,
+      this.activeEnv?.environmentId ?? '', this.phase === 'connected' &&
+      (store.projectById(this.draftProjectId)?.workspaceRoot.trim().length ?? 0) > 0)) {
+      throw new Error('Open this triage draft on its original Desktop.');
+    }
     if (this.draftModelInstanceId.length === 0 || this.draftModelName.length === 0) {
       throw new Error('Select a model');
     }
@@ -1813,6 +2678,7 @@ struct Index {
     const selection: ModelSelection = {
       instanceId: this.draftModelInstanceId,
       model: this.draftModelName,
+      options: this.draftModelOptionsSelection,
     };
     const requestVersion: number = ++this.draftSubmitVersion;
     const draftId: string = this.activeUnsentDraftId;
@@ -1948,8 +2814,61 @@ struct Index {
     });
   }
 
+  private showUndoBanner(kind: string, threadId: string, message: string): void {
+    if (this.undoBannerTimer >= 0) {
+      clearTimeout(this.undoBannerTimer);
+      this.undoBannerTimer = -1;
+    }
+    this.undoBannerKind = kind;
+    this.undoBannerThreadId = threadId;
+    this.undoBannerMessage = message;
+    this.undoBannerTimer = setTimeout((): void => {
+      this.undoBannerMessage = '';
+      this.undoBannerKind = '';
+      this.undoBannerThreadId = '';
+      this.undoBannerTimer = -1;
+    }, 5500);
+  }
+
+  private dismissUndoBanner(): void {
+    if (this.undoBannerTimer >= 0) {
+      clearTimeout(this.undoBannerTimer);
+      this.undoBannerTimer = -1;
+    }
+    this.undoBannerMessage = '';
+    this.undoBannerKind = '';
+    this.undoBannerThreadId = '';
+  }
+
+  private executeUndoBanner(): void {
+    const kind: string = this.undoBannerKind;
+    const threadId: string = this.undoBannerThreadId;
+    this.dismissUndoBanner();
+    if (threadId.length === 0) {
+      return;
+    }
+    if (kind === 'archive') {
+      this.runThreadCommand((store: ThreadStore): Promise<void> => store.unarchiveThread(threadId));
+    } else if (kind === 'settle') {
+      this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
+    } else if (kind === 'snooze') {
+      this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
+    }
+  }
+
+  private handleSettleThreadWithUndo(threadId: string): void {
+    this.runThreadCommand((store: ThreadStore): Promise<void> => store.settleThread(threadId));
+    this.showUndoBanner('settle', threadId, 'Thread settled');
+  }
+
+  private handleSnoozeThreadWithUndo(threadId: string, isoUntil: string): void {
+    this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(threadId, isoUntil));
+    this.showUndoBanner('snooze', threadId, 'Thread snoozed');
+  }
+
   private handleArchiveThreadAction(threadId: string): void {
     this.runThreadCommand((store: ThreadStore): Promise<void> => store.archiveThread(threadId));
+    this.showUndoBanner('archive', threadId, 'Thread archived');
     if (this.selectedThreadId === threadId) {
       this.leaveThread();
     }
@@ -2146,6 +3065,25 @@ struct Index {
     this.selectedThreadActiveTerminalId = activeId;
   }
 
+  private async mcpRpcCall(tag: string, payload: object): Promise<object> {
+    const socket: T3WebSocket | null = this.webSocket;
+    if (socket === null) {
+      throw new Error('Not connected to this environment.');
+    }
+    return socket.client.request(tag, payload);
+  }
+
+  private async resolveHtmlRenderAttachmentUrl(attachmentId: string, fileName: string): Promise<string | null> {
+    const attachment: ThreadAttachment = {
+      type: 'file',
+      id: attachmentId,
+      name: fileName,
+      mimeType: 'text/html',
+      sizeBytes: 0,
+    };
+    return this.resolveAttachmentUrl(attachment);
+  }
+
   private async resolveAttachmentUrl(attachment: ThreadAttachment): Promise<string | null> {
     const store: FilesStore | null = this.filesStore;
     const baseUrl: string = this.activeEnv?.httpBaseUrl ?? this.serverUrl;
@@ -2178,6 +3116,46 @@ struct Index {
             this.attachmentUrlCache.delete(oldest);
           }
         }
+        this.attachmentUrlCache.set(cacheKey, {
+          url: resolved,
+          expiresAtMs: Date.now() + ATTACHMENT_URL_CACHE_TTL_MS,
+        });
+      }
+      return resolved;
+    } catch (_caught) {
+      return null;
+    }
+  }
+
+  private async resolveMarkdownMediaUrl(target: string, isVideo: boolean): Promise<string | null> {
+    const raw: string = target.trim();
+    if (raw.length === 0) {
+      return null;
+    }
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      return raw;
+    }
+    const store: FilesStore | null = this.filesStore;
+    const baseUrl: string = this.activeEnv?.httpBaseUrl ?? this.serverUrl;
+    const envId: string = this.activeEnv?.environmentId ?? '';
+    const threadId: string = this.selectedThreadId.trim();
+    if (store === null || baseUrl.length === 0 || threadId.length === 0) {
+      return null;
+    }
+    const cacheKey: string = `md|${envId}|${threadId}|${isVideo ? 'v' : 'i'}|${raw}`;
+    const cached: CachedAttachmentUrl | undefined = this.attachmentUrlCache.get(cacheKey);
+    if (cached !== undefined && cached.expiresAtMs > Date.now()) {
+      return cached.url;
+    }
+    try {
+      const relativeUrl: string = isVideo
+        ? await store.workspaceMediaAssetUrl('', raw, threadId)
+        : await store.workspaceFileAssetUrl('', raw, threadId);
+      if (this.filesStore !== store || (this.activeEnv?.environmentId ?? '') !== envId) {
+        return null;
+      }
+      const resolved: string | null = resolveAssetUrl(baseUrl, relativeUrl);
+      if (resolved !== null) {
         this.attachmentUrlCache.set(cacheKey, {
           url: resolved,
           expiresAtMs: Date.now() + ATTACHMENT_URL_CACHE_TTL_MS,
@@ -2271,6 +3249,9 @@ struct Index {
   }
 
   private showsWorkspaceTabs(): boolean {
+    if (this.threadPromptReview !== null) {
+      return false;
+    }
     if (
       this.showConnectView ||
       this.filesVisible ||
@@ -2282,7 +3263,11 @@ struct Index {
     ) {
       return false;
     }
-    return this.workspacePage.length > 0 || this.selectedThreadId.length === 0 || this.isWideLayout();
+    return (
+      this.workspacePage.length > 0 ||
+      this.selectedThreadId.length === 0 ||
+      this.isWideLayout()
+    );
   }
 
 
@@ -2338,6 +3323,46 @@ struct Index {
       this.phase = 'failed';
       this.errorMessage = formatErrorMessage(caught as Object);
       this.statusMessage = 'Failed to switch environment';
+    }
+  }
+
+  private async handleRemoveSavedEnvironment(environmentId: string): Promise<void> {
+    if (this.activeEnv !== null && this.activeEnv.environmentId === environmentId) {
+      return;
+    }
+    try {
+      const auth: PairingAuth = this.ensureAuthServices();
+      await auth.removeSaved(environmentId);
+      await this.refreshSavedEnvironments();
+    } catch (caught) {
+      this.errorMessage = formatErrorMessage(caught as Object);
+    }
+  }
+
+  private async handleStartThreadFromIssue(entry: IssueEntryView): Promise<void> {
+    const store: ThreadStore | null = this.threadStore;
+    if (store === null) {
+      this.errorMessage = 'Not connected to the server, cannot create a thread';
+      return;
+    }
+    this.workspacePage = '';
+    const targetProjectId: string | null =
+      entry.projectId.length > 0 && store.projectById(entry.projectId) !== null
+        ? entry.projectId
+        : store.preferredProjectId();
+    if (targetProjectId === null) {
+      this.projectPickerVisible = true;
+      return;
+    }
+    try {
+      await this.openDraftForProject(targetProjectId, false);
+      const headerLine: string = `Investigate and resolve issue ${entry.displayKey}: ${entry.title}`;
+      const promptText: string = entry.url.length > 0 ? `${headerLine}\n${entry.url}` : headerLine;
+      this.draftInitialText = promptText;
+      this.draftCurrentText = promptText;
+      this.handleDraftTextChanged(promptText);
+    } catch (caught) {
+      this.errorMessage = formatErrorMessage(caught as Object);
     }
   }
 
@@ -2398,6 +3423,21 @@ struct Index {
     }
   }
 
+  private isImmersiveThreadScreen(): boolean {
+    return (
+      !this.isWideLayout() &&
+      this.activeEnv !== null &&
+      this.workspacePage.length === 0 &&
+      !this.filesVisible &&
+      !this.diffVisible &&
+      !this.terminalVisible &&
+      !this.draftVisible &&
+      !this.projectPickerVisible &&
+      !this.archiveVisible &&
+      this.selectedThreadId.length > 0
+    );
+  }
+
   build() {
     Column() {
       GridRow({
@@ -2439,6 +3479,17 @@ struct Index {
           }
           .height('100%')
 
+        } else if (this.threadPromptReview !== null) {
+          GridCol({ span: 12 }) {
+            ThreadPromptLinkReview({
+              fromShare: this.promptReviewFromShare,
+              prompt: this.threadPromptReview?.prompt ?? '',
+              threadTitle: this.selectedThreadTitle,
+              onCancel: (): void => { this.threadPromptReview = null; },
+              onUse: (): void => { this.applyThreadPromptReview(); },
+            });
+          }
+          .height('100%');
         } else if (this.archiveVisible) {
           GridCol({ span: 12 }) {
             ArchivedThreadsView({
@@ -2473,6 +3524,8 @@ struct Index {
             Column() {
               ForEach([`${this.connectionEpoch}|${this.phase === 'connected'}`], (_key: string) => {
                 SettingsView({
+                  verifyScheduledTaskWrite: (owner: string, expected: RpcClient): Promise<boolean> =>
+                    this.verifyScheduledTaskWrite(owner, expected),
                   client: this.phase === 'connected' ? this.webSocket?.client ?? null : null,
                   serverUrl: this.serverUrl,
                   environmentId: this.activeEnv?.environmentId ?? '',
@@ -2496,6 +3549,9 @@ struct Index {
                   },
                   onSelectSavedEnvironment: (environmentId: string): void => {
                     void this.handleSelectSavedEnvironment(environmentId);
+                  },
+                  onRemoveSavedEnvironment: (environmentId: string): void => {
+                    void this.handleRemoveSavedEnvironment(environmentId);
                   },
                   registerBackHandler: (handler: (() => boolean) | null): void => {
                     this.settingsBackHandler = handler;
@@ -2539,6 +3595,50 @@ struct Index {
             .height('100%');
           }
           .height('100%')
+        } else if (this.workspacePage === 'workflows') {
+          GridCol({ span: 12 }) {
+            Column() {
+              ForEach([`${this.connectionEpoch}|${this.phase === 'connected'}`], (_key: string) => {
+                WorkflowsReadView({
+                  client: this.phase === 'connected' ? this.webSocket?.client ?? null : null,
+                  online: this.phase === 'connected',
+                  registerBack: (handler: (() => boolean) | null): void => {
+                    this.workflowRunsBackHandler = handler;
+                  },
+                  showHeading: true,
+                });
+              }, (key: string): string => key);
+            }
+            .width('100%')
+            .height('100%');
+          }
+          .height('100%');
+        } else if (this.workspacePage === 'issues') {
+          GridCol({ span: 12 }) {
+            Column() {
+              ForEach([`${this.connectionEpoch}|${this.phase === 'connected'}`], (key: string) => {
+                IssuesView({
+                  store: this.issuesStore,
+                  desktopLabel: this.environmentLabel(),
+                  environmentId: this.activeEnv?.environmentId ?? '',
+                  reloadKey: key,
+                  connected: this.phase === 'connected',
+                  onOpenExternalUrl: (url: string): void => {
+                    void this.openExternalPullRequestUrl(url);
+                  },
+                  onStartThreadFromIssue: (entry: IssueEntryView): void => {
+                    void this.handleStartThreadFromIssue(entry);
+                  },
+                  registerBackHandler: (handler: (() => boolean) | null): void => {
+                    this.issuesBackHandler = handler;
+                  },
+                });
+              }, (key: string): string => key);
+            }
+            .width('100%')
+            .height('100%');
+          }
+          .height('100%')
         } else if (this.diffVisible) {
           GridCol({ span: 12 }) {
             ThreadDiffView({
@@ -2551,6 +3651,10 @@ struct Index {
               diffStore: this.diffStore,
               registerBackHandler: (handler: (() => boolean) | null): void => {
                 this.diffBackHandler = handler;
+              },
+              onSendReviewComments: (prompt: string): void => {
+                this.diffVisible = false;
+                void this.handleSendThreadMessage(prompt);
               },
               onBack: (): void => {
                 this.diffVisible = false;
@@ -2595,13 +3699,16 @@ struct Index {
                 : `${this.connectionEpoch}|thread|${this.selectedThreadId}|${this.filesWorkspaceRoot}`,
               threadId: this.draftVisible ? '' : this.selectedThreadId,
               httpBaseUrl: this.activeEnv?.httpBaseUrl ?? this.serverUrl,
+              initialPreviewPath: this.filesInitialPreviewPath,
               filesStore: this.filesStore,
+              filesConnectionRef: this.filesConnectionRef,
               client: this.phase === 'connected' ? this.webSocket?.client ?? null : null,
               registerBackHandler: (handler: (() => boolean) | null): void => {
                 this.filesBackHandler = handler;
               },
               onBack: (): void => {
                 this.filesVisible = false;
+                this.filesInitialPreviewPath = '';
               },
             });
           }
@@ -2632,7 +3739,8 @@ struct Index {
                   initialWorkspace: this.draftInitialWorkspace,
                   defaultWorkspaceMode: this.draftDefaultWorkspaceMode(),
                   defaultStartFromOrigin: this.draftDefaultStartFromOrigin(),
-                  workspaceLaunchSupported: true,
+                  workspaceLaunchSupported: this.triageDraftEnvironmentId.length === 0,
+                  triageProjectLocked: this.triageDraftEnvironmentId.length > 0,
                   resolveClient: (): RpcClient | null =>
                     this.phase === 'connected' ? (this.webSocket?.client ?? null) : null,
                   onWorkspaceSelectionChange: (selection: DraftWorkspaceSelection): void => {
@@ -2642,10 +3750,19 @@ struct Index {
                     this.openDraftFiles();
                   },
                   onSelectProject: (): void => {
-                    this.projectPickerVisible = true;
+                    if (this.triageDraftEnvironmentId.length === 0) this.projectPickerVisible = true;
                   },
                   onSelectModel: (selection: ModelSelectionPayload): void => {
                     this.handleSelectDraftModel(selection);
+                  },
+                  onToggleFavoriteModel: (option: ModelOptionItem): void => {
+                    void this.handleToggleFavoriteModel(option);
+                  },
+                  onToggleHiddenModel: (option: ModelOptionItem): void => {
+                    void this.handleToggleHiddenModel(option);
+                  },
+                  onRefreshModelCatalog: (): void => {
+                    void this.handleRefreshModelCatalog();
                   },
                   onUpdateRuntimeMode: (mode: string): void => {
                     this.handleDraftRuntimeMode(mode);
@@ -2675,6 +3792,15 @@ struct Index {
               if (this.projectPickerVisible) {
                 NewTaskProjectPicker({
                   projects: this.projectPickerProjects(),
+                  canAddProject: this.phase === 'connected',
+                  triageAvailable: this.triagePickerAvailable(),
+                  triageReviewKey: this.triageReviewKey(),
+                  triageTargetLabel: this.environmentLabel(),
+                  onPrepareTriage: (mounted: () => boolean): Promise<void> => this.handlePrepareTriage(mounted),
+                  onAddProject: (input: ProjectSourceInput): Promise<ProjectSourceResult> =>
+                    this.handleAddProjectSource(input),
+                  observeClone: (id: string, onUpdate: (update: ProjectCloneUpdate) => void): (() => void) =>
+                    this.observeProjectClone(id, onUpdate),
                   onSelectProject: (project: ProjectSummary): void => {
                     this.handleSelectProject(project);
                   },
@@ -2692,11 +3818,31 @@ struct Index {
           }
           .height('100%')
         } else if (this.isWideLayout()) {
+          if (!this.wideSidebarCollapsed) {
           GridCol({ span: { xs: 12, sm: 12, md: 4, lg: 4 } }) {
+            Column() {
+            Row() {
+              Blank();
+              Text('Collapse')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(IosTheme.FOREGROUND_MUTED)
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .borderRadius(10)
+                .backgroundColor(IosTheme.ROW_HOVER_BG)
+                .accessibilityText('Collapse sidebar')
+                .onClick((): void => {
+                  this.setWideSidebarCollapsed(true);
+                });
+            }
+            .width('100%')
+            .padding({ left: 8, right: 8, top: 4, bottom: 2 })
+            .justifyContent(FlexAlign.End);
             ThreadList({
               hasMore: this.shellHasMore,
                   unloadedSettledCount: this.shellOlderSettledCount,
               pane: 'sidebar',
+              sidebarIsFixed: true,
               onLoadMore: (): void => {
                 this.handleLoadMoreThreads();
               },
@@ -2707,7 +3853,12 @@ struct Index {
               errorMessage: this.errorMessage,
               creating: this.creatingThread,
               fallbackHostLabel: this.environmentLabel(),
-              unsentDrafts: this.unsentTaskDrafts,
+              savedEnvironments: this.savedEnvironments,
+              activeEnvironmentId: this.activeEnv?.environmentId ?? '',
+              onSelectSavedEnvironment: (environmentId: string): void => {
+                void this.handleSelectSavedEnvironment(environmentId);
+              },
+              unsentDrafts: this.visibleTaskDrafts(this.activeEnv?.environmentId ?? ''),
               onSelectThread: (threadId: string): void => {
                 this.handleSelectThread(threadId);
               },
@@ -2730,13 +3881,13 @@ struct Index {
                 this.runThreadCommand((store: ThreadStore): Promise<void> => store.unpinThread(threadId));
               },
               onSettleThread: (threadId: string): void => {
-                this.runThreadCommand((store: ThreadStore): Promise<void> => store.settleThread(threadId));
+                this.handleSettleThreadWithUndo(threadId);
               },
               onUnsettleThread: (threadId: string): void => {
                 this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
               },
               onSnoozeThread: (threadId: string, isoUntil: string): void => {
-                this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(threadId, isoUntil));
+                this.handleSnoozeThreadWithUndo(threadId, isoUntil);
               },
               onUnsnoozeThread: (threadId: string): void => {
                 this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
@@ -2756,17 +3907,47 @@ struct Index {
               onDeleteThread: (threadId: string): void => {
                 this.handleDeleteThreadAction(threadId);
               },
-            });
+            })
+              .width('100%')
+              .layoutWeight(1);
+            }
+            .width('100%')
+            .height('100%');
           }
-          .height('100%')
+          .height('100%');
+          }
 
-          GridCol({ span: { xs: 12, sm: 12, md: 8, lg: 8 } }) {
+          GridCol({ span: { xs: 12, sm: 12, md: this.wideSidebarCollapsed ? 12 : 8, lg: this.wideSidebarCollapsed ? 12 : 8 } }) {
+            Column() {
+            if (this.wideSidebarCollapsed) {
+              Row() {
+                Text('Sidebar')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(IosTheme.FOREGROUND_MUTED)
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .borderRadius(10)
+                  .backgroundColor(IosTheme.ROW_HOVER_BG)
+                  .accessibilityText('Expand sidebar')
+                  .onClick((): void => {
+                    this.setWideSidebarCollapsed(false);
+                  });
+                Blank();
+              }
+              .width('100%')
+              .padding({ left: 8, right: 8, top: 4, bottom: 2 });
+            }
             if (this.selectedThreadId.length > 0) {
               ThreadView({
                 environmentId: this.activeEnv?.environmentId ?? '',
                 threadId: this.selectedThreadId,
                 threadTitle: this.selectedThreadTitle,
                 threadStatus: this.selectedThreadStatus,
+                backgroundWork: this.visibleBackgroundWork(this.threads, this.archivedThreads),
+                guestShareConnectionEpoch: this.connectionEpoch,
+                onReviewGuestShare: (threadId: string): Promise<GuestShareReview> => this.reviewGuestShare(threadId),
+                onCreateGuestShare: (threadId: string, host: string, active: boolean): Promise<string> =>
+                  this.createGuestShare(threadId, host, active),
                 projectLabel: this.selectedThreadProjectTitle,
                 hostLabel: this.environmentLabel(),
                 messages: this.messages,
@@ -2779,7 +3960,12 @@ struct Index {
                 showBackButton: false,
                 modelOptions: this.threadModelOptions,
                 slashItems: this.threadSlashItems,
+                onOpenSlashCatalog: (): void => { void this.refreshThreadSlashCatalog(); },
                 currentModelSelection: this.threadModelSelection,
+                reportedModelSelection: this.threadReportedModelSelection,
+                htmlPreviewHttpBaseUrl: this.activeEnv?.httpBaseUrl ?? this.serverUrl,
+                resolveHtmlAttachmentUrl: (attachmentId: string, fileName: string): Promise<string | null> =>
+                  this.resolveHtmlRenderAttachmentUrl(attachmentId, fileName),
                 runtimeMode: this.threadRuntimeMode,
                 usesLargeControls: this.usesLargeControlsPref,
                 canSteerActiveTurn: this.canSteerActiveTurn,
@@ -2807,20 +3993,43 @@ struct Index {
                 isPinned: this.selectedThreadPinned,
                 isSettled: this.selectedThreadSettled,
                 isSnoozed: this.selectedThreadSnoozed,
+                compactBeforeSendTokens: this.selectedThreadContextTokens >= 100000 ? this.selectedThreadContextTokens : 0,
                 initialDraftText: this.threadInitialDraftText,
+                mcpRpc: (tag: string, payload: object): Promise<object> => this.mcpRpcCall(tag, payload),
                 resolveAttachmentUrl: (attachment: ThreadAttachment): Promise<string | null> =>
                   this.resolveAttachmentUrl(attachment),
+                resolveMarkdownMediaUrl: (target: string, isVideo: boolean): Promise<string | null> =>
+                  this.resolveMarkdownMediaUrl(target, isVideo),
+                onOpenSubagentThread: (threadId: string): void => {
+                  void this.handleSelectThread(threadId);
+                },
                 onSelectModel: (selection: object): void => {
                   this.handleThreadSelectModel(selection);
                 },
                 onUpdateRuntimeMode: (mode: string): void => {
                   this.handleThreadUpdateRuntimeMode(mode);
                 },
+                onToggleFavoriteModel: (option: ModelOptionItem): void => {
+                  void this.handleToggleFavoriteModel(option);
+                },
+                onToggleHiddenModel: (option: ModelOptionItem): void => {
+                  void this.handleToggleHiddenModel(option);
+                },
+                onRefreshModelCatalog: (): void => {
+                  void this.handleRefreshModelCatalog();
+                },
                 onCreateThread: (): void => {
                   this.handleCreateThread();
                 },
                 onOpenFiles: (): void => {
+                  this.filesInitialPreviewPath = '';
                   this.filesVisible = this.filesWorkspaceRoot.length > 0;
+                },
+                onOpenFilePath: (path: string): void => {
+                  if (this.filesWorkspaceRoot.length > 0) {
+                    this.filesInitialPreviewPath = path;
+                    this.filesVisible = true;
+                  }
                 },
                 onOpenReview: (mode: string): void => {
                   this.openReviewView(mode);
@@ -2930,8 +4139,11 @@ struct Index {
                 },
                 onSettleToggle: (): void => {
                   const targetId: string = this.selectedThreadId;
-                  this.runThreadCommand((store: ThreadStore): Promise<void> =>
-                    this.selectedThreadSettled ? store.unsettleThread(targetId) : store.settleThread(targetId));
+                  if (this.selectedThreadSettled) {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(targetId));
+                  } else {
+                    this.handleSettleThreadWithUndo(targetId);
+                  }
                 },
                 onSnoozeAction: (): void => {
                   const targetId: string = this.selectedThreadId;
@@ -2939,7 +4151,7 @@ struct Index {
                     this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(targetId));
                   } else {
                     const untilIso: string = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(targetId, untilIso));
+                    this.handleSnoozeThreadWithUndo(targetId, untilIso);
                   }
                 },
                 onArchiveThread: (): void => {
@@ -2962,11 +4174,11 @@ struct Index {
               });
             } else {
               Column({ space: 8 }) {
-                Text('Select a thread')
+                Text(appText(this.appLocale, 'Select a thread'))
                   .fontSize(18)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(IosTheme.FOREGROUND);
-                Text('Pick one from the list, or compose a new task.')
+                Text(appText(this.appLocale, 'Pick one from the list, or compose a new task.'))
                   .fontSize(14)
                   .fontColor(IosTheme.FOREGROUND_MUTED)
                   .textAlign(TextAlign.Center)
@@ -2978,17 +4190,25 @@ struct Index {
               .backgroundColor(IosTheme.SUBTLE_BG)
               .borderRadius(12);
             }
+            }
+            .width('100%')
+            .height('100%');
           }
           .height('100%')
         } else {
           GridCol({ span: 12 }) {
-            Stack({ alignContent: Alignment.Start }) {
+            Stack({ alignContent: Alignment.TopStart }) {
             if (this.selectedThreadId.length > 0) {
               ThreadView({
                 environmentId: this.activeEnv?.environmentId ?? '',
                 threadId: this.selectedThreadId,
                 threadTitle: this.selectedThreadTitle,
                 threadStatus: this.selectedThreadStatus,
+                backgroundWork: this.visibleBackgroundWork(this.threads, this.archivedThreads),
+                guestShareConnectionEpoch: this.connectionEpoch,
+                onReviewGuestShare: (threadId: string): Promise<GuestShareReview> => this.reviewGuestShare(threadId),
+                onCreateGuestShare: (threadId: string, host: string, active: boolean): Promise<string> =>
+                  this.createGuestShare(threadId, host, active),
                 projectLabel: this.selectedThreadProjectTitle,
                 hostLabel: this.environmentLabel(),
                 messages: this.messages,
@@ -3001,7 +4221,12 @@ struct Index {
                 showBackButton: true,
                 modelOptions: this.threadModelOptions,
                 slashItems: this.threadSlashItems,
+                onOpenSlashCatalog: (): void => { void this.refreshThreadSlashCatalog(); },
                 currentModelSelection: this.threadModelSelection,
+                reportedModelSelection: this.threadReportedModelSelection,
+                htmlPreviewHttpBaseUrl: this.activeEnv?.httpBaseUrl ?? this.serverUrl,
+                resolveHtmlAttachmentUrl: (attachmentId: string, fileName: string): Promise<string | null> =>
+                  this.resolveHtmlRenderAttachmentUrl(attachmentId, fileName),
                 runtimeMode: this.threadRuntimeMode,
                 usesLargeControls: this.usesLargeControlsPref,
                 canSteerActiveTurn: this.canSteerActiveTurn,
@@ -3029,20 +4254,43 @@ struct Index {
                 isPinned: this.selectedThreadPinned,
                 isSettled: this.selectedThreadSettled,
                 isSnoozed: this.selectedThreadSnoozed,
+                compactBeforeSendTokens: this.selectedThreadContextTokens >= 100000 ? this.selectedThreadContextTokens : 0,
                 initialDraftText: this.threadInitialDraftText,
+                mcpRpc: (tag: string, payload: object): Promise<object> => this.mcpRpcCall(tag, payload),
                 resolveAttachmentUrl: (attachment: ThreadAttachment): Promise<string | null> =>
                   this.resolveAttachmentUrl(attachment),
+                resolveMarkdownMediaUrl: (target: string, isVideo: boolean): Promise<string | null> =>
+                  this.resolveMarkdownMediaUrl(target, isVideo),
+                onOpenSubagentThread: (threadId: string): void => {
+                  void this.handleSelectThread(threadId);
+                },
                 onSelectModel: (selection: object): void => {
                   this.handleThreadSelectModel(selection);
                 },
                 onUpdateRuntimeMode: (mode: string): void => {
                   this.handleThreadUpdateRuntimeMode(mode);
                 },
+                onToggleFavoriteModel: (option: ModelOptionItem): void => {
+                  void this.handleToggleFavoriteModel(option);
+                },
+                onToggleHiddenModel: (option: ModelOptionItem): void => {
+                  void this.handleToggleHiddenModel(option);
+                },
+                onRefreshModelCatalog: (): void => {
+                  void this.handleRefreshModelCatalog();
+                },
                 onCreateThread: (): void => {
                   this.handleCreateThread();
                 },
                 onOpenFiles: (): void => {
+                  this.filesInitialPreviewPath = '';
                   this.filesVisible = this.filesWorkspaceRoot.length > 0;
+                },
+                onOpenFilePath: (path: string): void => {
+                  if (this.filesWorkspaceRoot.length > 0) {
+                    this.filesInitialPreviewPath = path;
+                    this.filesVisible = true;
+                  }
                 },
                 onOpenReview: (mode: string): void => {
                   this.openReviewView(mode);
@@ -3066,8 +4314,7 @@ struct Index {
                   this.threadViewBackHandler = handler;
                 },
                 onBack: (): void => {
-                  // One-shot pop back to the list (iOS-style). Avoid leaving the
-                  // thread pane visible under the sidebar drawer dual-pane peek.
+                  // Phone/folded: standalone detail page pops straight back to ThreadList.
                   this.leaveThread();
                 },
                 onPickMedia: (): Promise<void> => this.handlePickAttachments('thread', 'media'),
@@ -3157,8 +4404,11 @@ struct Index {
                 },
                 onSettleToggle: (): void => {
                   const targetId: string = this.selectedThreadId;
-                  this.runThreadCommand((store: ThreadStore): Promise<void> =>
-                    this.selectedThreadSettled ? store.unsettleThread(targetId) : store.settleThread(targetId));
+                  if (this.selectedThreadSettled) {
+                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(targetId));
+                  } else {
+                    this.handleSettleThreadWithUndo(targetId);
+                  }
                 },
                 onSnoozeAction: (): void => {
                   const targetId: string = this.selectedThreadId;
@@ -3166,7 +4416,7 @@ struct Index {
                     this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(targetId));
                   } else {
                     const untilIso: string = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(targetId, untilIso));
+                    this.handleSnoozeThreadWithUndo(targetId, untilIso);
                   }
                 },
                 onArchiveThread: (): void => {
@@ -3190,13 +4440,15 @@ struct Index {
                 .width('100%')
                 .height('100%')
                 .transition(TransitionEffect.move(TransitionEdge.END)
-                  .animation({ duration: 280, curve: Curve.EaseInOut }));
+                  .animation({ curve: this.springCurve() }));
             } else {
               ThreadList({
                 hasMore: this.shellHasMore,
                   unloadedSettledCount: this.shellOlderSettledCount,
                 pane: 'screen',
                 bottomInset: 12,
+                compactShelfReturn: this.compactShelfReturn,
+                compactWorkspaceKey: this.lastEnvironmentKey,
                 onLoadMore: (): void => {
                   this.handleLoadMoreThreads();
                 },
@@ -3207,7 +4459,12 @@ struct Index {
                 errorMessage: this.errorMessage,
                 creating: this.creatingThread,
                 fallbackHostLabel: this.environmentLabel(),
-                unsentDrafts: this.unsentTaskDrafts,
+                savedEnvironments: this.savedEnvironments,
+                activeEnvironmentId: this.activeEnv?.environmentId ?? '',
+                onSelectSavedEnvironment: (environmentId: string): void => {
+                  void this.handleSelectSavedEnvironment(environmentId);
+                },
+                unsentDrafts: this.visibleTaskDrafts(this.activeEnv?.environmentId ?? ''),
                 onSelectThread: (threadId: string): void => {
                   this.handleSelectThread(threadId);
                 },
@@ -3230,13 +4487,13 @@ struct Index {
                   this.runThreadCommand((store: ThreadStore): Promise<void> => store.unpinThread(threadId));
                 },
                 onSettleThread: (threadId: string): void => {
-                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.settleThread(threadId));
+                  this.handleSettleThreadWithUndo(threadId);
                 },
                 onUnsettleThread: (threadId: string): void => {
                   this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
                 },
                 onSnoozeThread: (threadId: string, isoUntil: string): void => {
-                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(threadId, isoUntil));
+                  this.handleSnoozeThreadWithUndo(threadId, isoUntil);
                 },
                 onUnsnoozeThread: (threadId: string): void => {
                   this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
@@ -3260,96 +4517,12 @@ struct Index {
                 .width('100%')
                 .height('100%')
                 .transition(TransitionEffect.move(TransitionEdge.START)
-                  .animation({ duration: 260, curve: Curve.EaseInOut }));
-            }
-
-            if (this.selectedThreadId.length > 0 && this.sidebarDrawerOpen) {
-              Column()
-                .width('100%')
-                .height('100%')
-                .backgroundColor('#52000000')
-                .onClick((): void => {
-                  this.sidebarDrawerOpen = false;
-                });
-              Column() {
-                ThreadList({
-                  hasMore: this.shellHasMore,
-                  unloadedSettledCount: this.shellOlderSettledCount,
-                  pane: 'sidebar',
-                  bottomInset: 12,
-                  onLoadMore: (): void => {
-                    this.handleLoadMoreThreads();
-                  },
-                  threads: this.threads,
-                  selectedThreadId: this.selectedThreadId,
-                  isSynchronized: this.shellSynchronized,
-                  disconnected: this.phase !== 'connected',
-                  errorMessage: this.errorMessage,
-                  creating: this.creatingThread,
-                  fallbackHostLabel: this.environmentLabel(),
-                  unsentDrafts: this.unsentTaskDrafts,
-                  onSelectThread: (threadId: string): void => {
-                    void this.handleSelectThread(threadId);
-                  },
-                  onCreateThread: (): void => {
-                    this.sidebarDrawerOpen = false;
-                    this.handleCreateThread();
-                  },
-                  onSwitchConnection: (): void => {
-                    this.sidebarDrawerOpen = false;
-                    this.handleSwitchConnection();
-                  },
-                  onResumeUnsentDraft: (draft: UnsentTaskDraft): void => {
-                    this.sidebarDrawerOpen = false;
-                    void this.handleResumeUnsentDraft(draft);
-                  },
-                  onDiscardUnsentDraft: (draftId: string): void => {
-                    this.handleDiscardUnsentDraft(draftId);
-                  },
-                  onPinThread: (threadId: string): void => {
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.pinThread(threadId));
-                  },
-                  onUnpinThread: (threadId: string): void => {
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unpinThread(threadId));
-                  },
-                  onSettleThread: (threadId: string): void => {
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.settleThread(threadId));
-                  },
-                  onUnsettleThread: (threadId: string): void => {
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
-                  },
-                  onSnoozeThread: (threadId: string, isoUntil: string): void => {
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(threadId, isoUntil));
-                  },
-                  onUnsnoozeThread: (threadId: string): void => {
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
-                  },
-                  onMarkUnread: (threadId: string): void => {
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.markThreadUnread(threadId));
-                  },
-                  onRenameThread: (threadId: string, title: string): void => {
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.renameThread(threadId, title));
-                  },
-                  onRegenerateTitle: (threadId: string): void => {
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.regenerateThreadTitle(threadId));
-                  },
-                  onArchiveThread: (threadId: string): void => {
-                    this.handleArchiveThreadAction(threadId);
-                  },
-                  onDeleteThread: (threadId: string): void => {
-                    this.handleDeleteThreadAction(threadId);
-                  },
-                });
-              }
-              .width('78%')
-              .height('100%')
-              .backgroundColor(IosTheme.DRAWER_BG)
-              .shadow({ radius: 18, color: '#33000000', offsetX: 2, offsetY: 0 })
-              .zIndex(20);
+                  .animation({ curve: this.springCurve() }));
             }
             }
             .width('100%')
             .height('100%')
+            .clip(true);
           }
           .height('100%')
         }
@@ -3359,9 +4532,52 @@ struct Index {
       .onBreakpointChange((breakpoint: string): void => {
         this.currentBreakpoint = breakpoint;
       });
+      if (this.undoBannerMessage.length > 0) {
+        Row({ space: 12 }) {
+          Text(this.undoBannerMessage)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          Text('Undo')
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#60A5FA')
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .onClick(() => {
+              this.executeUndoBanner();
+            });
+          Text('✕')
+            .fontSize(13)
+            .fontColor('#A1A1AA')
+            .padding(4)
+            .onClick(() => {
+              this.dismissUndoBanner();
+            });
+        }
+        .width('92%')
+        .padding({ left: 16, right: 12, top: 10, bottom: 10 })
+        .margin({ bottom: 8 })
+        .borderRadius(14)
+        .backgroundColor('#18181B')
+        .alignItems(VerticalAlign.Center);
+      }
+      if (this.commandPaletteVisible && this.canOpenCommandPalette()) {
+        Column() {
+          WorkspaceCommandPalette({
+            onDismiss: (): void => { this.dismissCommandPalette(); },
+            onSelect: (id: string): void => { this.chooseWorkspaceCommand(id); },
+          });
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 8 });
+      }
       if (this.showsWorkspaceTabs()) {
         WorkspaceTabsBar({
           selectedPage: this.workspacePage,
+          dark: this.appearanceDark,
           showCompose: this.workspacePage.length === 0 && !this.isWideLayout(),
           canCompose: this.phase === 'connected' && !this.creatingThread,
           onSelect: (page: string): void => {
@@ -3378,6 +4594,11 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(IosTheme.SCREEN_BG);
+    .padding({
+      top: this.isImmersiveThreadScreen() ? 0 : this.safeAreaTopVp,
+      bottom: this.isImmersiveThreadScreen() ? 0 : this.safeAreaBottomVp,
+    })
+    .backgroundColor(this.appearanceDark || this.appearanceEpoch >= 0 ? IosTheme.SCREEN_BG : IosTheme.SCREEN_BG)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]);
   }
 }

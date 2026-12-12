@@ -9,6 +9,7 @@ export interface ComposerSlashItem {
   name: string;
   label: string;
   description: string;
+  sourceKind?: string;
 }
 
 /** Commands first, then skills — keeps /cmd rows visible above long skill catalogs. */
@@ -30,7 +31,7 @@ export function orderSlashItems(items: ComposerSlashItem[]): ComposerSlashItem[]
  * iOS ComposerCommandPopover: Glass float above the composer.
  * - max height ≈180, radius 16
  * - no "Skills & commands" title, no Done, no independent filter field
- * - mode "command" (/) → Commands group only; mode "skill" ($) → Skills only
+ * - existing threads may include skills in the command (/) menu; $ stays skills-only
  * - row: icon + label + description
  */
 @Component
@@ -38,6 +39,7 @@ export struct ComposerSlashSheet {
   @Prop items: ComposerSlashItem[] = [];
   /** 'command' when draft starts with /; 'skill' when draft starts with $. */
   @Prop mode: string = 'command';
+  @Prop showSkillsInSlashMenu: boolean = false;
   /** Full draft text; used only to narrow rows by the query after / or $. */
   @Prop draftText: string = '';
 
@@ -71,12 +73,15 @@ export struct ComposerSlashSheet {
       if (wantSkill && isCommand) {
         continue;
       }
-      if (!wantSkill && !isCommand) {
+      if (!wantSkill && !isCommand && !this.showSkillsInSlashMenu) {
         continue;
       }
-      if (needle.length > 0) {
+      const skillNeedle: string = !wantSkill && !isCommand && (needle === 'skill' || needle.startsWith('skill:'))
+        ? (needle === 'skill' ? '' : needle.substring('skill:'.length))
+        : needle;
+      if (skillNeedle.length > 0) {
         const hay: string = `${item.label} ${item.name} ${item.description}`.toLowerCase();
-        if (hay.indexOf(needle) < 0) {
+        if (hay.indexOf(skillNeedle) < 0) {
           continue;
         }
       }
@@ -96,6 +101,12 @@ export struct ComposerSlashSheet {
     if (item.kind === 'command') {
       return $r('sys.symbol.code_slash');
     }
+    if (item.sourceKind === 'system') {
+      return $r('sys.symbol.gearshape');
+    }
+    if (item.sourceKind === 'personal') {
+      return $r('sys.symbol.person_crop_circle_fill');
+    }
     return $r('sys.symbol.folder');
   }
 
@@ -108,13 +119,27 @@ export struct ComposerSlashSheet {
         .width(16)
         .height(16);
 
-      Text(item.label)
+      if (this.mode === 'command' && item.kind === 'skill') {
+        Text() {
+          Span('skill:')
+            .fontColor(IosTheme.FOREGROUND_MUTED);
+          Span(item.name)
+            .fontColor(IosTheme.FOREGROUND);
+        }
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
-        .fontColor(IosTheme.FOREGROUND)
-        .constraintSize({ maxWidth: '45%' })
         .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis });
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(0);
+      } else {
+        Text(item.label)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(0);
+      }
 
       if (item.description.length > 0) {
         Text(item.description)
@@ -168,7 +193,8 @@ export struct ComposerSlashSheet {
     .width('100%')
     .borderRadius(16)
     .clip(true)
-    .backgroundColor(ComposerTokens.SURFACE)
+    .backgroundColor(ComposerTokens.GLASS_SURFACE)
+    .backdropBlur(20)
     .border({ width: 0.5, color: ComposerTokens.BORDER })
     .shadow({
       radius: 18,
@@ -185,6 +211,12 @@ export function slashInsertionText(item: ComposerSlashItem): string {
     return `$${item.name} `;
   }
   return `/${item.name} `;
+}
+
+/** Slash skill selection only replaces the leading slash token, not the rest of the draft. */
+export function insertLeadingSlashSkill(draft: string, insertion: string): string {
+  const tail: string = draft.replace(/^\/[^\s]*/, '');
+  return insertion + tail.replace(/^[ \t]+/, '');
 }
 
 /** Infer popover mode from the live draft. */

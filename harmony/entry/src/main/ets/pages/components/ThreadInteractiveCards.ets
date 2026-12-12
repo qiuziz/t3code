@@ -245,6 +245,7 @@ export struct PendingUserInputCard {
   @State selectedValues: string[] = [];
   /** Custom answers, encoded `questionId\u0001text`. */
   @State customAnswers: string[] = [];
+  @State collapsed: boolean = false;
   @State localBusy: boolean = false;
   @State lastRequestId: string = '';
   onSubmit: (requestId: string, answers: Record<string, Object>) => Promise<void> =
@@ -446,140 +447,287 @@ export struct PendingUserInputCard {
     }
   }
 
+  private isGenericQuestionText(text: string): boolean {
+    const t: string = text.trim().toLowerCase();
+    return t.length === 0 || t === 'input requested' || t === 'input needed';
+  }
+
+  private isCompanionTextOnlyQuestion(question: UserInputQuestionView): boolean {
+    return question.options.length === 0 && question.allowCustomAnswer;
+  }
+
+  private displayQuestionHeader(question: UserInputQuestionView): string {
+    if (this.isCompanionTextOnlyQuestion(question)) {
+      return '';
+    }
+    const header: string = question.header.trim();
+    const q: string = question.question.trim();
+    if (header.length === 0 || this.isGenericQuestionText(q) || header === q) {
+      return '';
+    }
+    return header;
+  }
+
+  private displayQuestionTitle(question: UserInputQuestionView): string {
+    if (this.isCompanionTextOnlyQuestion(question)) {
+      return '';
+    }
+    const q: string = question.question.trim();
+    const header: string = question.header.trim();
+    if (!this.isGenericQuestionText(q)) {
+      return q;
+    }
+    return header.length > 0 ? header : q;
+  }
+
+  private customInputPlaceholder(question: UserInputQuestionView): string {
+    if (this.isCompanionTextOnlyQuestion(question)) {
+      const header: string = question.header.trim();
+      if (header.length > 0) {
+        return header;
+      }
+      const q: string = question.question.trim();
+      if (!this.isGenericQuestionText(q)) {
+        return q;
+      }
+    }
+    return question.multiSelect ? 'Or write another answer' : 'Or write an answer';
+  }
+
+  private visibleQuestionCount(): number {
+    let count: number = 0;
+    const list: UserInputQuestionView[] = this.questions();
+    for (let i: number = 0; i < list.length; i++) {
+      if (!this.isCompanionTextOnlyQuestion(list[i])) {
+        count += 1;
+      }
+    }
+    return count > 0 ? count : list.length;
+  }
+
   @Builder
-  private QuestionOptionChip(question: UserInputQuestionView, option: UserInputOptionView) {
-    Text(option.label)
-      .fontSize(13)
-      .fontColor(this.isSelected(question.id, option.value) ? IosTheme.PRIMARY_FOREGROUND : IosTheme.FOREGROUND)
-      .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-      .borderRadius(9)
-      .backgroundColor(this.isSelected(question.id, option.value) ? IosTheme.PRIMARY : IosTheme.CARD_BG)
+  private QuestionOptionRow(question: UserInputQuestionView, option: UserInputOptionView) {
+    Row({ space: 10 }) {
+      Column({ space: 2 }) {
+        Text(option.label)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .lineHeight(20)
+          .fontColor(IosTheme.FOREGROUND)
+          .wordBreak(WordBreak.BREAK_WORD)
+          .width('100%');
+        if (option.description.trim().length > 0 && option.description.trim() !== option.label.trim()) {
+          Text(option.description.trim())
+            .fontSize(12)
+            .lineHeight(17)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .wordBreak(WordBreak.BREAK_WORD)
+            .width('100%');
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+
+      Stack({ alignContent: Alignment.Center }) {
+        if (this.isSelected(question.id, option.value)) {
+          SymbolGlyph($r('sys.symbol.checkmark'))
+            .fontSize(11)
+            .fontColor([IosTheme.PRIMARY_FOREGROUND]);
+        }
+      }
+      .width(20)
+      .height(20)
+      .borderRadius(question.multiSelect ? 6 : 10)
+      .backgroundColor(this.isSelected(question.id, option.value) ? IosTheme.PRIMARY : Color.Transparent)
       .border({
-        width: 1,
-        color: this.isSelected(question.id, option.value) ? IosTheme.PRIMARY : IosTheme.BORDER,
-      })
-      .opacity(this.busy() ? 0.6 : 1)
-      .onClick(() => {
-        this.toggleOption(question, option.value);
+        width: this.isSelected(question.id, option.value) ? 0 : 1.5,
+        color: IosTheme.BORDER,
       });
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 13, right: 12, top: 10, bottom: 10 })
+    .borderRadius(12)
+    .backgroundColor(this.isSelected(question.id, option.value) ? IosTheme.TAB_SELECTED_BG : IosTheme.SUBTLE_BG)
+    .border({
+      width: 1,
+      color: this.isSelected(question.id, option.value) ? IosTheme.PRIMARY : IosTheme.BORDER,
+    })
+    .alignItems(VerticalAlign.Center)
+    .opacity(this.busy() ? 0.6 : 1)
+    .onClick(() => {
+      this.toggleOption(question, option.value);
+    });
   }
 
   build() {
-    Column({ space: 10 }) {
-      Text('Input needed')
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
-        .letterSpacing(1.1)
-        .fontColor(IosTheme.FOREGROUND_MUTED)
-        .width('100%');
-
-      if (this.questions().length > 0) {
-        ForEach(
-          this.questions(),
-          (question: UserInputQuestionView) => {
-            Column({ space: 6 }) {
-              if (question.header.length > 0) {
-                Text(question.header)
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(IosTheme.FOREGROUND_MUTED)
-                  .width('100%');
-              }
-              Text(question.question)
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .lineHeight(20)
-                .fontColor(IosTheme.FOREGROUND)
-                .width('100%');
-
-              if (question.options.length > 0) {
-                Flex({ wrap: FlexWrap.Wrap }) {
-                  ForEach(
-                    question.options,
-                    (option: UserInputOptionView) => {
-                      Row() {
-                        this.QuestionOptionChip(question, option);
-                      }
-                      .margin({ right: 6, bottom: 6 });
-                    },
-                    (option: UserInputOptionView): string => option.value,
-                  );
-                }
-                .width('100%');
-              }
-
-              if (question.options.length > 0 && question.options[0].description.length > 0) {
-                Text(question.options[0].description)
-                  .fontSize(11)
-                  .lineHeight(16)
-                  .fontColor(IosTheme.FOREGROUND_MUTED)
-                  .width('100%');
-              }
-
-              if (question.allowCustomAnswer) {
-                TextInput({
-                  placeholder: question.multiSelect ? 'Or write another answer' : 'Or write an answer',
-                  text: this.customFor(question.id),
-                })
-                  .width('100%')
-                  .height(36)
-                  .fontSize(13)
-                  .fontColor(IosTheme.FOREGROUND)
-                  .placeholderColor(IosTheme.FOREGROUND_MUTED)
-                  .backgroundColor(IosTheme.SUBTLE_BG)
-                  .borderRadius(9)
-                  .border({ width: 1, color: IosTheme.BORDER })
-                  .padding({ left: 10, right: 10 })
-                  .enabled(!this.busy())
-                  .onChange((value: string): void => {
-                    this.setCustomAnswer(question.id, value);
-                  });
-              }
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start);
-          },
-          (question: UserInputQuestionView): string => question.id,
-        );
-      }
-
+    if (this.collapsed) {
       Row({ space: 8 }) {
-        Button(this.localBusy ? 'Submitting…' : 'Submit')
-          .layoutWeight(1)
-          .height(38)
+        Text(`User input needed · ${this.visibleQuestionCount()} ${this.visibleQuestionCount() === 1 ? 'question' : 'questions'}`)
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .borderRadius(10)
-          .backgroundColor(IosTheme.PRIMARY)
-          .fontColor(IosTheme.PRIMARY_FOREGROUND)
-          .opacity(this.canSubmit() ? 1 : 0.5)
-          .enabled(this.canSubmit())
-          .onClick(() => {
-            this.submit().catch(() => {});
-          });
-
-        if (this.dismissible()) {
-          Button('Dismiss')
-            .height(38)
-            .fontSize(13)
-            .borderRadius(10)
-            .backgroundColor(IosTheme.ROW_HOVER_BG)
-            .fontColor(IosTheme.FOREGROUND)
-            .opacity(this.busy() ? 0.5 : 1)
-            .enabled(!this.busy())
-            .onClick(() => {
-              this.dismiss().catch(() => {});
-            });
-        }
+          .fontColor(IosTheme.FOREGROUND)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        SymbolGlyph($r('sys.symbol.chevron_up'))
+          .fontSize(13)
+          .fontColor([IosTheme.FOREGROUND_MUTED]);
       }
-      .width('100%');
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+      .borderRadius(16)
+      .backgroundColor(IosTheme.CARD_BG)
+      .border({ width: 1, color: IosTheme.BORDER })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.collapsed = false;
+      });
+    } else {
+      Column({ space: 10 }) {
+        // Pinned header with collapse toggle (matches iOS PendingUserInputCard).
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text('USER INPUT NEEDED')
+              .fontSize(10)
+              .fontWeight(FontWeight.Bold)
+              .letterSpacing(1.0)
+              .fontColor(IosTheme.FOREGROUND_MUTED);
+            Text('Fill in the pending answers')
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(IosTheme.FOREGROUND);
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start);
+
+          Button({ type: ButtonType.Circle, stateEffect: true }) {
+            SymbolGlyph($r('sys.symbol.chevron_down'))
+              .fontSize(13)
+              .fontColor([IosTheme.FOREGROUND_MUTED]);
+          }
+          .width(30)
+          .height(30)
+          .backgroundColor(IosTheme.SUBTLE_BG)
+          .onClick(() => {
+            this.collapsed = true;
+          });
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+
+        if (this.questions().length > 0) {
+          Scroll() {
+            Column({ space: 10 }) {
+              ForEach(
+                this.questions(),
+                (question: UserInputQuestionView, qIdx: number) => {
+                  Column({ space: 7 }) {
+                    if (this.displayQuestionHeader(question).length > 0) {
+                      Text(this.displayQuestionHeader(question))
+                        .fontSize(11)
+                        .fontWeight(FontWeight.Bold)
+                        .letterSpacing(0.6)
+                        .fontColor(IosTheme.FOREGROUND_MUTED)
+                        .width('100%');
+                    }
+                    if (this.displayQuestionTitle(question).length > 0) {
+                      Text(this.displayQuestionTitle(question))
+                        .fontSize(14)
+                        .fontWeight(FontWeight.Medium)
+                        .lineHeight(20)
+                        .fontColor(IosTheme.FOREGROUND)
+                        .wordBreak(WordBreak.BREAK_WORD)
+                        .width('100%');
+                    }
+
+                    if (question.options.length > 0) {
+                      Column({ space: 7 }) {
+                        ForEach(
+                          question.options,
+                          (option: UserInputOptionView) => {
+                            this.QuestionOptionRow(question, option);
+                          },
+                          (option: UserInputOptionView): string => `${question.id}:${option.value}`,
+                        );
+                      }
+                      .width('100%');
+                    }
+
+                    if (question.allowCustomAnswer) {
+                      TextInput({
+                        placeholder: this.customInputPlaceholder(question),
+                        text: this.customFor(question.id),
+                      })
+                        .width('100%')
+                        .height(38)
+                        .fontSize(13)
+                        .fontColor(IosTheme.FOREGROUND)
+                        .placeholderColor(IosTheme.FOREGROUND_MUTED)
+                        .backgroundColor(IosTheme.SUBTLE_BG)
+                        .borderRadius(10)
+                        .border({ width: 1, color: IosTheme.BORDER })
+                        .padding({ left: 12, right: 12 })
+                        .enabled(!this.busy())
+                        .onChange((value: string): void => {
+                          this.setCustomAnswer(question.id, value);
+                        });
+                    }
+                  }
+                  .width('100%')
+                  .padding({ top: qIdx > 0 && !this.isCompanionTextOnlyQuestion(question) ? 4 : 0 })
+                  .alignItems(HorizontalAlign.Start);
+                },
+                (question: UserInputQuestionView): string => question.id,
+              );
+            }
+            .width('100%')
+            .padding({ bottom: 2 });
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: 250 })
+          .scrollBar(BarState.Auto);
+        }
+
+        // Pinned footer Submit / Dismiss buttons — always visible without scrolling past questions.
+        Row({ space: 8 }) {
+          Button(this.localBusy ? 'Submitting…' : 'Submit')
+            .layoutWeight(1)
+            .height(40)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .borderRadius(12)
+            .backgroundColor(IosTheme.PRIMARY)
+            .fontColor(IosTheme.PRIMARY_FOREGROUND)
+            .opacity(this.canSubmit() ? 1 : 0.45)
+            .enabled(this.canSubmit())
+            .onClick(() => {
+              this.submit().catch(() => {});
+            });
+
+          if (this.dismissible()) {
+            Button('Dismiss')
+              .height(40)
+              .fontSize(14)
+              .borderRadius(12)
+              .backgroundColor(IosTheme.ROW_HOVER_BG)
+              .fontColor(IosTheme.FOREGROUND)
+              .opacity(this.busy() ? 0.5 : 1)
+              .enabled(!this.busy())
+              .onClick(() => {
+                this.dismiss().catch(() => {});
+              });
+          }
+        }
+        .width('100%');
+      }
+      .width('100%')
+      .padding(14)
+      .borderRadius(18)
+      .backgroundColor(IosTheme.CARD_BG)
+      .border({ width: 1, color: IosTheme.BORDER })
+      .alignItems(HorizontalAlign.Start);
     }
-    .width('100%')
-    .padding(14)
-    .borderRadius(16)
-    .backgroundColor(IosTheme.CARD_BG)
-    .border({ width: 1, color: IosTheme.BORDER })
-    .alignItems(HorizontalAlign.Start);
   }
 }
 

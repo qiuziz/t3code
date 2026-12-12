@@ -343,17 +343,17 @@ export struct ThreadHeaderActions {
   }
 
   build() {
-    Row({ space: 8 }) {
+    Row({ space: 2 }) {
       if (this.canOpenTerminal) {
         Row() {
           SymbolGlyph($r('sys.symbol.code_square'))
-            .fontSize(18)
+            .fontSize(16)
             .fontColor([IosTheme.FOREGROUND]);
         }
-        .width(40)
-        .height(40)
-        .borderRadius(20)
-        .backgroundColor(IosTheme.ROW_HOVER_BG)
+        .width(32)
+        .height(32)
+        .borderRadius(16)
+        .backgroundColor(Color.Transparent)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .accessibilityText('Terminal')
@@ -367,30 +367,18 @@ export struct ThreadHeaderActions {
       }
 
       Row() {
-        NativeIcon({ name: NativeIcons.BRANCH, glyphSize: 18, color: IosTheme.FOREGROUND });
-      }
-      .width(40)
-      .height(40)
-      .borderRadius(20)
-      .backgroundColor(IosTheme.ROW_HOVER_BG)
-      .justifyContent(FlexAlign.Center)
-      .alignItems(VerticalAlign.Center)
-      .accessibilityText('Git controls')
-      .bindMenu(this.GitMenu);
-
-      Row() {
         NativeIcon({
           name: NativeIcons.FOLDER,
-          glyphSize: 18,
+          glyphSize: 16,
           color: !this.canOpenFiles
             ? IosTheme.FOREGROUND_MUTED
             : (this.filesVisible ? IosTheme.PRIMARY : IosTheme.FOREGROUND),
         });
       }
-      .width(40)
-      .height(40)
-      .borderRadius(20)
-      .backgroundColor(IosTheme.ROW_HOVER_BG)
+      .width(32)
+      .height(32)
+      .borderRadius(16)
+      .backgroundColor(Color.Transparent)
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
       .opacity(this.canOpenFiles ? 1 : 0.55)
@@ -401,6 +389,18 @@ export struct ThreadHeaderActions {
         }
         this.onOpenFiles();
       });
+
+      Row() {
+        NativeIcon({ name: NativeIcons.BRANCH, glyphSize: 16, color: IosTheme.FOREGROUND });
+      }
+      .width(32)
+      .height(32)
+      .borderRadius(16)
+      .backgroundColor(Color.Transparent)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .accessibilityText('Git controls')
+      .bindMenu(this.GitMenu);
     }
     .bindSheet($$this.sheetVisible, this.GitSheetBuilder(), {
       height: SheetSize.LARGE,
