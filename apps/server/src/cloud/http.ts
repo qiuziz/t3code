@@ -22,6 +22,16 @@ import * as CloudLink from "./CloudLink.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import type { RelayRequestError } from "./relayResponse.ts";
 import { traceRelayRequest } from "./traceRelayRequest.ts";
+import * as Option from "effect/Option";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  PRIVATE_HARMONY_ACTIVITY_ORIGIN_SECRET,
+  PRIVATE_HARMONY_ACTIVITY_SOURCE_KEY_SECRET,
+} from "../relay/AgentAwarenessRelay.ts";
+import { registerPrivateHarmonySourceDevice } from "../relay/PrivateHarmonySourceDevice.ts";
+
+const PRIVATE_HARMONY_OWNER_ID_SECRET = "private-harmony-owner-id";
 
 const CLOUD_CREDENTIAL_RESPONSE_HEADERS = {
   "cache-control": "no-store",
@@ -159,6 +169,51 @@ export const layer = HttpApiBuilder.group(
             toHttpError(cloudLink.updateLiveActivityPreference(payload.liveActivitiesEnabled)),
           ),
         ),
+      )
+      .handle("harmonyPushDevice", ({ payload }) =>
+        Effect.gen(function* () {
+          yield* requireEnvironmentScope(AuthRelayWriteScope);
+          const secrets = yield* ServerSecretStore.ServerSecretStore;
+          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+          const originOption = yield* secrets.get(PRIVATE_HARMONY_ACTIVITY_ORIGIN_SECRET);
+          const keyOption = yield* secrets.get(PRIVATE_HARMONY_ACTIVITY_SOURCE_KEY_SECRET);
+          const ownerOption = yield* secrets.get(PRIVATE_HARMONY_OWNER_ID_SECRET);
+          if (Option.isNone(originOption) || Option.isNone(keyOption) || Option.isNone(ownerOption)) {
+            return yield* Effect.fail(
+              new EnvironmentHttpBadRequestError({ message: "harmony push is not configured" }),
+            );
+          }
+          const origin = new TextDecoder().decode(originOption.value).trim();
+          const ownerId = new TextDecoder().decode(ownerOption.value).trim();
+          const environmentId = yield* serverEnvironment.getEnvironmentId;
+          const issuer = origin.endsWith("/") ? origin.slice(0, -1) : origin;
+          try {
+            yield* Effect.tryPromise({
+              try: () =>
+                registerPrivateHarmonySourceDevice({
+                  origin: issuer.endsWith("/") ? issuer : issuer + "/",
+                  ownerId,
+                  environmentId,
+                  issuer,
+                  installationId: payload.installationId,
+                  binder: payload.installationId,
+                  pushToken: payload.pushToken,
+                  sourceKey: keyOption.value,
+                }),
+              catch: () =>
+                new EnvironmentHttpInternalServerError({
+                  message: "harmony device registration failed",
+                }),
+            });
+          } catch (error) {
+            return yield* Effect.fail(
+              new EnvironmentHttpInternalServerError({
+                message: "harmony device registration failed",
+              }),
+            );
+          }
+          return { ok: true as const };
+        }),
       )
       .handle("health", ({ payload }) =>
         toHttpError(cloudLink.answerHealthRequest(payload)).pipe(
