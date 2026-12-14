@@ -56,7 +56,7 @@ import {
 import { publishLocalPushNotification } from '../push/PushLocalNotifier';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { IosTheme } from './components/IosTheme';
-import { NativeIcon, NativeIcons } from './components/NativeIcons';
+import { NativeIcon, NativeIcons, machineIconNameForKind } from './components/NativeIcons';
 import { EnvironmentRowState } from './SettingsModel';
 import {
   SettingsActionRow,
@@ -1253,18 +1253,7 @@ export struct SettingsView {
 
   /** iOS ENVIRONMENT_MACHINE_SYMBOLS mapped onto the glyphs this client draws. */
   private machineIconName(kind: string): string {
-    switch (kind) {
-      case 'laptop':
-        return NativeIcons.MACHINE_LAPTOP;
-      case 'linux':
-        return NativeIcons.TERMINAL;
-      case 'desktop':
-      case 'mac-mini':
-      case 'mac-studio':
-        return NativeIcons.HOST;
-      default:
-        return NativeIcons.MACHINE_SERVER;
-    }
+    return machineIconNameForKind(kind);
   }
 
   /** iOS ConnectionEnvironmentRow (opensDetails): dot + machine + label, URL, status, | switch, chevron. */

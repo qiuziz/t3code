@@ -15,6 +15,8 @@ export interface UnsentTaskDraft {
   text: string;
   updatedAtMs: number;
   triageEnvironmentId?: string;
+  /** iOS PendingNewTask.environmentId: the environment the draft's project lives in. */
+  environmentId?: string;
   workspaceMode?: string;
   workspaceBranch?: string;
   workspaceWorktreePath?: string;
@@ -40,6 +42,7 @@ function copyTaskDraft(draft: UnsentTaskDraft): UnsentTaskDraft {
     text: draft.text,
     updatedAtMs: draft.updatedAtMs,
     triageEnvironmentId: draft.triageEnvironmentId,
+    environmentId: draft.environmentId,
     workspaceMode: normalizeWorkspaceMode(draft.workspaceMode),
     workspaceBranch: typeof draft.workspaceBranch === 'string' ? draft.workspaceBranch : '',
     workspaceWorktreePath:
@@ -62,6 +65,7 @@ function sanitizeTaskDraft(raw: UnsentTaskDraft | null | undefined): UnsentTaskD
     projectRoot: typeof raw.projectRoot === 'string' ? raw.projectRoot : '',
     text: typeof raw.text === 'string' ? raw.text : '',
     triageEnvironmentId: typeof raw.triageEnvironmentId === 'string' ? raw.triageEnvironmentId : undefined,
+    environmentId: typeof raw.environmentId === 'string' && raw.environmentId.length > 0 ? raw.environmentId : undefined,
     updatedAtMs: typeof raw.updatedAtMs === 'number' && !Number.isNaN(raw.updatedAtMs) ? raw.updatedAtMs : 0,
     workspaceMode: normalizeWorkspaceMode(raw.workspaceMode),
     workspaceBranch: typeof raw.workspaceBranch === 'string' ? raw.workspaceBranch : '',
@@ -85,6 +89,13 @@ function sanitizeThreadDrafts(raw: Record<string, string> | null | undefined): R
     }
   }
   return clean;
+}
+
+/** A copy of the draft owned by the given environment (legacy drafts saved before environmentId). */
+export function withDraftEnvironment(draft: UnsentTaskDraft, environmentId: string): UnsentTaskDraft {
+  const copy: UnsentTaskDraft = copyTaskDraft(draft);
+  copy.environmentId = environmentId.length > 0 ? environmentId : undefined;
+  return copy;
 }
 
 export class UnsentDraftsStore {

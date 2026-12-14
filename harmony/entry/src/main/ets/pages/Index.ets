@@ -63,7 +63,7 @@ import { ThreadHeaderStore } from '../state/ThreadHeaderStore';
 import { FilesConnectionRef, FilesStore, resolveAssetUrl } from '../state/FilesStore';
 import { TerminalOutputStore } from '../state/TerminalOutputStore';
 import { PtyTerminalSessionInfo, PtyTerminalStore } from '../state/PtyTerminalStore';
-import { UnsentDraftsStore, UnsentTaskDraft } from '../state/UnsentDraftsStore';
+import { withDraftEnvironment, UnsentDraftsStore, UnsentTaskDraft } from '../state/UnsentDraftsStore';
 import {
   AttachmentUploadStore,
   UploadedChatAttachment,
@@ -569,6 +569,11 @@ struct Index {
   private terminalOutputStore: TerminalOutputStore | null = null;
   private ptyTerminalStore: PtyTerminalStore | null = null;
   private unsentDraftsStore: UnsentDraftsStore | null = null;
+  /** Environment that owns the open new-task draft (iOS draft.project.environmentId). */
+  private draftEnvironmentId: string = '';
+  /** Last failed connect attempt, per environment (iOS connectionError). */
+  @State connectionErrorText: string = '';
+  private connectionErrorEnvId: string = '';
   private attachmentUploadStore: AttachmentUploadStore | null = null;
   private filesBackHandler: (() => boolean) | null = null;
   private diffBackHandler: (() => boolean) | null = null;
@@ -1464,6 +1469,7 @@ struct Index {
       }).catch((_e: Object): void => {});
       this.reconnectDelayMs = 0;
       this.phase = 'connected';
+      this.connectionErrorText = '';
       this.notificationRouteReady = true;
       this.statusMessage = 'Connected';
       this.showConnectView = false;
@@ -1487,6 +1493,8 @@ struct Index {
       this.phase = 'disconnected';
       this.statusMessage = 'Reconnecting…';
       this.errorMessage = '';
+      this.connectionErrorText = message;
+      this.connectionErrorEnvId = env.environmentId;
       this.scheduleReconnect();
     }
   }
@@ -2776,6 +2784,7 @@ struct Index {
     }
     if (!preserveDraft) {
       this.activeUnsentDraftId = draftId.length > 0 ? draftId : randomUuidV4();
+      this.draftEnvironmentId = this.activeEnv?.environmentId ?? '';
       this.triageDraftEnvironmentId = triageOwner;
       this.draftInitialText = initialText;
       this.draftCurrentText = initialText;
@@ -2807,6 +2816,7 @@ struct Index {
       text: text,
       updatedAtMs: Date.now(),
       triageEnvironmentId: this.triageDraftEnvironmentId.length > 0 ? this.triageDraftEnvironmentId : undefined,
+      environmentId: this.currentDraftEnvironmentId(),
       workspaceMode: workspace !== null ? workspace.mode : 'local',
       workspaceBranch: workspace !== null ? workspace.branch : '',
       workspaceWorktreePath: workspace !== null ? workspace.worktreePath : '',
@@ -2815,8 +2825,64 @@ struct Index {
   }
 
   private visibleTaskDrafts(environmentId: string): UnsentTaskDraft[] {
+    const epoch: number = this.peerStateEpoch;
+    void epoch;
     return this.unsentTaskDrafts.filter((draft: UnsentTaskDraft): boolean =>
-      (draft.triageEnvironmentId ?? '').length === 0 || draft.triageEnvironmentId === environmentId);
+      (draft.triageEnvironmentId ?? '').length === 0 || draft.triageEnvironmentId === environmentId)
+      .map((draft: UnsentTaskDraft): UnsentTaskDraft => (draft.environmentId ?? '').length > 0 ? draft :
+        withDraftEnvironment(draft, this.resolveDraftEnvironmentId(draft)));
+  }
+
+  private currentDraftEnvironmentId(): string | undefined {
+    const id: string = this.draftEnvironmentId.length > 0 ? this.draftEnvironmentId : (this.activeEnv?.environmentId ?? '');
+    return id.length > 0 ? id : undefined;
+  }
+
+  /**
+   * Drafts saved before environmentId: the environment whose project list has the draft's project.
+   * iOS drafts always carry project.environmentId; one this client cannot place stays unfiltered.
+   */
+  private resolveDraftEnvironmentId(draft: UnsentTaskDraft): string {
+    const owner: string = draft.triageEnvironmentId ?? '';
+    if (owner.length > 0) {
+      return owner;
+    }
+    if (draft.projectId.length === 0) {
+      return '';
+    }
+    const activeId: string = this.activeEnv?.environmentId ?? '';
+    if (activeId.length > 0 && this.threadStore !== null && this.threadStore.projectById(draft.projectId) !== null) {
+      return activeId;
+    }
+    let found: string = '';
+    this.peerShells.forEach((peer: PeerShell, id: string): void => {
+      if (found.length === 0 && peer.store.projectById(draft.projectId) !== null) {
+        found = id;
+      }
+    });
+    return found;
+  }
+
+  /** iOS connectionRetryLabel for the thread header; empty when the connection is not retrying. */
+  private threadConnectionRetryLabel(): string {
+    const env: PairedEnvironment | null = this.activeEnv;
+    if (env === null || !this.isEnvironmentEnabled(env.environmentId)) {
+      return '';
+    }
+    if (this.phase !== 'connecting' && this.phase !== 'disconnected') {
+      return '';
+    }
+    return this.connectionErrorText.length > 0 && this.connectionErrorEnvId === env.environmentId
+      ? 'Retrying connection…' : 'Reconnecting…';
+  }
+
+  private environmentMachineKindsKey(): string {
+    const rows: EnvironmentRowState[] = this.environmentRowStates();
+    const lines: string[] = [];
+    for (let i: number = 0; i < rows.length; i++) {
+      lines.push(rows[i].environmentId + '=' + rows[i].machineKind);
+    }
+    return lines.join('\n');
   }
 
   private async handleResumeUnsentDraft(draft: UnsentTaskDraft): Promise<void> {
@@ -2847,6 +2913,7 @@ struct Index {
     this.draftProjectTitle = draft.projectTitle;
     this.draftProjectRoot = draft.projectRoot;
     this.activeUnsentDraftId = draft.id;
+    this.draftEnvironmentId = (draft.environmentId ?? '').length > 0 ? (draft.environmentId ?? '') : this.resolveDraftEnvironmentId(draft);
     this.draftInitialText = draft.text;
     this.draftCurrentText = draft.text;
     this.draftAttachments = [];
@@ -4390,6 +4457,7 @@ struct Index {
                 void this.handleSelectSavedEnvironment(environmentId);
               },
               unsentDrafts: this.visibleTaskDrafts(this.activeEnv?.environmentId ?? ''),
+              environmentMachineKinds: this.environmentMachineKindsKey(),
               onSelectThread: (threadId: string): void => {
                 this.handleSelectThread(threadId);
               },
@@ -4487,6 +4555,7 @@ struct Index {
                 stopPending: this.stopPending,
                 hasMoreHistory: this.hasMoreHistory,
                 disconnected: this.phase !== 'connected',
+                connectionRetryLabel: this.threadConnectionRetryLabel(),
                 errorMessage: this.errorMessage,
                 showBackButton: false,
                 modelOptions: this.threadModelOptions,
@@ -4752,6 +4821,7 @@ struct Index {
                   void this.handleSelectSavedEnvironment(environmentId);
                 },
                 unsentDrafts: this.visibleTaskDrafts(this.activeEnv?.environmentId ?? ''),
+              environmentMachineKinds: this.environmentMachineKindsKey(),
                 onSelectThread: (threadId: string): void => {
                   this.handleSelectThread(threadId);
                 },
@@ -4855,6 +4925,7 @@ struct Index {
                 stopPending: this.stopPending,
                 hasMoreHistory: this.hasMoreHistory,
                 disconnected: this.phase !== 'connected',
+                connectionRetryLabel: this.threadConnectionRetryLabel(),
                 errorMessage: this.errorMessage,
                 showBackButton: true,
                 modelOptions: this.threadModelOptions,

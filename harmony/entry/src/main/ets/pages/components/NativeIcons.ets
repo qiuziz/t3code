@@ -200,3 +200,19 @@ export struct NativeIcon {
     }
   }
 }
+
+/** iOS ENVIRONMENT_MACHINE_SYMBOLS mapped onto the glyphs this client draws. */
+export function machineIconNameForKind(kind: string): string {
+  switch (kind) {
+    case 'laptop':
+      return NativeIcons.MACHINE_LAPTOP;
+    case 'linux':
+      return NativeIcons.TERMINAL;
+    case 'desktop':
+    case 'mac-mini':
+    case 'mac-studio':
+      return NativeIcons.HOST;
+    default:
+      return NativeIcons.MACHINE_SERVER;
+  }
+}

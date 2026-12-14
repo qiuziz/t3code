@@ -57,6 +57,12 @@ export struct ThreadListFilterBar {
   /** iOS home-list-filter-menu: a titled section, the selected option carries a checkmark. */
   @Builder
   private FilterMenuRow(label: string, selected: boolean, onTap: () => void) {
+    this.FilterMenuIconRow(label, selected, onTap, '');
+  }
+
+  /** iOS menu item: checkmark, title, then the item's symbol on the trailing edge. */
+  @Builder
+  private FilterMenuIconRow(label: string, selected: boolean, onTap: () => void, icon: string) {
     Row({ space: 8 }) {
       Row() {
         if (selected) {
@@ -73,6 +79,9 @@ export struct ThreadListFilterBar {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1);
+      if (icon.length > 0) {
+        NativeIcon({ name: icon, glyphSize: 16, color: IosTheme.FOREGROUND });
+      }
     }
     .width('100%')
     .height(44)
@@ -96,11 +105,11 @@ export struct ThreadListFilterBar {
         this.onSelectEnvironment('');
       });
       ForEach(this.environments, (opt: FilterOption) => {
-        this.FilterMenuRow(opt.label, opt.key === this.selectedEnvironmentKey, (): void => {
+        this.FilterMenuIconRow(opt.label, opt.key === this.selectedEnvironmentKey, (): void => {
           this.environmentMenuShown = false;
           this.onSelectEnvironment(opt.key);
-        });
-      }, (opt: FilterOption): string => opt.key);
+        }, opt.icon ?? '');
+      }, (opt: FilterOption): string => opt.key + ':' + (opt.icon ?? ''));
     }
     .width(250)
     .padding({ bottom: 6 });
@@ -124,7 +133,7 @@ export struct ThreadListFilterBar {
           this.projectMenuShown = false;
           this.onSelectProject(opt.key);
         });
-      }, (opt: FilterOption): string => opt.key);
+      }, (opt: FilterOption): string => opt.key + ':' + (opt.icon ?? ''));
     }
     .width(250)
     .padding({ bottom: 6 });

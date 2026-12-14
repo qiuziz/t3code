@@ -12,7 +12,7 @@ import { ThreadSummary } from '../state/ThreadStore';
 import { SavedEnvironmentSummary } from './SettingsModel';
 import { UnsentTaskDraft } from '../state/UnsentDraftsStore';
 import { IosTheme } from './components/IosTheme';
-import { NativeIcon, NativeIcons } from './components/NativeIcons';
+import { NativeIcon, NativeIcons, machineIconNameForKind } from './components/NativeIcons';
 import {
   ThreadListFilterBar,
   ThreadListRowCard,
@@ -118,6 +118,8 @@ export struct ThreadList {
   @Prop @Watch('onPropsChanged') fallbackHostLabel: string = '';
   @Prop @Watch('onPropsChanged') savedEnvironments: SavedEnvironmentSummary[] = [];
   @Prop @Watch('onPropsChanged') activeEnvironmentId: string = '';
+  /** "environmentId=machineKind" lines from the server configs (iOS machineByEnvironmentId). */
+  @Prop @Watch('onPropsChanged') environmentMachineKinds: string = '';
   onSelectSavedEnvironment: (environmentId: string) => void = (_environmentId: string): void => {};
   /** Local unsent new-task drafts rendered in the collapsible Unsent section. */
   @Prop @Watch('onPropsChanged') unsentDrafts: UnsentTaskDraft[] = [];
@@ -285,6 +287,18 @@ export struct ThreadList {
     this.rebuildListData();
   }
 
+  /** iOS homeListFilterEnvironments: machineByEnvironmentId.get(id) ?? "server". */
+  private machineIconFor(environmentId: string): string {
+    const lines: string[] = this.environmentMachineKinds.split('\n');
+    for (let i: number = 0; i < lines.length; i++) {
+      const at: number = lines[i].indexOf('=');
+      if (at > 0 && lines[i].substring(0, at) === environmentId) {
+        return machineIconNameForKind(lines[i].substring(at + 1));
+      }
+    }
+    return machineIconNameForKind('server');
+  }
+
   private rebuildListData(): void {
     const options: ThreadFilterOptionsResult = collectFilterOptions(
       this.threads,
@@ -306,14 +320,14 @@ export struct ThreadList {
         const baseLabel: string = saved.label.trim().length > 0 ? saved.label.trim() : saved.environmentId;
         seenLabels.add(baseLabel);
         // iOS home-list-filter-menu: the saved label as is; selection is the menu's checkmark.
-        mergedEnvs.push({ key: saved.environmentId, label: baseLabel });
+        mergedEnvs.push({ key: saved.environmentId, label: baseLabel, icon: this.machineIconFor(saved.environmentId) });
       }
     }
     if (this.activeEnvironmentId.length > 0 && !seenEnvKeys.has(this.activeEnvironmentId)) {
       seenEnvKeys.add(this.activeEnvironmentId);
       const label: string = this.fallbackHostLabel.trim().length > 0 ? this.fallbackHostLabel.trim() : this.activeEnvironmentId;
       seenLabels.add(label);
-      mergedEnvs.push({ key: this.activeEnvironmentId, label: label });
+      mergedEnvs.push({ key: this.activeEnvironmentId, label: label, icon: this.machineIconFor(this.activeEnvironmentId) });
     }
     for (let i: number = 0; i < options.environments.length; i++) {
       const opt: FilterOption = options.environments[i];

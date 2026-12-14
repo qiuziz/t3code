@@ -76,6 +76,8 @@ export interface RowTrailingSlot {
 export interface FilterOption {
   key: string;
   label: string;
+  /** NativeIcons name of the environment's machine (iOS home-list-filter-menu icon). */
+  icon?: string;
 }
 
 export interface ThreadFilterOptionsResult {
@@ -1014,6 +1016,7 @@ function buildThreadEntry(
 
 function filterUnsentDrafts(
   drafts: UnsentTaskDraft[] | undefined,
+  selectedEnvironmentKey: string,
   selectedProjectKey: string,
   foldedQuery: string,
   fallbackHostLabel: string,
@@ -1024,6 +1027,10 @@ function filterUnsentDrafts(
   const out: UnsentTaskDraft[] = [];
   for (let i: number = 0; i < drafts.length; i++) {
     const draft: UnsentTaskDraft = drafts[i];
+    // iOS useThreadListV2 pendingTasks: environmentId === null || pendingTask.environmentId === environmentId.
+    if (selectedEnvironmentKey.length > 0 && (draft.environmentId ?? '') !== selectedEnvironmentKey) {
+      continue;
+    }
     if (selectedProjectKey.length > 0) {
       const matchesId: boolean = draft.projectId === selectedProjectKey;
       const matchesTitle: boolean = draft.projectId.length === 0 && draft.projectTitle === selectedProjectKey;
@@ -1184,6 +1191,7 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
 
   const filteredDrafts: UnsentTaskDraft[] = filterUnsentDrafts(
     input.unsentDrafts,
+    input.selectedEnvironmentKey,
     input.selectedProjectKey,
     foldedQuery,
     fallbackHostLabel,

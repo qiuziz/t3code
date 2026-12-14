@@ -204,6 +204,8 @@ export struct ThreadView {
   @Prop @Watch('onCanStopChanged') stopPending: boolean = false;
   @Prop hasMoreHistory: boolean = false;
   @Prop disconnected: boolean = false;
+  /** iOS connectionRetryLabel: "Retrying connection…" after a failed attempt, else "Reconnecting…"; empty when not retrying. */
+  @Prop connectionRetryLabel: string = '';
   @Prop errorMessage: string = '';
   @Prop showBackButton: boolean = false;
   /** The project the thread belongs to; shown under the title. */
@@ -401,8 +403,8 @@ export struct ThreadView {
 
   /** The project and host name iOS puts under the thread title. */
   private subtitleText(): string {
-    if (this.disconnected) {
-      return 'Reconnecting…';
+    if (this.disconnected && this.connectionRetryLabel.length > 0) {
+      return this.connectionRetryLabel;
     }
     const project: string = this.projectLabel.trim();
     const host: string = this.hostLabel.trim();
