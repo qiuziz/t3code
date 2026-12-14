@@ -1998,6 +1998,48 @@ struct Index {
     }
   }
 
+  /** Phone push: detail page x offset in vp (0 = fully shown, stack width = off screen right). */
+  @State detailOffset: number = 0;
+  private threadStackWidth: number = 0;
+  private leavingThread: boolean = false;
+
+  /** iOS UINavigationController push/pop: list parallaxes ~30% left under the incoming page. */
+  private listParallax(): number {
+    if (this.selectedThreadId.length === 0 || this.threadStackWidth <= 0) {
+      return 0;
+    }
+    return -(this.threadStackWidth - this.detailOffset) * 0.3;
+  }
+
+  private pushDimOpacity(): number {
+    if (this.threadStackWidth <= 0) {
+      return 0;
+    }
+    return 0.1 * (1 - Math.min(1, Math.max(0, this.detailOffset / this.threadStackWidth)));
+  }
+
+  private settleDetailBack(): void {
+    this.getUIContext().animateTo({ curve: this.springCurve() }, () => {
+      this.detailOffset = 0;
+    });
+  }
+
+  private onDetailPanEnd(velocityX: number): void {
+    if (this.leavingThread) {
+      return;
+    }
+    const width: number = this.threadStackWidth;
+    if (width > 0 && (this.detailOffset > width * 0.35 || (velocityX > 600 && this.detailOffset > 12))) {
+      if (this.threadViewBackHandler?.() === true) {
+        this.settleDetailBack();
+        return;
+      }
+      this.leaveThread();
+      return;
+    }
+    this.settleDetailBack();
+  }
+
   private springCurve(): ICurve {
     return curves.interpolatingSpring(0, 1, 228, 30);
   }
@@ -2009,11 +2051,34 @@ struct Index {
   }
 
   private leaveThread(): void {
-    this.threadSelectionGeneration += 1;
-    // Phone/folded: pop directly back to standalone ThreadList with spring transition.
-    this.getUIContext().animateTo({ curve: this.springCurve() }, () => {
-      this.selectedThreadId = '';
+    if (this.leavingThread || this.selectedThreadId.length === 0) {
+      return;
+    }
+    if (this.threadStackWidth <= 0) {
+      this.finishLeaveThread();
+      return;
+    }
+    // Phone/folded: slide the detail page off to the right (from wherever a swipe left it), then tear down.
+    this.leavingThread = true;
+    let finished: boolean = false;
+    const finish = (): void => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      this.leavingThread = false;
+      this.finishLeaveThread();
+      this.detailOffset = 0;
+    };
+    this.getUIContext().animateTo({ curve: this.springCurve(), onFinish: finish }, () => {
+      this.detailOffset = this.threadStackWidth;
     });
+    setTimeout(finish, 900);
+  }
+
+  private finishLeaveThread(): void {
+    this.threadSelectionGeneration += 1;
+    this.selectedThreadId = '';
     AppStorage.setOrCreate('t3SelectedThreadId', '');
     this.selectedThreadProjectId = '';
     this.selectedThreadProjectRoot = '';
@@ -2106,9 +2171,12 @@ struct Index {
     this.selectedThreadSnoozed = false;
     this.canStopThread = false;
     this.stopPending = false;
-    // Phone/folded: push cleanly to standalone ThreadView with spring transition.
+    // Phone/folded: mount the detail off screen right, then push it in over the parallaxing list.
+    this.leavingThread = false;
+    this.detailOffset = this.threadStackWidth;
+    this.selectedThreadId = threadId;
     this.getUIContext().animateTo({ curve: this.springCurve() }, () => {
-      this.selectedThreadId = threadId;
+      this.detailOffset = 0;
     });
     AppStorage.setOrCreate('t3SelectedThreadId', threadId);
     const summary: ThreadSummary | null =
@@ -4461,7 +4529,94 @@ struct Index {
         } else {
           GridCol({ span: 12 }) {
             Stack({ alignContent: Alignment.TopStart }) {
+              ThreadList({
+                hasMore: this.shellHasMore,
+                  unloadedSettledCount: this.shellOlderSettledCount,
+                pane: 'screen',
+                bottomInset: 12,
+                compactShelfReturn: this.compactShelfReturn,
+                compactWorkspaceKey: this.lastEnvironmentKey,
+                onLoadMore: (): void => {
+                  this.handleLoadMoreThreads();
+                },
+                threads: this.listThreads,
+                selectedThreadId: this.selectedThreadId,
+                isSynchronized: this.shellSynchronized,
+                disconnected: this.phase !== 'connected',
+                errorMessage: this.errorMessage,
+                creating: this.creatingThread,
+                fallbackHostLabel: this.environmentLabel(),
+                savedEnvironments: this.savedEnvironments,
+                activeEnvironmentId: this.activeEnv?.environmentId ?? '',
+                onSelectSavedEnvironment: (environmentId: string): void => {
+                  void this.handleSelectSavedEnvironment(environmentId);
+                },
+                unsentDrafts: this.visibleTaskDrafts(this.activeEnv?.environmentId ?? ''),
+                onSelectThread: (threadId: string): void => {
+                  this.handleSelectThread(threadId);
+                },
+                onCreateThread: (): void => {
+                  this.handleCreateThread();
+                },
+                onSwitchConnection: (): void => {
+                  this.handleSwitchConnection();
+                },
+                onResumeUnsentDraft: (draft: UnsentTaskDraft): void => {
+                  void this.handleResumeUnsentDraft(draft);
+                },
+                onDiscardUnsentDraft: (draftId: string): void => {
+                  this.handleDiscardUnsentDraft(draftId);
+                },
+                onPinThread: (threadId: string): void => {
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.pinThread(threadId));
+                },
+                onUnpinThread: (threadId: string): void => {
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unpinThread(threadId));
+                },
+                onSettleThread: (threadId: string): void => {
+                  this.handleSettleThreadWithUndo(threadId);
+                },
+                onUnsettleThread: (threadId: string): void => {
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
+                },
+                onSnoozeThread: (threadId: string, isoUntil: string): void => {
+                  this.handleSnoozeThreadWithUndo(threadId, isoUntil);
+                },
+                onUnsnoozeThread: (threadId: string): void => {
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
+                },
+                onMarkUnread: (threadId: string): void => {
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.markThreadUnread(threadId));
+                },
+                onRenameThread: (threadId: string, title: string): void => {
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.renameThread(threadId, title));
+                },
+                onRegenerateTitle: (threadId: string): void => {
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.regenerateThreadTitle(threadId));
+                },
+                onArchiveThread: (threadId: string): void => {
+                  this.handleArchiveThreadAction(threadId);
+                },
+                onDeleteThread: (threadId: string): void => {
+                  this.handleDeleteThreadAction(threadId);
+                },
+              })
+                .width('100%')
+                .height('100%')
+                // While the detail page is up the outer column drops its safe-area padding (immersive);
+                // keep the list underneath exactly where it rests so push/pop never jumps.
+                .padding({
+                  top: this.isImmersiveThreadScreen() ? this.safeAreaTopVp : 0,
+                  bottom: this.isImmersiveThreadScreen() ? this.safeAreaBottomVp : 0,
+                })
+                .translate({ x: this.listParallax() });
             if (this.selectedThreadId.length > 0) {
+              Column()
+                .width('100%')
+                .height('100%')
+                .backgroundColor(Color.Black)
+                .opacity(this.pushDimOpacity())
+                .hitTestBehavior(HitTestMode.Transparent);
               ThreadView({
                 environmentId: this.activeEnv?.environmentId ?? '',
                 threadId: this.selectedThreadId,
@@ -4702,90 +4857,30 @@ struct Index {
               })
                 .width('100%')
                 .height('100%')
-                .transition(TransitionEffect.move(TransitionEdge.END)
-                  .animation({ curve: this.springCurve() }));
-            } else {
-              ThreadList({
-                hasMore: this.shellHasMore,
-                  unloadedSettledCount: this.shellOlderSettledCount,
-                pane: 'screen',
-                bottomInset: 12,
-                compactShelfReturn: this.compactShelfReturn,
-                compactWorkspaceKey: this.lastEnvironmentKey,
-                onLoadMore: (): void => {
-                  this.handleLoadMoreThreads();
-                },
-                threads: this.listThreads,
-                selectedThreadId: this.selectedThreadId,
-                isSynchronized: this.shellSynchronized,
-                disconnected: this.phase !== 'connected',
-                errorMessage: this.errorMessage,
-                creating: this.creatingThread,
-                fallbackHostLabel: this.environmentLabel(),
-                savedEnvironments: this.savedEnvironments,
-                activeEnvironmentId: this.activeEnv?.environmentId ?? '',
-                onSelectSavedEnvironment: (environmentId: string): void => {
-                  void this.handleSelectSavedEnvironment(environmentId);
-                },
-                unsentDrafts: this.visibleTaskDrafts(this.activeEnv?.environmentId ?? ''),
-                onSelectThread: (threadId: string): void => {
-                  this.handleSelectThread(threadId);
-                },
-                onCreateThread: (): void => {
-                  this.handleCreateThread();
-                },
-                onSwitchConnection: (): void => {
-                  this.handleSwitchConnection();
-                },
-                onResumeUnsentDraft: (draft: UnsentTaskDraft): void => {
-                  void this.handleResumeUnsentDraft(draft);
-                },
-                onDiscardUnsentDraft: (draftId: string): void => {
-                  this.handleDiscardUnsentDraft(draftId);
-                },
-                onPinThread: (threadId: string): void => {
-                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.pinThread(threadId));
-                },
-                onUnpinThread: (threadId: string): void => {
-                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unpinThread(threadId));
-                },
-                onSettleThread: (threadId: string): void => {
-                  this.handleSettleThreadWithUndo(threadId);
-                },
-                onUnsettleThread: (threadId: string): void => {
-                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
-                },
-                onSnoozeThread: (threadId: string, isoUntil: string): void => {
-                  this.handleSnoozeThreadWithUndo(threadId, isoUntil);
-                },
-                onUnsnoozeThread: (threadId: string): void => {
-                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
-                },
-                onMarkUnread: (threadId: string): void => {
-                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.markThreadUnread(threadId));
-                },
-                onRenameThread: (threadId: string, title: string): void => {
-                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.renameThread(threadId, title));
-                },
-                onRegenerateTitle: (threadId: string): void => {
-                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.regenerateThreadTitle(threadId));
-                },
-                onArchiveThread: (threadId: string): void => {
-                  this.handleArchiveThreadAction(threadId);
-                },
-                onDeleteThread: (threadId: string): void => {
-                  this.handleDeleteThreadAction(threadId);
-                },
-              })
-                .width('100%')
-                .height('100%')
-                .transition(TransitionEffect.move(TransitionEdge.START)
-                  .animation({ curve: this.springCurve() }));
+                .translate({ x: this.detailOffset })
+                .shadow({ radius: 24, color: 'rgba(0, 0, 0, 0.12)', offsetX: -4, offsetY: 0 })
+                .gesture(
+                  PanGesture({ direction: PanDirection.Horizontal, distance: 8 })
+                    .onActionUpdate((event: GestureEvent): void => {
+                      if (!this.leavingThread) {
+                        this.detailOffset = Math.max(0, event.offsetX);
+                      }
+                    })
+                    .onActionEnd((event: GestureEvent): void => {
+                      this.onDetailPanEnd(event.velocityX);
+                    })
+                    .onActionCancel((): void => {
+                      this.settleDetailBack();
+                    })
+                );
             }
             }
             .width('100%')
             .height('100%')
-            .clip(true);
+            .clip(true)
+            .onAreaChange((_old: Area, next: Area): void => {
+              this.threadStackWidth = Number(next.width);
+            });
           }
           .height('100%')
         }
@@ -4852,7 +4947,8 @@ struct Index {
           onCompose: (): void => {
             void this.handleCreateThread();
           },
-        });
+        })
+        .transition(TransitionEffect.OPACITY.animation({ duration: 180 }));
       }
     }
     .width('100%')
