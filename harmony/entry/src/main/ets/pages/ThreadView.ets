@@ -2564,8 +2564,24 @@ export struct ThreadView {
             },
           });
 
-          // iOS ThreadHeader: unified glass capsule (Files | Git | Terminal) matching AppBar.tsx order.
+          // iOS ThreadHeader capsule order as rendered on iPhone 18 Pro Max: Terminal | Git | Files.
           Row({ space: 2 }) {
+            ThreadHeaderTerminalButton({
+              canOpenTerminal: this.canOpenTerminal,
+              canOperate: this.canOpenTerminal && this.canOperateThread && !this.disconnected,
+              projectScripts: this.projectScripts,
+              terminalSessions: this.terminalSessions,
+              activeTerminalId: this.activeTerminalId,
+              onOpenTerminal: (terminalId: string): void => {
+                this.onOpenTerminalSession(terminalId);
+              },
+              onOpenNewTerminal: (): void => {
+                this.onOpenNewTerminal();
+              },
+              onRunProjectScript: (script: ProjectScriptView): void => {
+                this.onRunProjectScript(script);
+              },
+            });
             ThreadHeaderActions({
               workspaceRoot: this.threadWorkspaceRoot,
               connectionEpoch: this.connectionEpoch,
@@ -2586,22 +2602,6 @@ export struct ThreadView {
               },
               onOpenPullRequest: (url: string): void => {
                 this.onOpenPullRequest(url);
-              },
-            });
-            ThreadHeaderTerminalButton({
-              canOpenTerminal: this.canOpenTerminal,
-              canOperate: this.canOpenTerminal && this.canOperateThread && !this.disconnected,
-              projectScripts: this.projectScripts,
-              terminalSessions: this.terminalSessions,
-              activeTerminalId: this.activeTerminalId,
-              onOpenTerminal: (terminalId: string): void => {
-                this.onOpenTerminalSession(terminalId);
-              },
-              onOpenNewTerminal: (): void => {
-                this.onOpenNewTerminal();
-              },
-              onRunProjectScript: (script: ProjectScriptView): void => {
-                this.onRunProjectScript(script);
               },
             });
             Row() {}
@@ -2628,23 +2628,24 @@ export struct ThreadView {
                 },
               });
           }
-          .height(36)
-          .padding({ left: 4, right: 4 })
-          .borderRadius(18)
+          .height(44)
+          .padding({ left: 2, right: 2 })
+          .borderRadius(22)
           .backgroundColor(ComposerTokens.GLASS_SURFACE)
           .backgroundBlurStyle(BlurStyle.Thin, { colorMode: IosTheme.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT, adaptiveColor: AdaptiveColor.DEFAULT, scale: 1.0 })
           .shadow({ radius: 12, color: ComposerTokens.SHADOW, offsetX: 0, offsetY: 3 })
           .border({ width: 0.5, color: IosTheme.isDark ? 'rgba(255, 255, 255, 0.11)' : IosTheme.BORDER_SUBTLE })
           .alignItems(VerticalAlign.Center);
         }
-        .padding({ left: 12, right: 14, top: this.safeAreaTopVp + 6, bottom: 12 })
+        .padding({ left: 12, right: 14, top: this.safeAreaTopVp + 6, bottom: 18 })
         .width('100%')
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
         .linearGradient({
           angle: 180,
+          // iOS native scroll-edge effect: the feed must not read through the status bar and title.
           colors: [
-            [ComposerTokens.GRADIENT_BOTTOM, 0.0],
-            [ComposerTokens.GRADIENT_MID, 0.65],
+            [IosTheme.SCREEN_BG, 0.0],
+            [IosTheme.SCREEN_BG, 0.9],
             [ComposerTokens.GRADIENT_TOP, 1.0],
           ],
         });

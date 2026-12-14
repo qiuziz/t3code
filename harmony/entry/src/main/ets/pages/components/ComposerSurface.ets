@@ -130,9 +130,10 @@ export struct ComposerSurface {
     .linearGradient({
       angle: 180,
       colors: [
+        // iOS: the feed fades out above the composer and never shows below it.
         [ComposerTokens.GRADIENT_TOP, 0.0],
-        [ComposerTokens.GRADIENT_MID, 0.55],
-        [ComposerTokens.GRADIENT_BOTTOM, 1.0],
+        [IosTheme.SCREEN_BG, 0.3],
+        [IosTheme.SCREEN_BG, 1.0],
       ],
     });
   }

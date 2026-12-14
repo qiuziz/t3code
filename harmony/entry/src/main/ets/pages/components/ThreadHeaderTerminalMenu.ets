@@ -217,11 +217,11 @@ export struct ThreadHeaderTerminalButton {
     if (this.canOpenTerminal) {
       if (this.showsMenu()) {
         Row() {
-          NativeIcon({ name: NativeIcons.TERMINAL, glyphSize: 16, color: IosTheme.FOREGROUND });
+          NativeIcon({ name: NativeIcons.TERMINAL, glyphSize: 22, color: IosTheme.FOREGROUND });
         }
-        .width(32)
-        .height(32)
-        .borderRadius(16)
+        .width(48)
+        .height(40)
+        .borderRadius(20)
         .backgroundColor(Color.Transparent)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
@@ -229,11 +229,11 @@ export struct ThreadHeaderTerminalButton {
         .bindMenu(this.TerminalMenu);
       } else {
         Row() {
-          NativeIcon({ name: NativeIcons.TERMINAL, glyphSize: 16, color: IosTheme.FOREGROUND });
+          NativeIcon({ name: NativeIcons.TERMINAL, glyphSize: 22, color: IosTheme.FOREGROUND });
         }
-        .width(32)
-        .height(32)
-        .borderRadius(16)
+        .width(48)
+        .height(40)
+        .borderRadius(20)
         .backgroundColor(Color.Transparent)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
@@ -245,12 +245,12 @@ export struct ThreadHeaderTerminalButton {
     } else {
       // Keep the iOS capsule slot even before a workspace root is ready.
       Row() {
-        NativeIcon({ name: NativeIcons.TERMINAL, glyphSize: 18, color: IosTheme.FOREGROUND_MUTED });
+        NativeIcon({ name: NativeIcons.TERMINAL, glyphSize: 22, color: IosTheme.FOREGROUND_MUTED });
       }
-      .width(40)
+      .width(48)
       .height(40)
       .borderRadius(20)
-      .backgroundColor(IosTheme.ROW_HOVER_BG)
+      .backgroundColor(Color.Transparent)
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
       .opacity(0.55)
