@@ -1,0 +1,76 @@
+name: iOS Simulator App (fork)
+
+# Fork-only: builds apps/mobile (production variant, com.t3tools.t3code) as a Release
+# iOS simulator .app with the JS bundle embedded, and uploads it as an artifact.
+# No signing, no EAS, no TestFlight, no secrets.
+on:
+  push:
+    branches: [feat-ios-sim-artifact]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-sim:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+      APP_VARIANT: production
+      EXPO_NO_GIT_STATUS: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Select newest Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          best="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)"
+          [ -z "$best" ] && best="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$best/Contents/Developer"
+          xcodebuild -version
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+
+      - name: Prepare native
+        working-directory: apps/mobile
+        run: vp run prepare:native || echo "no prepare:native, continuing"
+
+      - name: Prebuild
+        working-directory: apps/mobile
+        run: vp exec expo prebuild --clean --platform ios --no-install
+
+      - name: Pods
+        working-directory: apps/mobile/ios
+        run: pod install
+
+      - name: Build Release simulator app
+        working-directory: apps/mobile/ios
+        run: |
+          ws="$(ls -d *.xcworkspace | head -1)"
+          scheme="${ws%.xcworkspace}"
+          echo "workspace=$ws scheme=$scheme"
+          xcodebuild -workspace "$ws" -scheme "$scheme" -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+
+      - name: Package
+        run: |
+          app="$(ls -d "$RUNNER_TEMP"/dd/Build/Products/Release-iphonesimulator/*.app | head -1)"
+          echo "app=$app"
+          ls "$app" | head -50
+          ls -la "$app/main.jsbundle" || true
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/T3Code-sim.zip"
+          echo "${{ github.sha }}" > "$RUNNER_TEMP/COMMIT.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: T3Code-ios-sim-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/T3Code-sim.zip
+            ${{ runner.temp }}/COMMIT.txt
+          retention-days: 7
