@@ -178,7 +178,11 @@ export const layer = HttpApiBuilder.group(
           const originOption = yield* secrets.get(PRIVATE_HARMONY_ACTIVITY_ORIGIN_SECRET);
           const keyOption = yield* secrets.get(PRIVATE_HARMONY_ACTIVITY_SOURCE_KEY_SECRET);
           const ownerOption = yield* secrets.get(PRIVATE_HARMONY_OWNER_ID_SECRET);
-          if (Option.isNone(originOption) || Option.isNone(keyOption) || Option.isNone(ownerOption)) {
+          if (
+            Option.isNone(originOption) ||
+            Option.isNone(keyOption) ||
+            Option.isNone(ownerOption)
+          ) {
             return yield* Effect.fail(
               new EnvironmentHttpBadRequestError({ message: "harmony push is not configured" }),
             );
@@ -187,31 +191,23 @@ export const layer = HttpApiBuilder.group(
           const ownerId = new TextDecoder().decode(ownerOption.value).trim();
           const environmentId = yield* serverEnvironment.getEnvironmentId;
           const issuer = origin.endsWith("/") ? origin.slice(0, -1) : origin;
-          try {
-            yield* Effect.tryPromise({
-              try: () =>
-                registerPrivateHarmonySourceDevice({
-                  origin: issuer.endsWith("/") ? issuer : issuer + "/",
-                  ownerId,
-                  environmentId,
-                  issuer,
-                  installationId: payload.installationId,
-                  binder: payload.installationId,
-                  pushToken: payload.pushToken,
-                  sourceKey: keyOption.value,
-                }),
-              catch: () =>
-                new EnvironmentHttpInternalServerError({
-                  message: "harmony device registration failed",
-                }),
-            });
-          } catch (error) {
-            return yield* Effect.fail(
+          yield* Effect.tryPromise({
+            try: () =>
+              registerPrivateHarmonySourceDevice({
+                origin: issuer.endsWith("/") ? issuer : issuer + "/",
+                ownerId,
+                environmentId,
+                issuer,
+                installationId: payload.installationId,
+                binder: payload.installationId,
+                pushToken: payload.pushToken,
+                sourceKey: keyOption.value,
+              }),
+            catch: () =>
               new EnvironmentHttpInternalServerError({
                 message: "harmony device registration failed",
               }),
-            );
-          }
+          });
           return { ok: true as const };
         }),
       )
