@@ -51,6 +51,84 @@ export struct ThreadListFilterBar {
   onSelectEnvironment: (key: string) => void = (_key: string): void => {};
   onSelectProject: (key: string) => void = (_key: string): void => {};
   onResetFilters: () => void = (): void => {};
+  @State private environmentMenuShown: boolean = false;
+  @State private projectMenuShown: boolean = false;
+
+  /** iOS home-list-filter-menu: a titled section, the selected option carries a checkmark. */
+  @Builder
+  private FilterMenuRow(label: string, selected: boolean, onTap: () => void) {
+    Row({ space: 8 }) {
+      Row() {
+        if (selected) {
+          SymbolGlyph($r('sys.symbol.checkmark'))
+            .fontSize(16)
+            .fontColor([IosTheme.FOREGROUND]);
+        }
+      }
+      .width(18)
+      .justifyContent(FlexAlign.Center);
+      Text(label)
+        .fontSize(16)
+        .fontColor(IosTheme.FOREGROUND)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1);
+    }
+    .width('100%')
+    .height(44)
+    .padding({ left: 14, right: 16 })
+    .onClick((): void => {
+      onTap();
+    });
+  }
+
+  @Builder
+  private EnvironmentMenu() {
+    Column() {
+      Text('Filter threads by environment')
+        .textAlign(TextAlign.Start)
+        .fontSize(13)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .width('100%')
+        .padding({ left: 46, right: 16, top: 12, bottom: 4 });
+      this.FilterMenuRow('All environments', this.selectedEnvironmentKey.length === 0, (): void => {
+        this.environmentMenuShown = false;
+        this.onSelectEnvironment('');
+      });
+      ForEach(this.environments, (opt: FilterOption) => {
+        this.FilterMenuRow(opt.label, opt.key === this.selectedEnvironmentKey, (): void => {
+          this.environmentMenuShown = false;
+          this.onSelectEnvironment(opt.key);
+        });
+      }, (opt: FilterOption): string => opt.key);
+    }
+    .width(250)
+    .padding({ bottom: 6 });
+  }
+
+  @Builder
+  private ProjectMenu() {
+    Column() {
+      Text('Filter threads by project')
+        .textAlign(TextAlign.Start)
+        .fontSize(13)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
+        .width('100%')
+        .padding({ left: 46, right: 16, top: 12, bottom: 4 });
+      this.FilterMenuRow('All projects', this.selectedProjectKey.length === 0, (): void => {
+        this.projectMenuShown = false;
+        this.onSelectProject('');
+      });
+      ForEach(this.projects, (opt: FilterOption) => {
+        this.FilterMenuRow(opt.label, opt.key === this.selectedProjectKey, (): void => {
+          this.projectMenuShown = false;
+          this.onSelectProject(opt.key);
+        });
+      }, (opt: FilterOption): string => opt.key);
+    }
+    .width(250)
+    .padding({ bottom: 6 });
+  }
 
   private selectedEnvLabel(): string {
     if (this.selectedEnvironmentKey.length === 0) {
@@ -135,7 +213,14 @@ export struct ThreadListFilterBar {
         .backgroundColor(IosTheme.CARD_BG)
         .border({ width: 1, color: IosTheme.BORDER })
         .alignItems(VerticalAlign.Center)
-        .bindMenu(this.buildEnvironmentMenu());
+        .onClick((): void => {
+          this.environmentMenuShown = true;
+        })
+        .bindMenu(this.environmentMenuShown, this.EnvironmentMenu(), {
+          onDisappear: (): void => {
+            this.environmentMenuShown = false;
+          },
+        });
 
         Row({ space: 6 }) {
           Text(this.selectedProjectLabel())
@@ -153,7 +238,14 @@ export struct ThreadListFilterBar {
         .backgroundColor(IosTheme.CARD_BG)
         .border({ width: 1, color: IosTheme.BORDER })
         .alignItems(VerticalAlign.Center)
-        .bindMenu(this.buildProjectMenu());
+        .onClick((): void => {
+          this.projectMenuShown = true;
+        })
+        .bindMenu(this.projectMenuShown, this.ProjectMenu(), {
+          onDisappear: (): void => {
+            this.projectMenuShown = false;
+          },
+        });
 
         if (this.selectedEnvironmentKey.length > 0 || this.selectedProjectKey.length > 0) {
           Row() {

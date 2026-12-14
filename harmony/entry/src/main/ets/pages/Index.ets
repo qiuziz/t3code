@@ -388,6 +388,13 @@ function toTerminalCommandChoices(items: CommandExecutionItemView[]): TerminalCo
 
 const QA_SCOPED_THREAD_PREVIEW_PAGE: string = 'qa-scoped-thread-preview';
 
+/** A saved environment kept connected beside the active one, for its thread rows. */
+interface PeerShell {
+  environmentId: string;
+  socket: T3WebSocket;
+  store: ThreadStore;
+}
+
 @Entry
 @Component
 struct Index {
@@ -428,6 +435,12 @@ struct Index {
   @State showConnectView: boolean = true;
 
   @State threads: ThreadSummary[] = [];
+  /** Rows of every saved environment together, as iOS HomeScreen lists them (no switching). */
+  @State listThreads: ThreadSummary[] = [];
+  private peerShells: Map<string, PeerShell> = new Map<string, PeerShell>();
+  private peerConnecting: Set<string> = new Set<string>();
+  private peerThreadsByEnv: Map<string, ThreadSummary[]> = new Map<string, ThreadSummary[]>();
+  private peerRetryTimer: number = -1;
   @State archivedThreads: ThreadSummary[] = [];
   @State selectedThreadId: string = '';
   /** Tablet/fold dual-pane: collapse the always-visible sidebar to full-bleed thread. */
@@ -1429,6 +1442,7 @@ struct Index {
         return;
       }
       this.syncThreadsFromStore(store);
+      this.syncPeerShells();
       this.reconnectDelayMs = 0;
       this.phase = 'connected';
       this.notificationRouteReady = true;
@@ -1455,6 +1469,246 @@ struct Index {
       this.statusMessage = 'Reconnecting…';
       this.errorMessage = '';
       this.scheduleReconnect();
+    }
+  }
+
+  private rebuildListThreads(): void {
+    const activeId: string = this.activeEnv?.environmentId ?? '';
+    // Shell rows carry their project's environment id, which can be empty or not the saved id.
+    // Stamp the owning saved environment so the filter and row label match iOS's saved labels.
+    const labels: Map<string, string> = new Map<string, string>();
+    for (let i: number = 0; i < this.savedEnvironments.length; i++) {
+      labels.set(this.savedEnvironments[i].environmentId, this.savedEnvironments[i].label);
+    }
+    const stamp = (row: ThreadSummary, envId: string): void => {
+      if (envId.length === 0) {
+        return;
+      }
+      row.environmentId = envId;
+      const label: string = labels.get(envId) ?? '';
+      if (label.length > 0) {
+        row.environmentLabel = label;
+      }
+    };
+    const merged: ThreadSummary[] = this.threads.slice();
+    const seen: Set<string> = new Set<string>();
+    for (let i: number = 0; i < merged.length; i++) {
+      stamp(merged[i], activeId);
+      seen.add(merged[i].id);
+    }
+    this.peerThreadsByEnv.forEach((rows: ThreadSummary[], envId: string): void => {
+      if (envId === activeId) {
+        return;
+      }
+      for (let i: number = 0; i < rows.length; i++) {
+        if (!seen.has(rows[i].id)) {
+          stamp(rows[i], envId);
+          seen.add(rows[i].id);
+          merged.push(rows[i]);
+        }
+      }
+    });
+    this.listThreads = merged;
+  }
+
+  /** The saved environment, other than the active one, whose shell lists this thread. */
+  private peerEnvironmentForThread(threadId: string): string {
+    if (this.findThreadSummary(this.threads, threadId) !== null) {
+      return '';
+    }
+    let owner: string = '';
+    this.peerThreadsByEnv.forEach((rows: ThreadSummary[], envId: string): void => {
+      if (owner.length > 0) {
+        return;
+      }
+      for (let i: number = 0; i < rows.length; i++) {
+        if (rows[i].id === threadId) {
+          owner = envId;
+          return;
+        }
+      }
+    });
+    return owner;
+  }
+
+  private storeForThread(threadId: string): ThreadStore | null {
+    const owner: string = this.peerEnvironmentForThread(threadId);
+    if (owner.length > 0) {
+      const peer: PeerShell | undefined = this.peerShells.get(owner);
+      if (peer !== undefined) {
+        return peer.store;
+      }
+    }
+    return this.threadStore;
+  }
+
+  private runThreadCommandFor(threadId: string, action: (store: ThreadStore) => Promise<void>): void {
+    const store: ThreadStore | null = this.storeForThread(threadId);
+    if (store === null) {
+      this.errorMessage = 'Not connected to the server';
+      return;
+    }
+    action(store).catch((caught: Object): void => {
+      this.errorMessage = formatErrorMessage(caught);
+    });
+  }
+
+  /** iOS keeps every saved environment connected; the active one only owns the open thread. */
+  private syncPeerShells(): void {
+    const activeId: string = this.activeEnv?.environmentId ?? '';
+    const wanted: Set<string> = new Set<string>();
+    const nowMs: number = Date.now();
+    for (let i: number = 0; i < this.savedEnvironments.length; i++) {
+      const saved: SavedEnvironmentSummary = this.savedEnvironments[i];
+      if (saved.environmentId.length > 0 && saved.environmentId !== activeId && saved.expiresAtMs > nowMs) {
+        wanted.add(saved.environmentId);
+      }
+    }
+    const stale: string[] = [];
+    this.peerShells.forEach((_peer: PeerShell, envId: string): void => {
+      if (!wanted.has(envId)) {
+        stale.push(envId);
+      }
+    });
+    for (let i: number = 0; i < stale.length; i++) {
+      this.closePeerShell(stale[i], false);
+    }
+    const staleRows: string[] = [];
+    this.peerThreadsByEnv.forEach((_rows: ThreadSummary[], envId: string): void => {
+      if (!wanted.has(envId)) {
+        staleRows.push(envId);
+      }
+    });
+    for (let i: number = 0; i < staleRows.length; i++) {
+      this.peerThreadsByEnv.delete(staleRows[i]);
+    }
+    wanted.forEach((envId: string): void => {
+      if (!this.peerShells.has(envId) && !this.peerConnecting.has(envId)) {
+        void this.openPeerShell(envId);
+      }
+    });
+    this.rebuildListThreads();
+  }
+
+  private closePeerShell(environmentId: string, keepRows: boolean): void {
+    const peer: PeerShell | undefined = this.peerShells.get(environmentId);
+    if (peer !== undefined) {
+      this.peerShells.delete(environmentId);
+      peer.store.close();
+      peer.socket.close();
+    }
+    if (!keepRows && this.peerThreadsByEnv.delete(environmentId)) {
+      this.rebuildListThreads();
+    }
+  }
+
+  private schedulePeerRetry(): void {
+    if (this.peerRetryTimer >= 0) {
+      return;
+    }
+    this.peerRetryTimer = setTimeout((): void => {
+      this.peerRetryTimer = -1;
+      if (this.phase === 'connected') {
+        this.syncPeerShells();
+      }
+    }, 5000);
+  }
+
+  private async openPeerShell(environmentId: string): Promise<void> {
+    this.peerConnecting.add(environmentId);
+    let socket: T3WebSocket | null = null;
+    try {
+      const auth: PairingAuth = this.ensureAuthServices();
+      const env: PairedEnvironment | null = await auth.restoreSaved(environmentId);
+      if (env === null || env.expiresAtMs <= Date.now() ||
+        environmentId === (this.activeEnv?.environmentId ?? '')) {
+        return;
+      }
+      const peerSocket: T3WebSocket = new T3WebSocket({
+        env: env,
+        auth: auth,
+        clientSurface: 'mobile',
+        clientDeviceType: this.isFoldableDevice ? 'foldable' : 'phone',
+      });
+      socket = peerSocket;
+      peerSocket.onClose(() => {
+        const current: PeerShell | undefined = this.peerShells.get(environmentId);
+        if (current === undefined || current.socket !== peerSocket) {
+          return;
+        }
+        this.closePeerShell(environmentId, true);
+        this.schedulePeerRetry();
+      });
+      await peerSocket.connect();
+      if (environmentId === (this.activeEnv?.environmentId ?? '')) {
+        peerSocket.close();
+        return;
+      }
+      const http: T3HttpClient | null = this.httpClient;
+      const api: EnvironmentApi | undefined = http === null ? undefined : new EnvironmentApi(http, env);
+      const store: ThreadStore = new ThreadStore(peerSocket.client, api, environmentId);
+      const peer: PeerShell = { environmentId: environmentId, socket: peerSocket, store: store };
+      this.peerShells.set(environmentId, peer);
+      store.onThreadsChanged(() => {
+        if (this.peerShells.get(environmentId) !== peer) {
+          return;
+        }
+        const rows: ThreadSummary[] = store.threads();
+        if (rows.length === 0 && !store.isShellSynchronized()) {
+          return;
+        }
+        this.peerThreadsByEnv.set(environmentId, rows.slice());
+        this.rebuildListThreads();
+      });
+      await store.start();
+      if (this.peerShells.get(environmentId) === peer) {
+        this.peerThreadsByEnv.set(environmentId, store.threads().slice());
+        this.rebuildListThreads();
+      }
+    } catch (_caught) {
+      if (socket !== null) {
+        const current: PeerShell | undefined = this.peerShells.get(environmentId);
+        if (current !== undefined && current.socket === socket) {
+          this.closePeerShell(environmentId, true);
+        } else {
+          socket.close();
+        }
+      }
+      this.schedulePeerRetry();
+    } finally {
+      this.peerConnecting.delete(environmentId);
+    }
+  }
+
+  /** Opening another environment's row makes it the active connection; iOS keeps a client per environment. */
+  private async openThreadInEnvironment(environmentId: string, threadId: string): Promise<void> {
+    const peerRows: ThreadSummary[] = this.peerThreadsByEnv.get(environmentId) ?? [];
+    try {
+      const auth: PairingAuth = this.ensureAuthServices();
+      const env: PairedEnvironment | null = await auth.resumeSaved(environmentId);
+      if (env === null) {
+        this.errorMessage = 'That saved environment is no longer available.';
+        return;
+      }
+      const previousId: string = this.activeEnv?.environmentId ?? '';
+      if (previousId.length > 0 && this.threads.length > 0) {
+        this.peerThreadsByEnv.set(previousId, this.threads.slice());
+      }
+      this.flushRecentThreads();
+      this.closePeerShell(environmentId, false);
+      this.teardownSession();
+      this.setActiveEnvironment(env);
+      this.restoreRecentThreads(env);
+      this.serverUrl = env.httpBaseUrl;
+      if (this.threads.length === 0) {
+        this.threads = peerRows.slice();
+      }
+      this.rebuildListThreads();
+      await this.handleSelectThread(threadId);
+      await this.connectWithEnvironment(env);
+      await this.refreshSavedEnvironments();
+    } catch (caught) {
+      this.errorMessage = formatErrorMessage(caught as Object);
     }
   }
 
@@ -1522,6 +1776,7 @@ struct Index {
       return;
     }
     this.threads = nextThreads.slice();
+    this.rebuildListThreads();
     this.archivedThreads = store.archivedThreads();
     // Reconnect: a fresh store has not reopened the thread / re-synced the shell yet, so its
     // workspace root reads ''. Pushing '' into an open Review sheet made it show
@@ -1801,6 +2056,11 @@ struct Index {
 
   private async handleSelectThread(threadId: string): Promise<void> {
     if (threadId === this.selectedThreadId) {
+      return;
+    }
+    const peerOwner: string = this.peerEnvironmentForThread(threadId);
+    if (peerOwner.length > 0) {
+      await this.openThreadInEnvironment(peerOwner, threadId);
       return;
     }
     this.threadSelectionGeneration += 1;
@@ -2848,26 +3108,26 @@ struct Index {
       return;
     }
     if (kind === 'archive') {
-      this.runThreadCommand((store: ThreadStore): Promise<void> => store.unarchiveThread(threadId));
+      this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unarchiveThread(threadId));
     } else if (kind === 'settle') {
-      this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
+      this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
     } else if (kind === 'snooze') {
-      this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
+      this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
     }
   }
 
   private handleSettleThreadWithUndo(threadId: string): void {
-    this.runThreadCommand((store: ThreadStore): Promise<void> => store.settleThread(threadId));
+    this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.settleThread(threadId));
     this.showUndoBanner('settle', threadId, 'Thread settled');
   }
 
   private handleSnoozeThreadWithUndo(threadId: string, isoUntil: string): void {
-    this.runThreadCommand((store: ThreadStore): Promise<void> => store.snoozeThread(threadId, isoUntil));
+    this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.snoozeThread(threadId, isoUntil));
     this.showUndoBanner('snooze', threadId, 'Thread snoozed');
   }
 
   private handleArchiveThreadAction(threadId: string): void {
-    this.runThreadCommand((store: ThreadStore): Promise<void> => store.archiveThread(threadId));
+    this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.archiveThread(threadId));
     this.showUndoBanner('archive', threadId, 'Thread archived');
     if (this.selectedThreadId === threadId) {
       this.leaveThread();
@@ -2875,7 +3135,7 @@ struct Index {
   }
 
   private handleDeleteThreadAction(threadId: string): void {
-    this.runThreadCommand((store: ThreadStore): Promise<void> => store.deleteThread(threadId));
+    this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.deleteThread(threadId));
     if (this.selectedThreadId === threadId) {
       this.leaveThread();
     }
@@ -3297,6 +3557,9 @@ struct Index {
       this.savedEnvironments = rows;
     } catch (_caught) {
       this.savedEnvironments = [];
+    }
+    if (this.phase === 'connected') {
+      this.syncPeerShells();
     }
     const push = getCachedPushRegistrationSnapshot();
     this.pushStatusLabel = push.message;
@@ -3846,7 +4109,7 @@ struct Index {
               onLoadMore: (): void => {
                 this.handleLoadMoreThreads();
               },
-              threads: this.threads,
+              threads: this.listThreads,
               selectedThreadId: this.selectedThreadId,
               isSynchronized: this.shellSynchronized,
               disconnected: this.phase !== 'connected',
@@ -3875,31 +4138,31 @@ struct Index {
                 this.handleDiscardUnsentDraft(draftId);
               },
               onPinThread: (threadId: string): void => {
-                this.runThreadCommand((store: ThreadStore): Promise<void> => store.pinThread(threadId));
+                this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.pinThread(threadId));
               },
               onUnpinThread: (threadId: string): void => {
-                this.runThreadCommand((store: ThreadStore): Promise<void> => store.unpinThread(threadId));
+                this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unpinThread(threadId));
               },
               onSettleThread: (threadId: string): void => {
                 this.handleSettleThreadWithUndo(threadId);
               },
               onUnsettleThread: (threadId: string): void => {
-                this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
+                this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
               },
               onSnoozeThread: (threadId: string, isoUntil: string): void => {
                 this.handleSnoozeThreadWithUndo(threadId, isoUntil);
               },
               onUnsnoozeThread: (threadId: string): void => {
-                this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
+                this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
               },
               onMarkUnread: (threadId: string): void => {
-                this.runThreadCommand((store: ThreadStore): Promise<void> => store.markThreadUnread(threadId));
+                this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.markThreadUnread(threadId));
               },
               onRenameThread: (threadId: string, title: string): void => {
-                this.runThreadCommand((store: ThreadStore): Promise<void> => store.renameThread(threadId, title));
+                this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.renameThread(threadId, title));
               },
               onRegenerateTitle: (threadId: string): void => {
-                this.runThreadCommand((store: ThreadStore): Promise<void> => store.regenerateThreadTitle(threadId));
+                this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.regenerateThreadTitle(threadId));
               },
               onArchiveThread: (threadId: string): void => {
                 this.handleArchiveThreadAction(threadId);
@@ -4452,7 +4715,7 @@ struct Index {
                 onLoadMore: (): void => {
                   this.handleLoadMoreThreads();
                 },
-                threads: this.threads,
+                threads: this.listThreads,
                 selectedThreadId: this.selectedThreadId,
                 isSynchronized: this.shellSynchronized,
                 disconnected: this.phase !== 'connected',
@@ -4481,31 +4744,31 @@ struct Index {
                   this.handleDiscardUnsentDraft(draftId);
                 },
                 onPinThread: (threadId: string): void => {
-                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.pinThread(threadId));
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.pinThread(threadId));
                 },
                 onUnpinThread: (threadId: string): void => {
-                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.unpinThread(threadId));
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unpinThread(threadId));
                 },
                 onSettleThread: (threadId: string): void => {
                   this.handleSettleThreadWithUndo(threadId);
                 },
                 onUnsettleThread: (threadId: string): void => {
-                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unsettleThread(threadId));
                 },
                 onSnoozeThread: (threadId: string, isoUntil: string): void => {
                   this.handleSnoozeThreadWithUndo(threadId, isoUntil);
                 },
                 onUnsnoozeThread: (threadId: string): void => {
-                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.unsnoozeThread(threadId));
                 },
                 onMarkUnread: (threadId: string): void => {
-                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.markThreadUnread(threadId));
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.markThreadUnread(threadId));
                 },
                 onRenameThread: (threadId: string, title: string): void => {
-                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.renameThread(threadId, title));
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.renameThread(threadId, title));
                 },
                 onRegenerateTitle: (threadId: string): void => {
-                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.regenerateThreadTitle(threadId));
+                  this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.regenerateThreadTitle(threadId));
                 },
                 onArchiveThread: (threadId: string): void => {
                   this.handleArchiveThreadAction(threadId);

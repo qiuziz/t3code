@@ -393,7 +393,8 @@ export struct SettingsView {
 
   private rebuildSections(): void {
     const rowValues: SettingsRowValues = {
-      environmentLabel: this.environmentId.length > 0 ? this.hostLabel() : '',
+      // iOS Settings > Environments shows how many are saved, not the active host.
+      environmentLabel: this.savedEnvironments.length > 0 ? String(this.savedEnvironments.length) : '',
       providerCount: this.providers.length,
       projectCount: this.projects.length,
       archivedCount: this.archivedCount,
@@ -1183,13 +1184,10 @@ export struct SettingsView {
     if (row === null) {
       return [];
     }
-    const isActive: boolean = row.environmentId === this.environmentId;
-    const status: string = isActive ? formatConnectionPhaseLabel(this.phase) : 'Not active';
     return [
       detailRow('Name', savedEnvironmentDisplayName(row)),
       detailRow('Host', savedEnvironmentDisplayHost(row.httpBaseUrl)),
-      detailRow('Status', status),
-      detailRow('Connection role', isActive ? 'Active' : 'Saved on this device'),
+      detailRow('Status', formatConnectionPhaseLabel(this.phase)),
       detailRow('Pairing expiry', formatCredentialExpiryLabel(row.expiresAtMs, Date.now())),
     ];
   }
@@ -1240,6 +1238,21 @@ export struct SettingsView {
             .width('100%');
         } else {
           this.DetailCard('Saved connection', this.savedEnvironmentDetailRows());
+          Column() {
+            SettingsActionRow({
+              title: 'Remove environment',
+              onTap: (): void => {
+                const removeId: string = this.selectedSavedEnvironmentId;
+                this.selectedSavedEnvironmentId = '';
+                this.page = 'environment';
+                this.onRemoveSavedEnvironment(removeId);
+              },
+            });
+          }
+          .width('100%')
+          .backgroundColor(SettingsTheme.GROUPED_CARD_BG)
+          .borderRadius(SettingsTheme.CARD_RADIUS)
+          .clip(true);
 
           Column({ space: 8 }) {
             SettingsSectionTitle({ title: 'Cloud & Relay (T3 Connect)' });
@@ -1337,7 +1350,7 @@ export struct SettingsView {
             .fontColor(IosTheme.FOREGROUND_MUTED)
             .width('100%');
           if (this.savedEnvironments.length === 0) {
-            Text('No environments paired yet. Add one to keep several hosts and switch between them.')
+            Text('No environments paired yet.')
               .fontSize(14)
               .fontColor(IosTheme.FOREGROUND_TERTIARY)
               .width('100%');
@@ -1346,36 +1359,6 @@ export struct SettingsView {
               ForEach(this.savedEnvironments, (env: SavedEnvironmentSummary) => {
                 Row({ space: 10 }) {
                   this.SavedEnvironmentDetailsButton(env);
-
-                  if (env.environmentId === this.environmentId) {
-                    Text('Active')
-                      .fontSize(12)
-                      .fontColor(IosTheme.PRIMARY)
-                      .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-                      .backgroundColor(IosTheme.SUBTLE_BG)
-                      .borderRadius(8);
-                  } else {
-                    Row({ space: 6 }) {
-                      Text('Switch')
-                        .fontSize(12)
-                        .fontColor(IosTheme.PRIMARY_FOREGROUND)
-                        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                        .backgroundColor(IosTheme.PRIMARY)
-                        .borderRadius(8)
-                        .onClick(() => {
-                          this.onSelectSavedEnvironment(env.environmentId);
-                        });
-                      Text('Remove')
-                        .fontSize(12)
-                        .fontColor(IosTheme.DANGER_FG)
-                        .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-                        .backgroundColor(IosTheme.DANGER_BG)
-                        .borderRadius(8)
-                        .onClick(() => {
-                          this.onRemoveSavedEnvironment(env.environmentId);
-                        });
-                    }
-                  }
                 }
                 .width('100%')
                 .padding({ left: 14, right: 14, top: 12, bottom: 12 });
@@ -1389,7 +1372,6 @@ export struct SettingsView {
         }
         .width('100%');
 
-        this.DetailCard('Active connection', this.environmentRows());
         Column({ space: 10 }) {
           Button('Add environment')
             .width('100%')
@@ -1400,7 +1382,7 @@ export struct SettingsView {
             .onClick(() => {
               this.onSwitchConnection();
             });
-          Text('Pair another host without removing the ones already saved. Switching reconnects to that environment.')
+          Text('Pair another host without removing the ones already saved. Threads from every environment show together.')
             .fontSize(12)
             .fontColor(IosTheme.FOREGROUND_TERTIARY)
             .width('100%');

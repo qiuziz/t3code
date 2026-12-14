@@ -305,15 +305,8 @@ export struct ThreadList {
         seenEnvKeys.add(saved.environmentId);
         const baseLabel: string = saved.label.trim().length > 0 ? saved.label.trim() : saved.environmentId;
         seenLabels.add(baseLabel);
-        let displayLabel: string = baseLabel;
-        if ((labelCounts.get(baseLabel) ?? 0) > 1 && saved.httpBaseUrl.length > 0) {
-          const shortHost: string = saved.httpBaseUrl.replace("https://", "").replace("http://", "");
-          displayLabel = `${baseLabel} (${shortHost})`;
-        }
-        if (saved.environmentId === this.activeEnvironmentId && this.savedEnvironments.length > 1) {
-          displayLabel = `✓ ${displayLabel}`;
-        }
-        mergedEnvs.push({ key: saved.environmentId, label: displayLabel });
+        // iOS home-list-filter-menu: the saved label as is; selection is the menu's checkmark.
+        mergedEnvs.push({ key: saved.environmentId, label: baseLabel });
       }
     }
     if (this.activeEnvironmentId.length > 0 && !seenEnvKeys.has(this.activeEnvironmentId)) {
@@ -1089,21 +1082,7 @@ export struct ThreadList {
         selectedEnvironmentKey: this.selectedEnvironmentKey,
         selectedProjectKey: this.selectedProjectKey,
         onSelectEnvironment: (key: string): void => {
-          if (key.length > 0 && this.activeEnvironmentId.length > 0 && key !== this.activeEnvironmentId) {
-            let isSaved: boolean = false;
-            for (let i: number = 0; i < this.savedEnvironments.length; i++) {
-              if (this.savedEnvironments[i].environmentId === key) {
-                isSaved = true;
-                break;
-              }
-            }
-            if (isSaved) {
-              this.selectedEnvironmentKey = '';
-              this.settledLimit = SETTLED_INITIAL_COUNT;
-              this.onSelectSavedEnvironment(key);
-              return;
-            }
-          }
+          // iOS filters the merged list by environment; it never switches the connection.
           this.selectedEnvironmentKey = key;
           this.settledLimit = SETTLED_INITIAL_COUNT;
           this.rebuildListData();
