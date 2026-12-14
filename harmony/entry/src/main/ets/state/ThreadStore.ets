@@ -2863,6 +2863,8 @@ export class ThreadStore {
   /** The trimmed snapshot's older-settled cut, and how many rows this page has consumed. */
   private olderSettledCursor: OlderSettledCursor | null = null;
   private olderSettledRemaining: number = 0;
+  /** Older settled count per project (iOS OlderSettled.counts), less the rows paged in. */
+  private olderSettledByProject: Map<string, number> = new Map<string, number>();
   private loadingOlderSettled: boolean = false;
   private defaultProjectId: string | null = null;
   // The newest thread carries a provider instance the server still accepts; older
@@ -3035,6 +3037,25 @@ export class ThreadStore {
     return this.olderSettledRemaining;
   }
 
+  /** Unloaded older settled threads per project id. */
+  olderSettledCountsByProject(): Map<string, number> {
+    return this.olderSettledByProject;
+  }
+
+  private fillOlderSettledByProject(counts: RawOlderSettledCount[] | undefined): void {
+    this.olderSettledByProject.clear();
+    if (!Array.isArray(counts)) {
+      return;
+    }
+    for (let i: number = 0; i < counts.length; i++) {
+      const projectId: string = counts[i].projectId ?? '';
+      const count: number | undefined = counts[i].count;
+      if (typeof count === 'number' && count > 0) {
+        this.olderSettledByProject.set(projectId, (this.olderSettledByProject.get(projectId) ?? 0) + count);
+      }
+    }
+  }
+
   /**
    * Reads the next page of older settled threads. The seed snapshot trims them
    * (`omitOlderSettled`), so this is how the list grows past its first page.
@@ -3055,6 +3076,7 @@ export class ThreadStore {
       const rows: RawShellThread[] | undefined = page.threads;
       if (!Array.isArray(rows) || rows.length === 0) {
         this.olderSettledRemaining = 0;
+        this.olderSettledByProject.clear();
         return;
       }
       let lastSettledAt: string | null = null;
@@ -3062,6 +3084,11 @@ export class ThreadStore {
       for (let i: number = 0; i < rows.length; i++) {
         const row: RawShellThread = rows[i];
         this.rememberShellThreadHint(row);
+        const rowProjectId: string = typeof row.projectId === 'string' ? row.projectId : '';
+        const left: number | undefined = this.olderSettledByProject.get(rowProjectId);
+        if (left !== undefined) {
+          this.olderSettledByProject.set(rowProjectId, Math.max(0, left - 1));
+        }
         const summary: ThreadSummary | null = toThreadSummary(row, this.shellLaunchProjects);
         if (summary !== null && isListedShellThread(row)) {
           if (summary.archivedAt.length > 0) {
@@ -3179,6 +3206,7 @@ export class ThreadStore {
         }
       }
       this.olderSettledRemaining = total;
+      this.fillOlderSettledByProject(counts);
       const pageCountsLen: number = Array.isArray(counts) ? counts.length : -1;
       const pageThreadsLen: number = Array.isArray(page.threads) ? page.threads.length : -1;
       hilog.info(
@@ -3219,6 +3247,7 @@ export class ThreadStore {
       }
     }
     this.olderSettledRemaining = total;
+    this.fillOlderSettledByProject(counts);
     // Wire `before` is an IsoDateTime string on OrchestrationV2OlderSettledThreads.
     let before: string = '';
     if (typeof olderSettled.before === 'string') {

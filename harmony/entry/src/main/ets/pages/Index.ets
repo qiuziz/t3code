@@ -2827,10 +2827,37 @@ struct Index {
   private visibleTaskDrafts(environmentId: string): UnsentTaskDraft[] {
     const epoch: number = this.peerStateEpoch;
     void epoch;
+    // iOS pending-new-tasks-model lists a draft only once its project (and environment) resolves.
     return this.unsentTaskDrafts.filter((draft: UnsentTaskDraft): boolean =>
       (draft.triageEnvironmentId ?? '').length === 0 || draft.triageEnvironmentId === environmentId)
       .map((draft: UnsentTaskDraft): UnsentTaskDraft => (draft.environmentId ?? '').length > 0 ? draft :
-        withDraftEnvironment(draft, this.resolveDraftEnvironmentId(draft)));
+        withDraftEnvironment(draft, this.resolveDraftEnvironmentId(draft)))
+      .filter((draft: UnsentTaskDraft): boolean => (draft.environmentId ?? '').length > 0);
+  }
+
+  /** Older settled counts per environment and project, for the filter-scoped Settled (N). */
+  private olderSettledScopesKey(): string {
+    const epoch: number = this.peerStateEpoch + this.shellOlderSettledCount;
+    void epoch;
+    const lines: string[] = [];
+    const add = (environmentId: string, store: ThreadStore | null): void => {
+      if (store === null || environmentId.length === 0) {
+        return;
+      }
+      store.olderSettledCountsByProject().forEach((count: number, projectId: string): void => {
+        if (count > 0) {
+          lines.push(environmentId + '\t' + projectId + '\t' + count);
+        }
+      });
+    };
+    const activeId: string = this.activeEnv?.environmentId ?? '';
+    add(activeId, this.threadStore);
+    this.peerShells.forEach((peer: PeerShell, id: string): void => {
+      if (id !== activeId) {
+        add(id, peer.store);
+      }
+    });
+    return lines.join('\n');
   }
 
   private currentDraftEnvironmentId(): string | undefined {
@@ -4438,7 +4465,7 @@ struct Index {
             .justifyContent(FlexAlign.End);
             ThreadList({
               hasMore: this.shellHasMore,
-                  unloadedSettledCount: this.shellOlderSettledCount,
+                  olderSettledScopes: this.olderSettledScopesKey(),
               pane: 'sidebar',
               sidebarIsFixed: true,
               onLoadMore: (): void => {
@@ -4800,7 +4827,7 @@ struct Index {
             Stack({ alignContent: Alignment.TopStart }) {
               ThreadList({
                 hasMore: this.shellHasMore,
-                  unloadedSettledCount: this.shellOlderSettledCount,
+                  olderSettledScopes: this.olderSettledScopesKey(),
                 pane: 'screen',
                 bottomInset: 12,
                 compactShelfReturn: this.compactShelfReturn,

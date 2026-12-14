@@ -94,7 +94,8 @@ export struct ThreadList {
   @Prop @Watch('onPropsChanged') threads: ThreadSummary[] = [];
   @Prop hasMore: boolean = false;
   /** Trimmed older settled count from the shell snapshot (iOS Settled (N)). */
-  @Prop @Watch('onPropsChanged') unloadedSettledCount: number = 0;
+  /** Unloaded older settled counts, one 'environmentId<TAB>projectId<TAB>count' line each (iOS OlderSettled per environment). */
+  @Prop @Watch('onPropsChanged') olderSettledScopes: string = '';
   onLoadMore: () => void = (): void => {};
   @Prop @Watch('onPropsChanged') selectedThreadId: string = '';
   @Prop isSynchronized: boolean = false;
@@ -288,6 +289,29 @@ export struct ThreadList {
   }
 
   /** iOS homeListFilterEnvironments: machineByEnvironmentId.get(id) ?? "server". */
+  /** iOS unloadedOlderSettledCount: only the environments and project the filter keeps. */
+  private unloadedSettledInScope(): number {
+    let total: number = 0;
+    const lines: string[] = this.olderSettledScopes.split('\n');
+    for (let i: number = 0; i < lines.length; i++) {
+      const parts: string[] = lines[i].split('\t');
+      if (parts.length < 3) {
+        continue;
+      }
+      if (this.selectedEnvironmentKey.length > 0 && parts[0] !== this.selectedEnvironmentKey) {
+        continue;
+      }
+      if (this.selectedProjectKey.length > 0 && parts[1] !== this.selectedProjectKey) {
+        continue;
+      }
+      const count: number = Number(parts[2]);
+      if (count > 0) {
+        total += count;
+      }
+    }
+    return total;
+  }
+
   private machineIconFor(environmentId: string): string {
     const lines: string[] = this.environmentMachineKinds.split('\n');
     for (let i: number = 0; i < lines.length; i++) {
@@ -362,7 +386,7 @@ export struct ThreadList {
       fallbackHostLabel: this.fallbackHostLabel,
       unsentDrafts: this.unsentDrafts,
       unsentExpanded: this.unsentExpanded,
-      unloadedSettledCount: this.unloadedSettledCount,
+      unloadedSettledCount: this.unloadedSettledInScope(),
     });
     this.totalVisibleThreads = result.totalVisibleThreads;
     this.totalVisibleUnsent = result.totalVisibleUnsent;
