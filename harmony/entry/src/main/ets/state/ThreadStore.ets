@@ -3752,6 +3752,29 @@ export class ThreadStore {
     return this.serverEnvironmentLabel;
   }
 
+  /**
+   * Reads only the environment descriptor out of server.getConfig. A peer environment's store never
+   * opens the composer, so nothing else asks it for the config and its machine kind stayed "server".
+   */
+  async loadMachineKind(): Promise<void> {
+    if (this.closed) {
+      return;
+    }
+    const raw: object = await this.client.request(METHOD_GET_CONFIG, EMPTY_PAYLOAD);
+    if (this.closed) {
+      return;
+    }
+    const config: RawServerConfigEntry = raw as RawServerConfigEntry;
+    const label: string = config.environment !== undefined ? trimmedText(config.environment.label) : '';
+    if (label.length > 0) {
+      this.serverEnvironmentLabel = label;
+    }
+    const icon: string = typeof config.settings?.environmentIcon === 'string' ? config.settings.environmentIcon : '';
+    const machine: string = typeof config.environment?.platform?.machine === 'string'
+      ? config.environment.platform.machine : '';
+    this.serverMachineKind = icon.length > 0 ? icon : machine;
+  }
+
   /** EnvironmentMachineKind from getConfig; "server" until the config arrives, like iOS. */
   machineKind(): string {
     return this.serverMachineKind.length > 0 ? this.serverMachineKind : 'server';

@@ -270,6 +270,8 @@ export struct SettingsView {
   @StorageLink(DARK_THEME_ID_KEY) darkThemeId: string = 't3-code';
 
   onSwitchConnection: () => void = (): void => {};
+  onSetEnvironmentPinned: (environmentId: string, pinned: boolean) => void =
+    (_environmentId: string, _pinned: boolean): void => {};
   onSetEnvironmentEnabled: (environmentId: string, enabled: boolean) => void =
     (_environmentId: string, _enabled: boolean): void => {};
   onSelectSavedEnvironment: (environmentId: string) => void =
@@ -1220,7 +1222,7 @@ export struct SettingsView {
       }
     }
     const fallback: EnvironmentRowState = {
-      environmentId: environmentId, enabled: true, state: 'offline', statusText: 'Offline',
+      environmentId: environmentId, enabled: true, pinned: false, state: 'offline', statusText: 'Offline',
       statusIsError: false, machineKind: 'server',
     };
     return fallback;
@@ -1320,6 +1322,20 @@ export struct SettingsView {
       .onClick((): void => {
         this.openSavedEnvironmentDetail(env.environmentId);
       });
+      Row() {
+        SymbolGlyph($r('sys.symbol.pin'))
+          .fontSize(15)
+          .fontColor([this.environmentRow(env.environmentId).pinned ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_TERTIARY])
+          .opacity(this.environmentRow(env.environmentId).pinned ? 1 : 0.45);
+      }
+      .width(40)
+      .height(40)
+      .borderRadius(12)
+      .justifyContent(FlexAlign.Center)
+      .accessibilityText((this.environmentRow(env.environmentId).pinned ? 'Unpin ' : 'Pin ') + savedEnvironmentDisplayName(env))
+      .onClick((): void => {
+        this.onSetEnvironmentPinned(env.environmentId, !this.environmentRow(env.environmentId).pinned);
+      });
       Divider()
         .vertical(true)
         .height(24)
@@ -1353,6 +1369,20 @@ export struct SettingsView {
             .width('100%');
         } else {
           this.DetailCard('Saved connection', this.savedEnvironmentDetailRows());
+          Column() {
+            SettingsToggleRow({
+              title: 'Pin',
+              subtitle: 'Pinned environments come first in environment pickers.',
+              checked: this.environmentRow(this.selectedSavedEnvironmentId).pinned,
+              onChange: (next: boolean): void => {
+                this.onSetEnvironmentPinned(this.selectedSavedEnvironmentId, next);
+              },
+            });
+          }
+          .width('100%')
+          .backgroundColor(SettingsTheme.GROUPED_CARD_BG)
+          .borderRadius(SettingsTheme.CARD_RADIUS)
+          .clip(true);
           Column() {
             SettingsActionRow({
               title: 'Remove environment',
@@ -1453,6 +1483,33 @@ export struct SettingsView {
     .align(Alignment.Top);
   }
 
+  private pinnedSavedEnvironments(): SavedEnvironmentSummary[] {
+    return this.savedEnvironments.filter((env: SavedEnvironmentSummary): boolean => this.environmentRow(env.environmentId).pinned);
+  }
+
+  private unpinnedSavedEnvironments(): SavedEnvironmentSummary[] {
+    return this.savedEnvironments.filter((env: SavedEnvironmentSummary): boolean => !this.environmentRow(env.environmentId).pinned);
+  }
+
+  @Builder
+  private EnvironmentCard(pinnedSection: boolean) {
+    Column({ space: 0 }) {
+      ForEach(this.savedEnvironments, (env: SavedEnvironmentSummary) => {
+        if (this.environmentRow(env.environmentId).pinned === pinnedSection) {
+          Row({ space: 10 }) {
+            this.SavedEnvironmentDetailsButton(env);
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 14, bottom: 14 });
+        }
+      }, (env: SavedEnvironmentSummary): string => env.environmentId + (this.environmentRow(env.environmentId).pinned ? ':p' : ':u'));
+    }
+    .width('100%')
+    .backgroundColor(IosTheme.CARD_BG)
+    .borderRadius(24)
+    .clip(true);
+  }
+
   @Builder
   private EnvironmentBody() {
     Scroll() {
@@ -1466,19 +1523,34 @@ export struct SettingsView {
               .fontColor(IosTheme.FOREGROUND_TERTIARY)
               .width('100%');
           } else {
-            Column({ space: 0 }) {
-              ForEach(this.savedEnvironments, (env: SavedEnvironmentSummary) => {
-                Row({ space: 10 }) {
-                  this.SavedEnvironmentDetailsButton(env);
-                }
-                .width('100%')
-                .padding({ left: 16, right: 16, top: 14, bottom: 14 });
-              }, (env: SavedEnvironmentSummary): string => env.environmentId);
+            if (this.pinnedSavedEnvironments().length > 0) {
+              Column({ space: 12 }) {
+                Text('Pinned')
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(IosTheme.FOREGROUND_MUTED)
+                  .textCase(TextCase.UpperCase)
+                  .width('100%')
+                  .padding({ left: 4, right: 4 });
+                this.EnvironmentCard(true);
+              }
+              .width('100%');
             }
-            .width('100%')
-            .backgroundColor(IosTheme.CARD_BG)
-            .borderRadius(24)
-            .clip(true);
+            if (this.unpinnedSavedEnvironments().length > 0) {
+              Column({ space: 12 }) {
+                if (this.pinnedSavedEnvironments().length > 0) {
+                  Text('Other environments')
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(IosTheme.FOREGROUND_MUTED)
+                    .textCase(TextCase.UpperCase)
+                    .width('100%')
+                    .padding({ left: 4, right: 4 });
+                }
+                this.EnvironmentCard(false);
+              }
+              .width('100%');
+            }
           }
         }
         .width('100%');

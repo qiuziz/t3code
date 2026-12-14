@@ -4,6 +4,7 @@ export interface SavedEnvironmentSummary {
   httpBaseUrl: string;
   label: string;
   expiresAtMs: number;
+  pinned: boolean;
 }
 
 /**
@@ -13,6 +14,7 @@ export interface SavedEnvironmentSummary {
 export interface EnvironmentRowState {
   environmentId: string;
   enabled: boolean;
+  pinned: boolean;
   state: string;
   statusText: string;
   statusIsError: boolean;

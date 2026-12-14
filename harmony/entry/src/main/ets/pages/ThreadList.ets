@@ -322,7 +322,16 @@ export struct ThreadList {
         mergedEnvs.push(opt);
       }
     }
-    this.filterEnvironments = mergedEnvs;
+    // iOS orderPinnedEnvironmentsFirst: stable, pinned environments lead the menu.
+    const pinnedKeys: Set<string> = new Set<string>();
+    for (let i: number = 0; i < this.savedEnvironments.length; i++) {
+      if (this.savedEnvironments[i].pinned) {
+        pinnedKeys.add(this.savedEnvironments[i].environmentId);
+      }
+    }
+    const pinnedFirst: FilterOption[] = mergedEnvs.filter((opt: FilterOption): boolean => pinnedKeys.has(opt.key));
+    const restEnvs: FilterOption[] = mergedEnvs.filter((opt: FilterOption): boolean => !pinnedKeys.has(opt.key));
+    this.filterEnvironments = pinnedFirst.concat(restEnvs);
     this.filterProjects = options.projects;
 
     const result: ThreadListBuildResult = buildThreadListEntries({

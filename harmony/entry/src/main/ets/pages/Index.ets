@@ -441,6 +441,7 @@ struct Index {
   @State listThreads: ThreadSummary[] = [];
   private peerShells: Map<string, PeerShell> = new Map<string, PeerShell>();
   private peerConnecting: Set<string> = new Set<string>();
+  private lastMachineKindByEnv: Map<string, string> = new Map<string, string>();
   private peerThreadsByEnv: Map<string, ThreadSummary[]> = new Map<string, ThreadSummary[]>();
   private peerRetryTimer: number = -1;
   @State archivedThreads: ThreadSummary[] = [];
@@ -450,6 +451,8 @@ struct Index {
   /** Bumped when peer shells open/close so Settings > Environments status dots refresh. */
   @State peerStateEpoch: number = 0;
   private systemBackGestureEnabled: boolean = true;
+  /** Comma-joined saved environment ids pinned by the user (iOS environment isPinned). */
+  @State pinnedEnvironmentKey: string = durableReadString('t3PinnedEnvironmentIds', '');
   /** Tablet/fold dual-pane: collapse the always-visible sidebar to full-bleed thread. */
   @State wideSidebarCollapsed: boolean = false;
   @State selectedThreadTitle: string = 'Thread';
@@ -1456,6 +1459,9 @@ struct Index {
       }
       this.syncThreadsFromStore(store);
       this.syncPeerShells();
+      void store.loadMachineKind().then((): void => {
+        this.peerStateEpoch += 1;
+      }).catch((_e: Object): void => {});
       this.reconnectDelayMs = 0;
       this.phase = 'connected';
       this.notificationRouteReady = true;
@@ -1679,6 +1685,9 @@ struct Index {
       if (this.peerShells.get(environmentId) === peer) {
         this.peerThreadsByEnv.set(environmentId, store.threads().slice());
         this.rebuildListThreads();
+        void store.loadMachineKind().then((): void => {
+          this.peerStateEpoch += 1;
+        }).catch((_e: Object): void => {});
       }
     } catch (_caught) {
       if (socket !== null) {
@@ -2082,6 +2091,32 @@ struct Index {
     }).catch((): void => {});
   }
 
+  private isEnvironmentPinned(environmentId: string): boolean {
+    if (environmentId.length === 0 || this.pinnedEnvironmentKey.length === 0) {
+      return false;
+    }
+    return this.pinnedEnvironmentKey.split(',').indexOf(environmentId) >= 0;
+  }
+
+  /** iOS onSetEnvironmentPinned: pinned environments come first in the environment lists and pickers. */
+  private handleSetEnvironmentPinned(environmentId: string, pinned: boolean): void {
+    const ids: string[] = this.pinnedEnvironmentKey.length > 0 ? this.pinnedEnvironmentKey.split(',') : [];
+    const next: string[] = ids.filter((id: string): boolean => id !== environmentId && id.length > 0);
+    if (pinned) {
+      next.push(environmentId);
+    }
+    this.pinnedEnvironmentKey = next.join(',');
+    durableWriteString('t3PinnedEnvironmentIds', this.pinnedEnvironmentKey);
+    this.savedEnvironments = this.savedEnvironments.map((row: SavedEnvironmentSummary): SavedEnvironmentSummary => {
+      const copy: SavedEnvironmentSummary = {
+        environmentId: row.environmentId, httpBaseUrl: row.httpBaseUrl, label: row.label,
+        expiresAtMs: row.expiresAtMs, pinned: this.isEnvironmentPinned(row.environmentId),
+      };
+      return copy;
+    });
+    this.peerStateEpoch += 1;
+  }
+
   private isEnvironmentEnabled(environmentId: string): boolean {
     if (environmentId.length === 0 || this.disabledEnvironmentKey.length === 0) {
       return true;
@@ -2146,12 +2181,15 @@ struct Index {
       let state: string = 'offline';
       let text: string = 'Offline';
       let isError: boolean = false;
-      let machine: string = 'server';
+      let machine: string = this.lastMachineKindByEnv.get(id) ?? 'server';
       if (!enabled) {
         state = 'available';
         text = 'Off';
       } else if (id === activeId) {
-        machine = this.threadStore?.machineKind() ?? 'server';
+        const activeKind: string = this.threadStore?.machineKind() ?? 'server';
+        if (activeKind !== 'server') {
+          machine = activeKind;
+        }
         if (this.phase === 'connected') {
           state = 'connected';
           text = 'Connected';
@@ -2169,7 +2207,10 @@ struct Index {
       } else {
         const peer: PeerShell | undefined = this.peerShells.get(id);
         if (peer !== undefined) {
-          machine = peer.store.machineKind();
+          const peerKind: string = peer.store.machineKind();
+          if (peerKind !== 'server') {
+            machine = peerKind;
+          }
           state = 'connected';
           text = 'Connected';
         } else if (this.peerConnecting.has(id)) {
@@ -2180,8 +2221,11 @@ struct Index {
           text = 'Reconnecting';
         }
       }
+      if (machine !== 'server') {
+        this.lastMachineKindByEnv.set(id, machine);
+      }
       rows.push({
-        environmentId: id, enabled: enabled, state: state, statusText: text,
+        environmentId: id, enabled: enabled, pinned: this.isEnvironmentPinned(id), state: state, statusText: text,
         statusIsError: isError, machineKind: machine,
       });
     }
@@ -3768,6 +3812,7 @@ struct Index {
           httpBaseUrl: c.httpBaseUrl,
           label: (c.label !== undefined && c.label.length > 0) ? c.label : host,
           expiresAtMs: c.expiresAtMs,
+          pinned: this.isEnvironmentPinned(c.environmentId),
         });
       }
       this.savedEnvironments = rows;
@@ -4023,6 +4068,9 @@ struct Index {
                   },
                   savedEnvironments: this.savedEnvironments,
                   liveEnvironmentRows: this.environmentRowStates(),
+                  onSetEnvironmentPinned: (environmentId: string, pinned: boolean): void => {
+                    this.handleSetEnvironmentPinned(environmentId, pinned);
+                  },
                   onSetEnvironmentEnabled: (environmentId: string, enabled: boolean): void => {
                     void this.handleSetEnvironmentEnabled(environmentId, enabled);
                   },
