@@ -21,6 +21,7 @@ import {
 import { IosTheme } from '../pages/components/IosTheme';
 import { installShelfPreferencePersistence } from '../pages/components/ShelfPrefs';
 import { ensureNotificationPermission, refreshPushRegistration } from '../push/PushRegistration';
+import { announceDefaultPushRegistration } from '../push/DefaultPushRegistration';
 import { NotificationRoute, notificationRouteFromFields } from '../push/NotificationRoute';
 import {
   localPushContentFromReceiveData,
@@ -195,7 +196,9 @@ export default class EntryAbility extends UIAbility {
     applyApplicationColorMode(scheme, this.context.getApplicationContext());
     this.registerPushReceiveMessage();
     void ensureNotificationPermission(this.context).then(() => {
-      void refreshPushRegistration(this.context);
+      void refreshPushRegistration(this.context).then(() => {
+        void announceDefaultPushRegistration(this.context);
+      });
     });
     AppStorage.setOrCreate(APP_FOREGROUND_KEY, true);
     routePairingWant(want);
@@ -281,7 +284,9 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     this.refreshMainWindowAppearance();
-    void refreshPushRegistration(this.context);
+    void refreshPushRegistration(this.context).then(() => {
+      void announceDefaultPushRegistration(this.context);
+    });
     const backgroundedAtMs: number = AppStorage.get<number>(BACKGROUNDED_AT_KEY) ?? 0;
     if (backgroundedAtMs > 0) {
       AppStorage.setOrCreate(LAST_BACKGROUND_MS_KEY, Date.now() - backgroundedAtMs);

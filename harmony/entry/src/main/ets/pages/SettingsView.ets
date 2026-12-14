@@ -2132,6 +2132,7 @@ export struct SettingsView {
   }
 
 
+
   private async requestNotificationPermission(): Promise<void> {
     try {
       const ability: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
