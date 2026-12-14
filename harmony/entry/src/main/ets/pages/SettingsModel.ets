@@ -7,6 +7,19 @@ export interface SavedEnvironmentSummary {
 }
 
 /**
+ * Live row state for Settings > Environments, mirroring iOS ConnectionEnvironmentRow:
+ * status dot (connected/connecting/reconnecting/offline/error/off), machine glyph, enable switch.
+ */
+export interface EnvironmentRowState {
+  environmentId: string;
+  enabled: boolean;
+  state: string;
+  statusText: string;
+  statusIsError: boolean;
+  machineKind: string;
+}
+
+/**
  * Row, section and search model for the native Settings screen.
  *
  * Source: apps/mobile/src/features/settings/SettingsRouteScreen.tsx (list order and labels)

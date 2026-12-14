@@ -781,6 +781,7 @@ interface UpdateHiddenSettingsRpcPayload {
 }
 
 interface RawServerSettingsEntry {
+  environmentIcon?: string | null;
   providerInstances?: Record<string, RawProviderInstanceEntry>;
   projectSettingsOverrides?: Record<string, RawProjectOverrideEntry>;
   // Null means "never configured"; defaults fill missing keys, not null.
@@ -800,10 +801,16 @@ interface RawServerConfigEntry {
   environment?: RawStopEnvironment;
 }
 
+interface RawEnvironmentPlatform {
+  os?: string;
+  arch?: string;
+  machine?: string;
+}
+
 interface RawStopEnvironment {
   label?: string;
   serverVersion?: string;
-  platform?: string;
+  platform?: RawEnvironmentPlatform;
   capabilities?: RawStopCapabilities;
 }
 
@@ -2869,6 +2876,7 @@ export class ThreadStore {
   private modelOptionsLoaded: boolean = false;
   private modelOptionsSettings: RawServerSettingsEntry | undefined = undefined;
   private serverEnvironmentLabel: string = '';
+  private serverMachineKind: string = '';
   private slashMenuCache: ProviderSlashMenuItem[] = [];
   private slashMenuConfig: RawServerConfigEntry | undefined;
   private serverDefaultThreadEnvMode: string = '';
@@ -3700,6 +3708,11 @@ export class ThreadStore {
     this.triageSupported = config.environment?.capabilities?.triage === true;
     const envLabel: string = config.environment !== undefined ? trimmedText(config.environment.label) : '';
     this.serverEnvironmentLabel = envLabel;
+    // contracts resolveEnvironmentMachineKind: settings.environmentIcon ?? platform.machine ?? "server".
+    const icon: string = typeof config.settings?.environmentIcon === 'string' ? config.settings.environmentIcon : '';
+    const machine: string = typeof config.environment?.platform?.machine === 'string'
+      ? config.environment.platform.machine : '';
+    this.serverMachineKind = icon.length > 0 ? icon : machine;
     this.slashMenuCache = buildSlashMenuItems(config);
     this.slashMenuConfig = config;
     this.modelOptionsSettings = config.settings;
@@ -3737,6 +3750,11 @@ export class ThreadStore {
   /** Friendly server label from getConfig.environment.label (empty when unset). */
   environmentLabel(): string {
     return this.serverEnvironmentLabel;
+  }
+
+  /** EnvironmentMachineKind from getConfig; "server" until the config arrives, like iOS. */
+  machineKind(): string {
+    return this.serverMachineKind.length > 0 ? this.serverMachineKind : 'server';
   }
 
   /**

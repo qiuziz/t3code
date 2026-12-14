@@ -56,6 +56,8 @@ import {
 import { publishLocalPushNotification } from '../push/PushLocalNotifier';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { IosTheme } from './components/IosTheme';
+import { NativeIcon, NativeIcons } from './components/NativeIcons';
+import { EnvironmentRowState } from './SettingsModel';
 import {
   SettingsActionRow,
   SettingsChoiceOption,
@@ -216,6 +218,7 @@ export struct SettingsView {
   /** Archived threads the workspace owner knows about; shown on the Archive row. */
   @Prop @Watch('onProjectsChanged') archivedCount: number = 0;
   @Prop savedEnvironments: SavedEnvironmentSummary[] = [];
+  @Prop liveEnvironmentRows: EnvironmentRowState[] = [];
   @Prop pushStatusLabel: string = '';
 
   @State page: string = 'list';
@@ -267,6 +270,8 @@ export struct SettingsView {
   @StorageLink(DARK_THEME_ID_KEY) darkThemeId: string = 't3-code';
 
   onSwitchConnection: () => void = (): void => {};
+  onSetEnvironmentEnabled: (environmentId: string, enabled: boolean) => void =
+    (_environmentId: string, _enabled: boolean): void => {};
   onSelectSavedEnvironment: (environmentId: string) => void =
     (_environmentId: string): void => {};
   onRemoveSavedEnvironment: (environmentId: string) => void =
@@ -957,6 +962,22 @@ export struct SettingsView {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1);
+      if (this.page === 'environment') {
+        Row() {
+          SymbolGlyph($r('sys.symbol.plus'))
+            .fontSize(18)
+            .fontColor([IosTheme.FOREGROUND]);
+        }
+        .width(40)
+        .height(40)
+        .borderRadius(20)
+        .backgroundColor(IosTheme.ROW_HOVER_BG)
+        .justifyContent(FlexAlign.Center)
+        .accessibilityText('Add environment')
+        .onClick(() => {
+          this.onSwitchConnection();
+        });
+      }
       if (this.page === 'list') {
         Row() {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
@@ -1192,39 +1213,133 @@ export struct SettingsView {
     ];
   }
 
+  private environmentRow(environmentId: string): EnvironmentRowState {
+    for (let i: number = 0; i < this.liveEnvironmentRows.length; i++) {
+      if (this.liveEnvironmentRows[i].environmentId === environmentId) {
+        return this.liveEnvironmentRows[i];
+      }
+    }
+    const fallback: EnvironmentRowState = {
+      environmentId: environmentId, enabled: true, state: 'offline', statusText: 'Offline',
+      statusIsError: false, machineKind: 'server',
+    };
+    return fallback;
+  }
+
+  /** iOS ConnectionStatusDot tones. */
+  private statusDotColor(row: EnvironmentRowState): string {
+    if (!row.enabled) {
+      return IosTheme.FOREGROUND_MUTED;
+    }
+    switch (row.state) {
+      case 'connected':
+        return IosTheme.isDark ? '#34d399' : '#059669';
+      case 'connecting':
+      case 'reconnecting':
+        return IosTheme.WARNING_FG;
+      case 'offline':
+      case 'error':
+        return IosTheme.DANGER_FG;
+      default:
+        return IosTheme.FOREGROUND_MUTED;
+    }
+  }
+
+  /** iOS ENVIRONMENT_MACHINE_SYMBOLS mapped onto the glyphs this client draws. */
+  private machineIconName(kind: string): string {
+    switch (kind) {
+      case 'laptop':
+        return NativeIcons.MACHINE_LAPTOP;
+      case 'linux':
+        return NativeIcons.TERMINAL;
+      case 'desktop':
+      case 'mac-mini':
+      case 'mac-studio':
+        return NativeIcons.HOST;
+      default:
+        return NativeIcons.MACHINE_SERVER;
+    }
+  }
+
+  /** iOS ConnectionEnvironmentRow (opensDetails): dot + machine + label, URL, status, | switch, chevron. */
   @Builder
   private SavedEnvironmentDetailsButton(env: SavedEnvironmentSummary) {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 8 }) {
-        Column({ space: 2 }) {
+    Row({ space: 12 }) {
+      Column({ space: 2 }) {
+        Row({ space: 6 }) {
+          Row() {
+            if (this.environmentRow(env.environmentId).enabled &&
+              (this.environmentRow(env.environmentId).state === 'connecting' ||
+                this.environmentRow(env.environmentId).state === 'reconnecting')) {
+              Circle()
+                .width(12)
+                .height(12)
+                .fill(this.statusDotColor(this.environmentRow(env.environmentId)))
+                .opacity(0.3)
+                .position({ x: 1, y: 1 });
+            }
+            Circle()
+              .width(8)
+              .height(8)
+              .fill(this.statusDotColor(this.environmentRow(env.environmentId)));
+          }
+          .width(14)
+          .height(14)
+          .justifyContent(FlexAlign.Center);
+          NativeIcon({
+            name: this.machineIconName(this.environmentRow(env.environmentId).machineKind),
+            glyphSize: 13,
+            color: IosTheme.FOREGROUND_MUTED,
+          });
           Text(savedEnvironmentDisplayName(env))
             .fontSize(16)
+            .fontWeight(FontWeight.Bold)
             .fontColor(IosTheme.FOREGROUND)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%');
-          Text(savedEnvironmentDisplayHost(env.httpBaseUrl))
-            .fontSize(12)
-            .fontColor(IosTheme.FOREGROUND_MUTED)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%');
+            .flexShrink(1);
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start);
-        SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize(14)
-          .fontColor([IosTheme.FOREGROUND_MUTED]);
+        .alignItems(VerticalAlign.Center);
+        Text(savedEnvironmentDisplayHost(env.httpBaseUrl))
+          .fontSize(12)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        if (this.environmentRow(env.environmentId).statusText.length > 0) {
+          Text(this.environmentRow(env.environmentId).statusText)
+            .fontSize(12)
+            .fontColor(this.environmentRow(env.environmentId).statusIsError
+              ? IosTheme.DANGER_FG : IosTheme.FOREGROUND_MUTED)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
       }
-      .width('100%');
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      .accessibilityText('Manage ' + savedEnvironmentDisplayName(env))
+      .onClick((): void => {
+        this.openSavedEnvironmentDetail(env.environmentId);
+      });
+      Divider()
+        .vertical(true)
+        .height(24)
+        .strokeWidth(1)
+        .color(IosTheme.BORDER_SUBTLE);
+      Toggle({ type: ToggleType.Switch, isOn: this.environmentRow(env.environmentId).enabled })
+        .selectedColor(IosTheme.PRIMARY)
+        .accessibilityText('Enable ' + savedEnvironmentDisplayName(env))
+        .onChange((isOn: boolean): void => {
+          this.onSetEnvironmentEnabled(env.environmentId, isOn);
+        });
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(14)
+        .fontColor([IosTheme.FOREGROUND_MUTED])
+        .onClick((): void => {
+          this.openSavedEnvironmentDetail(env.environmentId);
+        });
     }
-    .constraintSize({ minHeight: 44 })
-    .layoutWeight(1)
-    .backgroundColor(Color.Transparent)
-    .accessibilityText('Details for ' + savedEnvironmentDisplayName(env))
-    .onClick((): void => {
-      this.openSavedEnvironmentDetail(env.environmentId);
-    });
+    .width('100%')
+    .alignItems(VerticalAlign.Center);
   }
 
   @Builder
@@ -1345,10 +1460,6 @@ export struct SettingsView {
         this.StatusStrip();
 
         Column({ space: 8 }) {
-          Text('Saved on this device')
-            .fontSize(13)
-            .fontColor(IosTheme.FOREGROUND_MUTED)
-            .width('100%');
           if (this.savedEnvironments.length === 0) {
             Text('No environments paired yet.')
               .fontSize(14)
@@ -1361,33 +1472,17 @@ export struct SettingsView {
                   this.SavedEnvironmentDetailsButton(env);
                 }
                 .width('100%')
-                .padding({ left: 14, right: 14, top: 12, bottom: 12 });
+                .padding({ left: 16, right: 16, top: 14, bottom: 14 });
               }, (env: SavedEnvironmentSummary): string => env.environmentId);
             }
             .width('100%')
             .backgroundColor(IosTheme.CARD_BG)
-            .borderRadius(14)
+            .borderRadius(24)
             .clip(true);
           }
         }
         .width('100%');
 
-        Column({ space: 10 }) {
-          Button('Add environment')
-            .width('100%')
-            .height(44)
-            .fontSize(16)
-            .backgroundColor(IosTheme.PRIMARY)
-            .fontColor(IosTheme.PRIMARY_FOREGROUND)
-            .onClick(() => {
-              this.onSwitchConnection();
-            });
-          Text('Pair another host without removing the ones already saved. Threads from every environment show together.')
-            .fontSize(12)
-            .fontColor(IosTheme.FOREGROUND_TERTIARY)
-            .width('100%');
-        }
-        .width('100%');
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 4, bottom: 32 });

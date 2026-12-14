@@ -94,7 +94,9 @@ import { TerminalCommandChoice, ThreadTerminalView } from './ThreadTerminalView'
 import { ArchivedThreadsView } from './ArchivedThreadsView';
 import { UsageView } from './UsageView';
 import { SettingsView } from './SettingsView';
-import { SavedEnvironmentSummary } from './SettingsModel';
+import { SavedEnvironmentSummary, EnvironmentRowState } from './SettingsModel';
+import { durableReadString, durableWriteString } from './components/UiDurablePrefs';
+import { window as ohosWindow } from '@kit.ArkUI';
 import { getCachedPushRegistrationSnapshot } from '../push/PushRegistration';
 import { NotificationRoute, parseNotificationRoute } from '../push/NotificationRoute';
 import { StoredCredential } from '../auth/CredentialStore';
@@ -442,7 +444,12 @@ struct Index {
   private peerThreadsByEnv: Map<string, ThreadSummary[]> = new Map<string, ThreadSummary[]>();
   private peerRetryTimer: number = -1;
   @State archivedThreads: ThreadSummary[] = [];
-  @State selectedThreadId: string = '';
+  @State @Watch('onSelectedThreadChanged') selectedThreadId: string = '';
+  /** Comma-joined saved environment ids the user switched off (iOS isEnabled = false). */
+  @State disabledEnvironmentKey: string = durableReadString('t3DisabledEnvironmentIds', '');
+  /** Bumped when peer shells open/close so Settings > Environments status dots refresh. */
+  @State peerStateEpoch: number = 0;
+  private systemBackGestureEnabled: boolean = true;
   /** Tablet/fold dual-pane: collapse the always-visible sidebar to full-bleed thread. */
   @State wideSidebarCollapsed: boolean = false;
   @State selectedThreadTitle: string = 'Thread';
@@ -1042,7 +1049,7 @@ struct Index {
 
   private scheduleReconnect(): void {
     const env: PairedEnvironment | null = this.activeEnv;
-    if (env === null || this.reconnectTimer >= 0 || !this.appForeground) {
+    if (env === null || this.reconnectTimer >= 0 || !this.appForeground || !this.isEnvironmentEnabled(env.environmentId)) {
       return;
     }
     if (env.expiresAtMs <= Date.now()) {
@@ -1368,6 +1375,12 @@ struct Index {
   }
 
   private async connectWithEnvironment(env: PairedEnvironment): Promise<void> {
+    if (!this.isEnvironmentEnabled(env.environmentId)) {
+      this.teardownSession();
+      this.phase = 'disconnected';
+      this.statusMessage = 'Environment is off';
+      return;
+    }
     if (env.expiresAtMs <= Date.now()) {
       this.requirePairing();
       return;
@@ -1490,7 +1503,7 @@ struct Index {
         row.environmentLabel = label;
       }
     };
-    const merged: ThreadSummary[] = this.threads.slice();
+    const merged: ThreadSummary[] = this.isEnvironmentEnabled(activeId) ? this.threads.slice() : [];
     const seen: Set<string> = new Set<string>();
     for (let i: number = 0; i < merged.length; i++) {
       stamp(merged[i], activeId);
@@ -1560,7 +1573,8 @@ struct Index {
     const nowMs: number = Date.now();
     for (let i: number = 0; i < this.savedEnvironments.length; i++) {
       const saved: SavedEnvironmentSummary = this.savedEnvironments[i];
-      if (saved.environmentId.length > 0 && saved.environmentId !== activeId && saved.expiresAtMs > nowMs) {
+      if (saved.environmentId.length > 0 && saved.environmentId !== activeId && saved.expiresAtMs > nowMs &&
+        this.isEnvironmentEnabled(saved.environmentId)) {
         wanted.add(saved.environmentId);
       }
     }
@@ -1600,6 +1614,7 @@ struct Index {
     if (!keepRows && this.peerThreadsByEnv.delete(environmentId)) {
       this.rebuildListThreads();
     }
+    this.peerStateEpoch += 1;
   }
 
   private schedulePeerRetry(): void {
@@ -1677,6 +1692,7 @@ struct Index {
       this.schedulePeerRetry();
     } finally {
       this.peerConnecting.delete(environmentId);
+      this.peerStateEpoch += 1;
     }
   }
 
@@ -2001,6 +2017,8 @@ struct Index {
   /** Phone push: detail page x offset in vp (0 = fully shown, stack width = off screen right). */
   @State detailOffset: number = 0;
   private threadStackWidth: number = 0;
+  /** Measured height of the workspace tab bar so the list keeps the same bottom edge under a pushed detail. */
+  @State workspaceTabsHeight: number = 0;
   private leavingThread: boolean = false;
 
   /** iOS UINavigationController push/pop: list parallaxes ~30% left under the incoming page. */
@@ -2038,6 +2056,136 @@ struct Index {
       return;
     }
     this.settleDetailBack();
+  }
+
+  /**
+   * iOS owns the edge swipe on a pushed detail page (interactive pop). While a thread is pushed on a
+   * phone, hand the left-edge swipe to the app so it drags the page instead of the system back
+   * gesture / side dock; the list screen gets the system gesture back.
+   */
+  onSelectedThreadChanged(): void {
+    this.syncSystemBackGesture();
+  }
+
+  private syncSystemBackGesture(): void {
+    const wanted: boolean = this.selectedThreadId.length === 0 || this.isWideLayout();
+    if (wanted === this.systemBackGestureEnabled) {
+      return;
+    }
+    this.systemBackGestureEnabled = wanted;
+    const host: common.Context | undefined = this.getUIContext().getHostContext();
+    if (host === undefined) {
+      return;
+    }
+    ohosWindow.getLastWindow(host).then((win: ohosWindow.Window): void => {
+      win.setGestureBackEnabled(wanted).catch((): void => {});
+    }).catch((): void => {});
+  }
+
+  private isEnvironmentEnabled(environmentId: string): boolean {
+    if (environmentId.length === 0 || this.disabledEnvironmentKey.length === 0) {
+      return true;
+    }
+    return this.disabledEnvironmentKey.split(',').indexOf(environmentId) < 0;
+  }
+
+  /** iOS onSetEnvironmentEnabled: off disconnects the environment and drops its threads; on reconnects. */
+  private async handleSetEnvironmentEnabled(environmentId: string, enabled: boolean): Promise<void> {
+    const ids: string[] = this.disabledEnvironmentKey.length > 0 ? this.disabledEnvironmentKey.split(',') : [];
+    const next: string[] = ids.filter((id: string): boolean => id !== environmentId && id.length > 0);
+    if (!enabled) {
+      next.push(environmentId);
+    }
+    this.disabledEnvironmentKey = next.join(',');
+    durableWriteString('t3DisabledEnvironmentIds', this.disabledEnvironmentKey);
+    const activeId: string = this.activeEnv?.environmentId ?? '';
+    if (environmentId !== activeId) {
+      if (this.phase === 'connected') {
+        this.syncPeerShells();
+      }
+      this.rebuildListThreads();
+      this.peerStateEpoch += 1;
+      return;
+    }
+    if (!enabled) {
+      let fallback: string = '';
+      for (let i: number = 0; i < this.savedEnvironments.length; i++) {
+        const id: string = this.savedEnvironments[i].environmentId;
+        if (id !== activeId && this.isEnvironmentEnabled(id) && this.savedEnvironments[i].expiresAtMs > Date.now()) {
+          fallback = id;
+          break;
+        }
+      }
+      if (fallback.length > 0) {
+        await this.handleSelectSavedEnvironment(fallback);
+      } else {
+        this.teardownSession();
+        this.phase = 'disconnected';
+        this.statusMessage = 'Environment is off';
+      }
+      this.rebuildListThreads();
+      this.peerStateEpoch += 1;
+      return;
+    }
+    if (this.phase !== 'connected' && this.activeEnv !== null) {
+      await this.connectWithEnvironment(this.activeEnv);
+    }
+    this.rebuildListThreads();
+    this.peerStateEpoch += 1;
+  }
+
+  /** Rows for Settings > Environments (iOS ConnectionEnvironmentRow status + machine + switch). */
+  private environmentRowStates(): EnvironmentRowState[] {
+    const epoch: number = this.peerStateEpoch;
+    void epoch;
+    const activeId: string = this.activeEnv?.environmentId ?? '';
+    const rows: EnvironmentRowState[] = [];
+    for (let i: number = 0; i < this.savedEnvironments.length; i++) {
+      const id: string = this.savedEnvironments[i].environmentId;
+      const enabled: boolean = this.isEnvironmentEnabled(id);
+      let state: string = 'offline';
+      let text: string = 'Offline';
+      let isError: boolean = false;
+      let machine: string = 'server';
+      if (!enabled) {
+        state = 'available';
+        text = 'Off';
+      } else if (id === activeId) {
+        machine = this.threadStore?.machineKind() ?? 'server';
+        if (this.phase === 'connected') {
+          state = 'connected';
+          text = 'Connected';
+        } else if (this.phase === 'connecting') {
+          state = 'connecting';
+          text = 'Connecting';
+        } else if (this.phase === 'failed') {
+          state = 'error';
+          text = this.errorMessage.length > 0 ? this.errorMessage : 'Connection failed';
+          isError = true;
+        } else if (this.phase === 'disconnected') {
+          state = 'reconnecting';
+          text = 'Reconnecting';
+        }
+      } else {
+        const peer: PeerShell | undefined = this.peerShells.get(id);
+        if (peer !== undefined) {
+          machine = peer.store.machineKind();
+          state = 'connected';
+          text = 'Connected';
+        } else if (this.peerConnecting.has(id)) {
+          state = 'connecting';
+          text = 'Connecting';
+        } else if (this.phase === 'connected') {
+          state = 'reconnecting';
+          text = 'Reconnecting';
+        }
+      }
+      rows.push({
+        environmentId: id, enabled: enabled, state: state, statusText: text,
+        statusIsError: isError, machineKind: machine,
+      });
+    }
+    return rows;
   }
 
   private springCurve(): ICurve {
@@ -3874,6 +4022,10 @@ struct Index {
                     this.usesLargeControlsPref = large;
                   },
                   savedEnvironments: this.savedEnvironments,
+                  liveEnvironmentRows: this.environmentRowStates(),
+                  onSetEnvironmentEnabled: (environmentId: string, enabled: boolean): void => {
+                    void this.handleSetEnvironmentEnabled(environmentId, enabled);
+                  },
                   pushStatusLabel: this.pushStatusLabel,
                   onSwitchConnection: (): void => {
                     this.handleSwitchConnection();
@@ -4607,9 +4759,29 @@ struct Index {
                 // keep the list underneath exactly where it rests so push/pop never jumps.
                 .padding({
                   top: this.isImmersiveThreadScreen() ? this.safeAreaTopVp : 0,
-                  bottom: this.isImmersiveThreadScreen() ? this.safeAreaBottomVp : 0,
+                  bottom: this.isImmersiveThreadScreen() ? this.safeAreaBottomVp + this.workspaceTabsHeight : 0,
                 })
                 .translate({ x: this.listParallax() });
+            if (this.isImmersiveThreadScreen()) {
+              // iOS: the home tab bar belongs to the list screen, so it is uncovered together with the
+              // list during an interactive pop instead of appearing after the pop finishes.
+              Column() {
+                Blank().layoutWeight(1);
+                WorkspaceTabsBar({
+                  selectedPage: '',
+                  dark: this.appearanceDark,
+                  showCompose: true,
+                  canCompose: this.phase === 'connected' && !this.creatingThread,
+                  onSelect: (_page: string): void => {},
+                  onCompose: (): void => {},
+                });
+              }
+              .width('100%')
+              .height('100%')
+              .padding({ bottom: this.safeAreaBottomVp })
+              .translate({ x: this.listParallax() })
+              .hitTestBehavior(HitTestMode.Transparent);
+            }
             if (this.selectedThreadId.length > 0) {
               Column()
                 .width('100%')
@@ -4948,7 +5120,9 @@ struct Index {
             void this.handleCreateThread();
           },
         })
-        .transition(TransitionEffect.OPACITY.animation({ duration: 180 }));
+        .onAreaChange((_old: Area, next: Area): void => {
+          this.workspaceTabsHeight = Number(next.height);
+        });
       }
     }
     .width('100%')

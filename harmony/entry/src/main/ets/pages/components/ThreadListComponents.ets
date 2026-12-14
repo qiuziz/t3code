@@ -90,7 +90,7 @@ export struct ThreadListFilterBar {
         .fontSize(13)
         .fontColor(IosTheme.FOREGROUND_MUTED)
         .width('100%')
-        .padding({ left: 46, right: 16, top: 12, bottom: 4 });
+        .padding({ left: 40, right: 96, top: 12, bottom: 6 });
       this.FilterMenuRow('All environments', this.selectedEnvironmentKey.length === 0, (): void => {
         this.environmentMenuShown = false;
         this.onSelectEnvironment('');
@@ -114,7 +114,7 @@ export struct ThreadListFilterBar {
         .fontSize(13)
         .fontColor(IosTheme.FOREGROUND_MUTED)
         .width('100%')
-        .padding({ left: 46, right: 16, top: 12, bottom: 4 });
+        .padding({ left: 40, right: 96, top: 12, bottom: 6 });
       this.FilterMenuRow('All projects', this.selectedProjectKey.length === 0, (): void => {
         this.projectMenuShown = false;
         this.onSelectProject('');

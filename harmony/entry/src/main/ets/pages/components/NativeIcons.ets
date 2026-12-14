@@ -52,6 +52,8 @@ export class NativeIcons {
 
   // The row's host line and the work timeline's row kinds.
   static readonly HOST: string = 'host'; // display
+  static readonly MACHINE_LAPTOP: string = 'machineLaptop'; // laptopcomputer
+  static readonly MACHINE_SERVER: string = 'machineServer'; // server.rack
   static readonly WORK_THINKING: string = 'workThinking'; // brain
   static readonly WORK_TOOL: string = 'workTool'; // wrench.and.screwdriver
   static readonly WORK_SEARCH: string = 'workSearch'; // magnifyingglass
@@ -172,6 +174,12 @@ export struct NativeIcon {
     }
     if (this.name === NativeIcons.FOLDER) {
       return $r('app.media.t3_nav_folder');
+    }
+    if (this.name === NativeIcons.MACHINE_LAPTOP) {
+      return $r('app.media.t3_machine_laptop');
+    }
+    if (this.name === NativeIcons.MACHINE_SERVER) {
+      return $r('app.media.t3_machine_server');
     }
     return null;
   }
