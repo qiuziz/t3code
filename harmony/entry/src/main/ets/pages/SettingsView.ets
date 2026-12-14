@@ -958,12 +958,16 @@ export struct SettingsView {
         });
       }
       Text(appText(this.appLocale, this.pageTitle()))
-        .fontSize(28)
+        .fontSize(this.page === 'list' ? 28 : 17)
         .fontWeight(FontWeight.Bold)
         .fontColor(IosTheme.FOREGROUND)
+        .textAlign(this.page === 'list' ? TextAlign.Start : TextAlign.Center)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1);
+      if (this.page !== 'list' && this.page !== 'environment') {
+        Row().width(40).height(40);
+      }
       if (this.page === 'environment') {
         Row() {
           SymbolGlyph($r('sys.symbol.plus'))
