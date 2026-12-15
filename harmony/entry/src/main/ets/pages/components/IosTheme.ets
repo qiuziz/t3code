@@ -15,6 +15,9 @@ export interface MobileThemePalette {
   card: string;
   groupedCard: string;
   subtle: string;
+  /** --color-secondary / --color-secondary-foreground (Button tone="secondary"). */
+  secondary: string;
+  secondaryFg: string;
   subtleStrong: string;
   rowHover: string;
   header: string;
@@ -55,6 +58,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   't3-code:light': {
     id: 't3-code', dark: false,
     screen: '#FCFCFC', card: '#FFFFFF', groupedCard: '#F4F4F5',
+    secondary: '#FAFAFA', secondaryFg: '#27272A',
     subtle: '#FAFAFA', subtleStrong: '#F4F4F5', rowHover: '#F4F4F5',
     header: '#F7FCFCFC', foreground: '#27272A', foregroundMuted: '#6F6F79', foregroundTertiary: '#71717B',
     border: '#E4E4E7', borderSubtle: '#CCE4E4E7', separator: '#8CE4E4E7',
@@ -71,6 +75,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   't3-code:dark': {
     id: 't3-code', dark: true,
     screen: '#0A0A0A', card: '#111111', groupedCard: '#1A1B1B',
+    secondary: '#111111', secondaryFg: '#F5F5F5',
     subtle: '#111111', subtleStrong: '#1A1B1B', rowHover: '#141414',
     header: '#F70A0A0A', foreground: '#F5F5F5', foregroundMuted: '#838383', foregroundTertiary: '#818181',
     border: '#191919', borderSubtle: '#B3191919', separator: '#8C191919',
@@ -87,6 +92,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   't3-chat:light': {
     id: 't3-chat', dark: false,
     screen: '#FDF7FD', card: '#FAF3FB', groupedCard: '#F3E6F5',
+    secondary: '#F1C4E6', secondaryFg: '#77347C',
     subtle: '#F6E2F5', subtleStrong: '#F1C4E6', rowHover: '#F3E6F5',
     header: '#F7FDF7FD', foreground: '#501854', foregroundMuted: '#8D1255', foregroundTertiary: '#AC1668',
     border: '#EEE1ED', borderSubtle: '#B3EEE1ED', separator: '#8CEEE1ED',
@@ -103,6 +109,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   't3-chat:dark': {
     id: 't3-chat', dark: true,
     screen: '#1F1A24', card: '#29232D', groupedCard: '#29232D',
+    secondary: '#362D3D', secondaryFg: '#D4C7E1',
     subtle: '#362D3D', subtleStrong: '#423A45', rowHover: '#2C2631',
     header: '#F71F1A24', foreground: '#F9F8FB', foregroundMuted: '#E7D0DD', foregroundTertiary: '#C9B3C1',
     border: '#3A3140', borderSubtle: '#B33A3140', separator: '#8C3A3140',
@@ -119,6 +126,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   'grove:light': {
     id: 'grove', dark: false,
     screen: '#F3F7F4', card: '#F8FBF9', groupedCard: '#E6F0EA',
+    secondary: '#E2EDE7', secondaryFg: '#241523',
     subtle: '#E6F0EA', subtleStrong: '#E2EDE7', rowHover: '#E6F0EA',
     header: '#F7F3F7F4', foreground: '#241523', foregroundMuted: '#6D686E', foregroundTertiary: '#746C73',
     border: '#CBD5D1', borderSubtle: '#B3CBD5D1', separator: '#8CCBD5D1',
@@ -135,6 +143,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   'grove:dark': {
     id: 'grove', dark: true,
     screen: '#1B2821', card: '#21332A', groupedCard: '#253E31',
+    secondary: '#2A4B39', secondaryFg: '#FFFAFF',
     subtle: '#253E31', subtleStrong: '#2A4B39', rowHover: '#243A2E',
     header: '#F71B2821', foreground: '#FFFAFF', foregroundMuted: '#ACB2B0', foregroundTertiary: '#919595',
     border: '#415F4F', borderSubtle: '#B3415F4F', separator: '#8C415F4F',
@@ -151,6 +160,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   'ocean:light': {
     id: 'ocean', dark: false,
     screen: '#F5F7F8', card: '#FAFCFD', groupedCard: '#E8EFF4',
+    secondary: '#E4ECF2', secondaryFg: '#241523',
     subtle: '#E8EFF4', subtleStrong: '#E4ECF2', rowHover: '#E8EFF4',
     header: '#F7F5F7F8', foreground: '#241523', foregroundMuted: '#6F6873', foregroundTertiary: '#746C75',
     border: '#CDD4DC', borderSubtle: '#B3CDD4DC', separator: '#8CCDD4DC',
@@ -167,6 +177,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   'ocean:dark': {
     id: 'ocean', dark: true,
     screen: '#17212B', card: '#1D2A37', groupedCard: '#233544',
+    secondary: '#293F52', secondaryFg: '#FFFAFF',
     subtle: '#233544', subtleStrong: '#293F52', rowHover: '#213140',
     header: '#F717212B', foreground: '#FFFAFF', foregroundMuted: '#A2A7B0', foregroundTertiary: '#8D8F97',
     border: '#405567', borderSubtle: '#B3405567', separator: '#8C405567',
@@ -183,6 +194,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   'ember:light': {
     id: 'ember', dark: false,
     screen: '#F9F7F5', card: '#FCFBF9', groupedCard: '#F4EDE9',
+    secondary: '#F3EAE5', secondaryFg: '#241523',
     subtle: '#F4EDE9', subtleStrong: '#F3EAE5', rowHover: '#F4EDE9',
     header: '#F7F9F7F5', foreground: '#241523', foregroundMuted: '#73686E', foregroundTertiary: '#766C74',
     border: '#DDD2CE', borderSubtle: '#B3DDD2CE', separator: '#8CDDD2CE',
@@ -199,6 +211,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   'ember:dark': {
     id: 'ember', dark: true,
     screen: '#291E1A', card: '#34251F', groupedCard: '#432E23',
+    secondary: '#513728', secondaryFg: '#FFFAFF',
     subtle: '#432E23', subtleStrong: '#513728', rowHover: '#3C2A21',
     header: '#F7291E1A', foreground: '#FFFAFF', foregroundMuted: '#AFA5A2', foregroundTertiary: '#968E8F',
     border: '#664C3F', borderSubtle: '#B3664C3F', separator: '#8C664C3F',
@@ -215,6 +228,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   'iris:light': {
     id: 'iris', dark: false,
     screen: '#F8F7F9', card: '#FCFBFD', groupedCard: '#F0EDF6',
+    secondary: '#EDEAF4', secondaryFg: '#241523',
     subtle: '#F0EDF6', subtleStrong: '#EDEAF4', rowHover: '#F0EDF6',
     header: '#F7F8F7F9', foreground: '#241523', foregroundMuted: '#716773', foregroundTertiary: '#766C76',
     border: '#D6D1DE', borderSubtle: '#B3D6D1DE', separator: '#8CD6D1DE',
@@ -231,6 +245,7 @@ const PALETTES: Record<string, MobileThemePalette> = {
   'iris:dark': {
     id: 'iris', dark: true,
     screen: '#1D1929', card: '#241F35', groupedCard: '#2D2643',
+    secondary: '#362D51', secondaryFg: '#FFFAFF',
     subtle: '#2D2643', subtleStrong: '#362D51', rowHover: '#29233D',
     header: '#F71D1929', foreground: '#FFFAFF', foregroundMuted: '#A19CAB', foregroundTertiary: '#8E8A95',
     border: '#4D4366', borderSubtle: '#B34D4366', separator: '#8C4D4366',
@@ -256,6 +271,8 @@ export class IosTheme {
   static CARD_BG: string = '#FFFFFF';
   static SUBTLE_BG: string = '#FAFAFA';
   static SUBTLE_STRONG_BG: string = '#F4F4F5';
+  static SECONDARY_BG: string = '#FAFAFA';
+  static SECONDARY_FG: string = '#27272A';
   static ROW_HOVER_BG: string = '#F4F4F5';
   static HEADER_BG: string = '#F7FCFCFC';
 
@@ -335,6 +352,8 @@ export class IosTheme {
     IosTheme.CARD_BG = p.card;
     IosTheme.SUBTLE_BG = p.subtle;
     IosTheme.SUBTLE_STRONG_BG = p.subtleStrong;
+    IosTheme.SECONDARY_BG = p.secondary;
+    IosTheme.SECONDARY_FG = p.secondaryFg;
     IosTheme.ROW_HOVER_BG = p.rowHover;
     IosTheme.ROW_HOVER = p.rowHover;
     IosTheme.HEADER_BG = p.header;

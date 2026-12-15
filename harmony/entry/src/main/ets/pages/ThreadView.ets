@@ -266,6 +266,7 @@ export struct ThreadView {
   @State localError: string = '';
   @State isAtBottom: boolean = true;
   @State showScrollToBottom: boolean = false;
+  @State loadingOlderHistory: boolean = false;
   @StorageProp('t3SafeAreaTopVp') safeAreaTopVp: number = 38;
   @StorageProp('t3SafeAreaBottomVp') safeAreaBottomVp: number = 28;
   @State topOverlayHeight: number = 104;
@@ -955,22 +956,41 @@ export struct ThreadView {
     return row < 0 ? 0 : row;
   }
 
+  /** iOS ThreadFeedLoadEarlierControl (ThreadFeed.tsx:5274-5302): secondary Button with chevron.up (Button.tsx:41-73). */
   @Builder
   private LoadEarlierControl() {
     Row() {
-      Button('Load earlier activity')
-        .height(28)
-        .fontSize(12)
-        .backgroundColor(IosTheme.ROW_HOVER_BG)
-        .fontColor(IosTheme.FOREGROUND_MUTED)
-        .accessibilityText('Load earlier activity')
-        .onClick(() => {
+      Row({ space: 8 }) {
+        if (this.loadingOlderHistory) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color(IosTheme.FOREGROUND_MUTED);
+        } else {
+          NativeIcon({ name: NativeIcons.CHEVRON_UP, glyphSize: 18, color: IosTheme.SECONDARY_FG });
+        }
+        Text(this.loadingOlderHistory ? 'Loading earlier activity…' : 'Load earlier activity')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.loadingOlderHistory ? IosTheme.FOREGROUND_MUTED : IosTheme.SECONDARY_FG)
+          .maxLines(1);
+      }
+      .constraintSize({ minHeight: 44 })
+      .padding({ left: 24, right: 24 })
+      .borderRadius(22)
+      .backgroundColor(this.loadingOlderHistory ? IosTheme.SUBTLE_STRONG_BG : IosTheme.SECONDARY_BG)
+      .alignItems(VerticalAlign.Center)
+      .justifyContent(FlexAlign.Center)
+      .accessibilityText('Load earlier activity')
+      .onClick(() => {
+        if (!this.loadingOlderHistory) {
           this.handleLoadOlderHistory();
-        });
+        }
+      });
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)
-    .padding({ top: 8, bottom: 4 });
+    .padding({ left: 8, right: 8, bottom: 12 });
   }
 
   private scrollRowIds(): string[] {
@@ -1073,9 +1093,14 @@ export struct ThreadView {
         this.pendingHistoryAnchor = null;
       }
     }, 2000);
+    this.loadingOlderHistory = true;
     this.onLoadOlderHistory().catch((_caught: Object) => {
       if (this.historyRequestId === requestId) {
         this.pendingHistoryAnchor = null;
+      }
+    }).finally(() => {
+      if (this.historyRequestId === requestId) {
+        this.loadingOlderHistory = false;
       }
     });
   }
