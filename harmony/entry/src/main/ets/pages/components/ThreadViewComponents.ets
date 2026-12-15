@@ -2506,8 +2506,7 @@ struct UserBubbleQuotedText {
   }
 
   private afterLeadingQuote(): string {
-    const lines: string[] = this.rawText.split(/?
-/);
+    const lines: string[] = this.rawText.split(/\r?\n/);
     let i: number = 0;
     while (i < lines.length && lines[i].trim().length === 0) {
       i += 1;
@@ -2515,8 +2514,7 @@ struct UserBubbleQuotedText {
     while (i < lines.length && lines[i].trim().startsWith('>')) {
       i += 1;
     }
-    return lines.slice(i).join('
-').trim();
+    return lines.slice(i).join('\n').trim();
   }
 
   private chipColor(chipKind: string): string {
@@ -2604,7 +2602,7 @@ struct UserBubbleQuotedText {
     Column({ space: 20 }) {
       Text('Quote')
         .fontSize(17)
-        .fontWeight(FontWeight.SemiBold)
+        .fontWeight(FontWeight.Medium)
         .fontColor(IosTheme.FOREGROUND)
         .width('100%')
         .textAlign(TextAlign.Center)
@@ -2697,7 +2695,7 @@ struct UserBubbleQuotedText {
     Column({ space: 16 }) {
       Text(this.selectedRecord() !== null ? this.selectedLabel : 'Context unavailable')
         .fontSize(17)
-        .fontWeight(FontWeight.SemiBold)
+        .fontWeight(FontWeight.Medium)
         .fontColor(IosTheme.FOREGROUND)
         .width('100%')
         .textAlign(TextAlign.Center)

@@ -1651,12 +1651,12 @@ function isT3ToolName(toolName: string, tool: string): boolean {
   if (label === tool) {
     return true;
   }
-  const mcp: RegExpMatchArray | null = /^mcp__(.+?)__(.+)$/.exec(label);
+  const mcp: RegExpExecArray | null = /^mcp__(.+?)__(.+)$/.exec(label);
   if (mcp !== null) {
     const server: string = mcp[1];
     return (server === 't3-code' || server === 't3_code' || server === 't3code') && mcp[2] === tool;
   }
-  const ns: RegExpMatchArray | null = /^(?:t3[-_]code[-_]direct|t3-code|t3_code|t3code)(?:[.:/]|\s*·\s*)(.+)$/.exec(label);
+  const ns: RegExpExecArray | null = /^(?:t3[-_]code[-_]direct|t3-code|t3_code|t3code)(?:[.:/]|\s*·\s*)(.+)$/.exec(label);
   return ns !== null && ns[1] === tool;
 }
 

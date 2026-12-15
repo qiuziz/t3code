@@ -247,7 +247,7 @@ export function buildUserInlineContent(
       cursor = link.end;
       continue;
     }
-    const parsed: RegExpMatchArray | null = CONTEXT_HREF_RE.exec(link.href.replace(/^t3:\/\//, 't3-context://'));
+    const parsed: RegExpExecArray | null = CONTEXT_HREF_RE.exec(link.href.replace(/^t3:\/\//, 't3-context://'));
     if (parsed === null) {
       continue;
     }
@@ -316,7 +316,7 @@ export function flowPieces(pieces: UserInlinePiece[]): UserInlinePiece[] {
 
 /** Lines of a file quote preview, numbered from its range label (iOS fileQuotePreview). */
 export function fileQuoteLines(record: MessageContextRecord): string[][] {
-  const match: RegExpMatchArray | null = /^L(\d+)/.exec(record.rangeLabel);
+  const match: RegExpExecArray | null = /^L(\d+)/.exec(record.rangeLabel);
   const first: number = match !== null ? parseInt(match[1], 10) : record.startIndex + 1;
   const lines: string[] = record.diff.split(/\r?\n/, 2);
   const out: string[][] = [];
