@@ -59,6 +59,8 @@ export interface WorkspaceFileAssetResource {
   threadId?: string;
   cwd?: string;
   path: string;
+  /** media-file only: the path was written relative to the thread's workspace (contracts assets.ts:40). */
+  hostOnly?: boolean;
 }
 
 /** contracts AssetResource: `_tag: "attachment"` mints one chat attachment URL. */
@@ -215,6 +217,41 @@ export class FilesStore {
     threadId: string,
   ): Promise<string> {
     return this.mintAssetUrl(workspaceFileAssetResource(cwd, relativePath, threadId, true));
+  }
+
+  /**
+   * Thread markdown image/video, minted the iOS way (client-runtime mediaSource.ts:102-110,
+   * shared markdownLinks.ts:394-402): always `media-file`; a relative path is joined to the
+   * thread's workspace root and marked `hostOnly`, since it names that host's file.
+   */
+  async threadMarkdownMediaAssetUrl(
+    workspaceRoot: string,
+    target: string,
+    threadId: string,
+  ): Promise<string> {
+    let path: string = target.trim();
+    if (/^file:/i.test(path)) {
+      path = path.substring(5);
+      if (path.startsWith('//')) {
+        const slash: number = path.indexOf('/', 2);
+        path = slash >= 0 ? path.substring(slash) : '/';
+      }
+    }
+    try {
+      path = decodeURIComponent(path);
+    } catch (_caught) {
+      // Keep the literal path when it is not valid percent-encoding.
+    }
+    const relative: boolean = !isAbsolutePath(path);
+    const resource: WorkspaceFileAssetResource = {
+      _tag: ASSET_TAG_MEDIA_FILE,
+      threadId: threadId.trim(),
+      path: relative ? resolveWorkspaceFilePath(workspaceRoot, path) : path,
+    };
+    if (relative) {
+      resource.hostOnly = true;
+    }
+    return this.mintAssetUrl(resource);
   }
 
   /** Mints an inline signed URL for one chat attachment through `assets.createUrl`. */

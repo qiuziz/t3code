@@ -3928,9 +3928,8 @@ struct Index {
       return cached.url;
     }
     try {
-      const relativeUrl: string = isVideo
-        ? await store.workspaceMediaAssetUrl('', raw, threadId)
-        : await store.workspaceFileAssetUrl('', raw, threadId);
+      const workspaceRoot: string = this.threadStore !== null ? this.threadStore.currentThreadWorkspaceRoot() : '';
+      const relativeUrl: string = await store.threadMarkdownMediaAssetUrl(workspaceRoot, raw, threadId);
       if (this.filesStore !== store || (this.activeEnv?.environmentId ?? '') !== envId) {
         return null;
       }

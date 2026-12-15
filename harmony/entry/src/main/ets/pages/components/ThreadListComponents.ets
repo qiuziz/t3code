@@ -223,7 +223,13 @@ export struct ThreadListFilterBar {
         .border({ width: 1, color: IosTheme.BORDER })
         .alignItems(VerticalAlign.Center)
         .onClick((): void => {
-          this.environmentMenuShown = true;
+          // bindMenu(isShow) opens only on a false -> true change. Re-arm so every tap opens,
+          // as the iOS Menu-wrapped chip does even when an environment is selected
+          // (ListFilterMenu.tsx:19-38).
+          this.environmentMenuShown = false;
+          setTimeout((): void => {
+            this.environmentMenuShown = true;
+          }, 0);
         })
         .bindMenu(this.environmentMenuShown, this.EnvironmentMenu(), {
           onDisappear: (): void => {
@@ -248,7 +254,10 @@ export struct ThreadListFilterBar {
         .border({ width: 1, color: IosTheme.BORDER })
         .alignItems(VerticalAlign.Center)
         .onClick((): void => {
-          this.projectMenuShown = true;
+          this.projectMenuShown = false;
+          setTimeout((): void => {
+            this.projectMenuShown = true;
+          }, 0);
         })
         .bindMenu(this.projectMenuShown, this.ProjectMenu(), {
           onDisappear: (): void => {
