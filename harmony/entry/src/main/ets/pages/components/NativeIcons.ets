@@ -50,6 +50,7 @@ export class NativeIcons {
   static readonly STATUS_INPUT: string = 'statusInput'; // questionmark.bubble
   static readonly STATUS_REQUEST: string = 'statusRequest'; // person.crop.circle
   static readonly LOCK: string = 'lock'; // lock
+  static readonly PEOPLE: string = 'people'; // person.2
 
   // The row's host line and the work timeline's row kinds.
   static readonly HOST: string = 'host'; // display
@@ -149,6 +150,8 @@ export struct NativeIcon {
         return $r('sys.symbol.person_crop_circle_fill');
       case NativeIcons.LOCK:
         return $r('sys.symbol.lock');
+      case NativeIcons.PEOPLE:
+        return $r('sys.symbol.person_2');
       case NativeIcons.HOST:
         return $r('sys.symbol.display');
       case NativeIcons.WORK_THINKING:

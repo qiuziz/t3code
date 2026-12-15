@@ -410,7 +410,7 @@ interface PeerShell {
 @Component
 struct Index {
   @StorageProp(APP_DISPLAY_LANGUAGE_KEY) appLocale: AppDisplayLanguage = 'en';
-  @State commandPaletteVisible: boolean = false;
+  @State @Watch('onSelectedThreadChanged') commandPaletteVisible: boolean = false;
 
   private canOpenCommandPalette(): boolean {
     return this.appForeground && this.phase === 'connected' && this.activeEnv !== null &&
@@ -443,7 +443,7 @@ struct Index {
   @State phase: ConnectionPhase = 'idle';
   @State statusMessage: string = 'Paste a pairing URL to connect';
   @State errorMessage: string = '';
-  @State showConnectView: boolean = true;
+  @State @Watch('onSelectedThreadChanged') showConnectView: boolean = true;
 
   @State threads: ThreadSummary[] = [];
   /** Rows of every saved environment together, as iOS HomeScreen lists them (no switching). */
@@ -460,6 +460,7 @@ struct Index {
   /** Bumped when peer shells open/close so Settings > Environments status dots refresh. */
   @State peerStateEpoch: number = 0;
   private systemBackGestureEnabled: boolean = true;
+  private rightEdgeBack: boolean = false;
   /** Comma-joined saved environment ids pinned by the user (iOS environment isPinned). */
   @State pinnedEnvironmentKey: string = durableReadString('t3PinnedEnvironmentIds', '');
   /** Tablet/fold dual-pane: collapse the always-visible sidebar to full-bleed thread. */
@@ -498,28 +499,28 @@ struct Index {
   @State creatingThread: boolean = false;
 
   // The new-task flow: pick a project, pick a model, then send the first message.
-  @State draftVisible: boolean = false;
+  @State @Watch('onSelectedThreadChanged') draftVisible: boolean = false;
   @State @Watch('onTriagePickerChanged')
   projectPickerVisible: boolean = false;
   @State triageDraftEnvironmentId: string = '';
   private triagePickerEpoch: number = 0;
   private triagePreparing: boolean = false;
-  @State filesVisible: boolean = false;
+  @State @Watch('onSelectedThreadChanged') filesVisible: boolean = false;
   @State filesInitialPreviewPath: string = '';
-  @State diffVisible: boolean = false;
+  @State @Watch('onSelectedThreadChanged') diffVisible: boolean = false;
   @State diffInitialMode: string = 'working-tree';
-  @State terminalVisible: boolean = false;
+  @State @Watch('onSelectedThreadChanged') terminalVisible: boolean = false;
   @State terminalInitialMode: string = 'shell';
   @State terminalInitialItemId: string = '';
   @State terminalInitialTerminalId: string = '';
   @State terminalPendingScriptCommand: string = '';
   @State terminalPendingScriptNonce: number = 0;
-  @State archiveVisible: boolean = false;
+  @State @Watch('onSelectedThreadChanged') archiveVisible: boolean = false;
   @State savedEnvironments: SavedEnvironmentSummary[] = [];
   @State pushStatusLabel: string = '';
   @StorageLink('t3AppearanceEpoch') appearanceEpoch: number = 0;
   @StorageLink('t3AppearanceDark') appearanceDark: boolean = false;
-  @State workspacePage: string = '';
+  @State @Watch('onSelectedThreadChanged') workspacePage: string = '';
   @State filesWorkspaceRoot: string = '';
   @State connectionEpoch: number = 0;
   @State draftProjectId: string = '';
@@ -626,7 +627,7 @@ struct Index {
   pendingNewTaskShortcutDeadline: number = 0;
   @StorageLink(PENDING_THREAD_PROMPT_LINK_KEY) @Watch('onThreadPromptLinkChanged')
   pendingThreadPromptLink: string = '';
-  @State threadPromptReview: ThreadPromptLink | null = null;
+  @State @Watch('onSelectedThreadChanged') threadPromptReview: ThreadPromptLink | null = null;
   @State promptReviewFromShare: boolean = false;
   private pendingIncomingSharePresentation: (() => void) | null = null;
   private promptReviewEpoch: number = -1;
@@ -2176,7 +2177,7 @@ struct Index {
         this.settleDetailBack();
         return;
       }
-      this.leaveThread();
+      this.leaveThread(this.stackSpringCurve());
       return;
     }
     this.settleDetailBack();
@@ -2191,8 +2192,41 @@ struct Index {
     this.syncSystemBackGesture();
   }
 
+  /**
+   * Pages opened over a thread (diff, files, terminal, workspace, archive, palette, draft) have no app edge
+   * swipe, so they keep the system back gesture. Only the thread page itself owns the left edge.
+   */
+  private threadCoveredByPage(): boolean {
+    return this.commandPaletteVisible || this.threadPromptReview !== null || this.showConnectView ||
+      this.archiveVisible || this.isWorkspacePageVisible() || this.diffVisible || this.terminalVisible ||
+      this.filesVisible || this.draftVisible;
+  }
+
+  /**
+   * While the thread page owns the edges (system back gesture off), a leftward swipe from the right edge is
+   * still HarmonyOS back: route it through onBackPress so sheets close first and the page pops like back.
+   */
+  private startsAtRightEdge(event: GestureEvent): boolean {
+    if (this.systemBackGestureEnabled || this.threadStackWidth <= 0 || this.detailOffset !== 0 ||
+      event.fingerList.length === 0 || event.offsetX >= 0) {
+      return false;
+    }
+    const startX: number = event.fingerList[0].localX - event.offsetX;
+    return startX >= this.threadStackWidth - 24;
+  }
+
+  private onRightEdgeBackEnd(event: GestureEvent): void {
+    if (!this.leavingThread && (event.offsetX < -40 || (event.velocityX < -600 && event.offsetX < -12))) {
+      this.onBackPress();
+    }
+    if (!this.leavingThread) {
+      this.settleDetailBack();
+    }
+  }
+
   private syncSystemBackGesture(): void {
-    const wanted: boolean = this.selectedThreadId.length === 0 || this.isWideLayout();
+    const wanted: boolean = this.selectedThreadId.length === 0 || this.isWideLayout() ||
+      this.threadCoveredByPage();
     if (wanted === this.systemBackGestureEnabled) {
       return;
     }
@@ -2358,13 +2392,21 @@ struct Index {
     return curves.interpolatingSpring(0, 1, 484, 44);
   }
 
+  // Non-interactive pop (header back, system back, archive/delete). Tapping back on iOS runs UIKit's default pop
+  // (RNSStackNavigationController.mm:210-219 calls super, no custom animator), measured on the 18 Pro Max sim
+  // (r21/ios): 55/143/205 ms at 50/90/98%. Critically damped, omega 28 rad/s: 60/139/208 ms.
+  // The interactive edge-swipe release keeps stackSpringCurve.
+  private stackPopCurve(): ICurve {
+    return curves.interpolatingSpring(0, 1, 784, 56);
+  }
+
   private setWideSidebarCollapsed(collapsed: boolean): void {
     this.getUIContext().animateTo({ curve: this.springCurve() }, () => {
       this.wideSidebarCollapsed = collapsed;
     });
   }
 
-  private leaveThread(): void {
+  private leaveThread(curve?: ICurve): void {
     if (this.leavingThread || this.selectedThreadId.length === 0) {
       return;
     }
@@ -2385,7 +2427,7 @@ struct Index {
       this.finishLeaveThread();
       this.detailOffset = 0;
     };
-    this.getUIContext().animateTo({ curve: this.stackSpringCurve(), onFinish: finish }, () => {
+    this.getUIContext().animateTo({ curve: curve ?? this.stackPopCurve(), onFinish: finish }, () => {
       this.detailOffset = this.threadStackWidth;
     });
     setTimeout(finish, 900);
@@ -5320,18 +5362,25 @@ struct Index {
                 .shadow({ radius: 24, color: 'rgba(0, 0, 0, 0.12)', offsetX: -4, offsetY: 0 })
                 .gesture(
                   PanGesture({ direction: PanDirection.Horizontal, distance: 8 })
-                    .onActionStart((): void => {
+                    .onActionStart((event: GestureEvent): void => {
                       this.listCovered = false;
+                      this.rightEdgeBack = this.startsAtRightEdge(event);
                     })
                     .onActionUpdate((event: GestureEvent): void => {
-                      if (!this.leavingThread) {
+                      if (!this.leavingThread && !this.rightEdgeBack) {
                         this.detailOffset = Math.max(0, event.offsetX);
                       }
                     })
                     .onActionEnd((event: GestureEvent): void => {
+                      if (this.rightEdgeBack) {
+                        this.rightEdgeBack = false;
+                        this.onRightEdgeBackEnd(event);
+                        return;
+                      }
                       this.onDetailPanEnd(event.velocityX);
                     })
                     .onActionCancel((): void => {
+                      this.rightEdgeBack = false;
                       this.settleDetailBack();
                     })
                 );

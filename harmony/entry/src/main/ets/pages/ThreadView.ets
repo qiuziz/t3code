@@ -1,6 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { GuestShareReview } from './components/GuestShareModel';
-import { BackgroundWorkItem } from './components/BackgroundWorkModel';
+import { BackgroundWorkItem, BackgroundWorkLine, presentBackgroundWorkLine } from './components/BackgroundWorkModel';
 import { type McpRpcCaller } from './components/McpAppHostBridge';
 import { KeyCode } from '@kit.InputKit';
 import { LengthMetrics } from '@kit.ArkUI';
@@ -158,45 +158,6 @@ export struct ThreadView {
   @State guestShareError: string = '';
   @State guestShareCopied: boolean = false;
   private guestShareNonce: number = 0;
-  @State openBackgroundWorkOwner: string = '';
-
-  private backgroundWorkKey(): string {
-    return this.environmentId + '|' + this.threadId;
-  }
-
-  @Builder
-  private BackgroundWorkPane() {
-    Column() {
-      Button(this.openBackgroundWorkOwner === this.backgroundWorkKey()
-        ? 'Hide background work'
-        : 'Background work (' + this.backgroundWork.length + ')')
-        .backgroundColor(IosTheme.ROW_HOVER_BG)
-        .fontColor(IosTheme.FOREGROUND)
-        .fontSize(13)
-        .onClick((): void => {
-          const owner: string = this.backgroundWorkKey();
-          this.openBackgroundWorkOwner = this.openBackgroundWorkOwner === owner ? '' : owner;
-        });
-      if (this.openBackgroundWorkOwner === this.backgroundWorkKey()) {
-        Scroll() {
-          Column({ space: 8 }) {
-            ForEach(this.backgroundWork, (item: BackgroundWorkItem) => {
-              Column({ space: 2 }) {
-                Text(item.label).fontSize(14).fontColor(IosTheme.FOREGROUND).maxLines(2);
-                Text(item.kind + (item.awaited ? ' · Awaited' : ''))
-                  .fontSize(12).fontColor(IosTheme.FOREGROUND_MUTED);
-              }
-              .alignItems(HorizontalAlign.Start).width('100%');
-            }, (item: BackgroundWorkItem): string => item.id + ':' + item.label + ':' + item.kind + ':' + item.awaited);
-          }
-          .alignItems(HorizontalAlign.Start).width('100%').padding({ left: 14, top: 4, bottom: 8 });
-        }
-        .width('100%').constraintSize({ maxHeight: 150 });
-      }
-    }
-    .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 4, bottom: 4 });
-  }
-
   @Prop @Watch('onThreadChanged') threadId: string = '';
   @Prop threadTitle: string = 'Thread';
   @Prop @Watch('onThreadStatusChanged') threadStatus: string = 'idle';
@@ -1217,6 +1178,15 @@ export struct ThreadView {
     this.draftSelectionStart = merged.length;
     this.draftSelectionEnd = merged.length;
     this.emitDraftTextIfChanged(merged);
+  }
+
+  private backgroundWorkLine(): BackgroundWorkLine {
+    return presentBackgroundWorkLine(this.backgroundWork) ?? { title: '', waiting: false, accessibilityLabel: '' };
+  }
+
+  // iOS ThreadDetailScreen.tsx:862-864: disabled when the thread cannot be operated or a Stop is pending.
+  private backgroundStopDisabled(): boolean {
+    return !this.canOperateThread || this.stopping || this.stopPending || this.disconnected;
   }
 
   private async handleStop(): Promise<void> {
@@ -2392,6 +2362,46 @@ export struct ThreadView {
                   (row: ThreadTimelineItem): string => `${row.id}|${row.revision}`,
                 );
 
+                // iOS ThreadDetailScreen.tsx:839-865 backgroundLine, rendered by ThreadFeed.tsx:5189-5190 as the first
+                // ThreadStatusLine (thread-context-divider.tsx:68-117) at the end of the feed.
+                if (!this.disconnected && this.backgroundWork.length > 0 && this.timelineDataSource.totalCount() > 0) {
+                  ListItem() {
+                    Row({ space: 6 }) {
+                      NativeIcon({
+                        name: this.backgroundWorkLine().waiting ? NativeIcons.PEOPLE : NativeIcons.TERMINAL,
+                        glyphSize: 13,
+                        color: IosTheme.FOREGROUND_MUTED,
+                      });
+                      Text(this.backgroundWorkLine().title)
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(IosTheme.FOREGROUND_MUTED)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .flexShrink(1)
+                        .accessibilityText(this.backgroundWorkLine().accessibilityLabel);
+                      Text('·')
+                        .fontSize(12)
+                        .fontColor(IosTheme.FOREGROUND_MUTED);
+                      Text(this.stopping || this.stopPending ? 'Stopping...' : 'Stop')
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(IosTheme.FOREGROUND)
+                        .opacity(this.backgroundStopDisabled() ? 0.5 : 1)
+                        .enabled(!this.backgroundStopDisabled())
+                        .accessibilityText('Stop background work')
+                        .onClick(() => {
+                          void this.handleStop();
+                        });
+                    }
+                    .width('100%')
+                    .justifyContent(FlexAlign.Start)
+                    .alignItems(VerticalAlign.Center)
+                    .padding({ left: 4, right: 4, top: 4, bottom: 4 })
+                    .margin({ bottom: 12 });
+                  };
+                }
+
                 if (this.isSettled && !isThreadActiveStatus(this.threadStatus) && this.timelineDataSource.totalCount() > 0) {
                   ListItem() {
                     Row({ space: 6 }) {
@@ -2413,9 +2423,10 @@ export struct ThreadView {
                         });
                     }
                     .width('100%')
-                    .justifyContent(FlexAlign.Center)
+                    .justifyContent(FlexAlign.Start)
                     .alignItems(VerticalAlign.Center)
-                    .padding({ top: 6, bottom: 10 });
+                    .padding({ left: 4, right: 4, top: 4, bottom: 4 })
+                    .margin({ bottom: 12 });
                   };
                 }
 
@@ -2680,10 +2691,6 @@ export struct ThreadView {
             [ComposerTokens.GRADIENT_TOP, 1.0],
           ],
         });
-
-        if (!this.disconnected && this.backgroundWork.length > 0) {
-          this.BackgroundWorkPane();
-        }
 
         if (this.combinedError().length > 0) {
           Row({ space: 8 }) {
