@@ -3907,6 +3907,16 @@ struct Index {
     }
   }
 
+  /** iOS ProposedPlanCard save (ProposedPlanCard.tsx:32-58): projects.writeFile under the thread's workspace. */
+  private async savePlanToWorkspace(relativePath: string, contents: string): Promise<string> {
+    const store: FilesStore | null = this.filesStore;
+    const workspaceRoot: string = this.threadStore !== null ? this.threadStore.currentThreadWorkspaceRoot() : '';
+    if (store === null || workspaceRoot.length === 0) {
+      throw new Error('This thread has no workspace.');
+    }
+    return store.writeFile(workspaceRoot, relativePath, contents);
+  }
+
   private async resolveMarkdownMediaUrl(target: string, isVideo: boolean): Promise<string | null> {
     const raw: string = target.trim();
     if (raw.length === 0) {
@@ -4789,6 +4799,8 @@ struct Index {
                   this.resolveAttachmentUrl(attachment),
                 resolveMarkdownMediaUrl: (target: string, isVideo: boolean): Promise<string | null> =>
                   this.resolveMarkdownMediaUrl(target, isVideo),
+                savePlanToWorkspace: (relativePath: string, contents: string): Promise<string> =>
+                  this.savePlanToWorkspace(relativePath, contents),
                 resolveThreadTitle: (threadId: string): string => {
                   const summary: ThreadSummary | null = this.findThreadSummary(this.threads, threadId);
                   return summary !== null ? summary.title : '';
@@ -5141,6 +5153,8 @@ struct Index {
                   this.resolveAttachmentUrl(attachment),
                 resolveMarkdownMediaUrl: (target: string, isVideo: boolean): Promise<string | null> =>
                   this.resolveMarkdownMediaUrl(target, isVideo),
+                savePlanToWorkspace: (relativePath: string, contents: string): Promise<string> =>
+                  this.savePlanToWorkspace(relativePath, contents),
                 resolveThreadTitle: (threadId: string): string => {
                   const summary: ThreadSummary | null = this.findThreadSummary(this.threads, threadId);
                   return summary !== null ? summary.title : '';

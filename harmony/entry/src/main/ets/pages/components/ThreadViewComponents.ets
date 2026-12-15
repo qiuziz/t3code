@@ -36,6 +36,7 @@ import {
 import { FileIcon, resolveFileIconKey } from './FileIcon';
 import { fileIconResource } from './FileIconAssets';
 import { formatMessageTimestamp } from './ThreadListModel';
+import { formatErrorMessage } from '../../model/ViewModels';
 import {
   MarkdownBlock,
   MarkdownInlineSpan,
@@ -401,6 +402,19 @@ function isResponseBoundary(message: ThreadMessage): boolean {
   return message.role === 'system' && message.itemType !== 'subagent';
 }
 
+/** iOS isSteerMessage (client-runtime work-log/threadFeed.ts:2004-2009). */
+export function isSteerMessage(message: ThreadMessage): boolean {
+  return message.role === 'user' &&
+    (message.inputIntent === 'steer' || message.inputIntent === 'promoted_queued_to_steer');
+}
+
+/** iOS request items that pause a turn for the user (shared turnFoldReplies.ts INTERACTIVE_REQUEST_TYPES). */
+const INTERACTIVE_REQUEST_TYPES: string[] = [
+  'user_input_request', 'approval_request', 'secret_request', 'link_request', 'feedback_request', 'handoff_request',
+];
+/** The request cards iOS renders on their own (ThreadFeed.tsx:2357-2395; threadFeed.ts:518-528). */
+const REQUEST_CARD_TYPES: string[] = ['secret_request', 'link_request', 'feedback_request', 'handoff_request'];
+
 export function isThreadWorkMessage(message: ThreadMessage): boolean {
   return message.role === 'work' || message.role === 'reasoning';
 }
@@ -604,12 +618,18 @@ function summarizeWorkGroup(group: ThreadMessage[]): string {
   let reasoning: number = 0;
   let edits: number = 0;
   const changedFiles: string[] = [];
+  // iOS summarizedSteps (presentation.ts:835-841): approvals count only when every step is one.
+  const onlyApprovals: boolean = group.every((m: ThreadMessage): boolean =>
+    m.role === 'assistant' || m.itemType === 'approval_request');
   for (let i: number = 0; i < group.length; i++) {
     const message: ThreadMessage = group[i];
     if (message.role === 'assistant') {
       continue;
     }
     const itemType: string = message.itemType !== undefined ? message.itemType : '';
+    if (itemType === 'approval_request' && !onlyApprovals) {
+      continue;
+    }
     if (message.role === 'reasoning' || itemType === 'reasoning') {
       reasoning += 1;
     } else if (itemType === 'command_execution') {
@@ -1214,7 +1234,12 @@ function buildSegmentEntries(segment: ThreadMessage[]): SegmentEntry[] {
   for (let k: number = 0; k < segment.length; k++) {
     const item: ThreadMessage = segment[k];
     const itemType: string = item.itemType !== undefined ? item.itemType : '';
-    if (itemType === 'viewed_image') {
+    if (item.role === 'user') {
+      // Only a steer reaches a turn segment: it stays at its place, under the run (threadFeed.ts:1520-1536).
+      entries.push(segmentEntry('steer', [item]));
+    } else if (REQUEST_CARD_TYPES.indexOf(itemType) >= 0) {
+      entries.push(segmentEntry('request', [item]));
+    } else if (itemType === 'viewed_image') {
       const path: string = item.text.trim();
       if (path.length > 0 && viewedImages.indexOf(path) < 0) {
         viewedImages.push(path);
@@ -1285,7 +1310,9 @@ function isLiveSubagentGroup(entry: SegmentEntry): boolean {
 /** iOS staysOutOfFold, for the entry kinds Harmony presents. */
 function staysOutOfFold(entry: SegmentEntry): boolean {
   // plan / question: iOS keeps prominent rows and answered questions out of the fold (threadFeed.ts:1860-1866).
-  return entry.kind === 'html-render' || entry.kind === 'mcp-app' || entry.kind === 'sent-message' ||
+  // steer: a user row, never hidden; request: prominent request cards (threadFeed.ts:518-528).
+  return entry.kind === 'steer' || entry.kind === 'request' ||
+    entry.kind === 'html-render' || entry.kind === 'mcp-app' || entry.kind === 'sent-message' ||
     entry.kind === 'notification' || entry.kind === 'plan' || entry.kind === 'question' || (entry.kind === 'subagents' && isLiveSubagentGroup(entry));
 }
 
@@ -1326,63 +1353,151 @@ function isThinReply(text: string): boolean {
   return text.length <= 260 && !RICH_STRUCTURE_RE.test(text) && listItemCount(text) < 2;
 }
 
+/** shared TurnFoldReplyEntry (turnFoldReplies.ts), flattened from one segment entry. */
+interface FoldReply {
+  kind: string;
+  message: ThreadMessage | null;
+  toolName: string;
+}
+
+function foldReply(kind: string, message: ThreadMessage | null, toolName: string): FoldReply {
+  return { kind: kind, message: message, toolName: toolName };
+}
+
 /**
- * shared selectRetainedTurnFoldAssistantIds, limited to what Harmony's feed carries:
- * async replies and the answer a short sign-off followed. Steer and question answers
- * are segment boundaries or unrendered rows here, so they cannot retain a reply.
+ * iOS deriveFeedFoldRetainedAssistantIds input (threadFeed.ts:1448-1472, 1595-1606): one reply
+ * entry per item, a steer marker at each split, question-answer for an answered question.
  */
-function retainedAssistantIds(entries: SegmentEntry[]): Set<string> {
-  const retained: Set<string> = new Set<string>();
-  let terminalIndex: number = -1;
+function foldReplies(entries: SegmentEntry[], splitSteers: number[]): FoldReply[] {
+  const replies: FoldReply[] = [];
   for (let i: number = 0; i < entries.length; i++) {
-    const assistant: ThreadMessage | null = entryAssistant(entries[i]);
-    if (assistant === null) {
+    const entry: SegmentEntry = entries[i];
+    if (entry.kind === 'steer') {
+      if (splitSteers.indexOf(i) >= 0) {
+        replies.push(foldReply('steer', null, ''));
+      }
+    } else if (entry.kind === 'assistant') {
+      replies.push(foldReply('assistant', entry.messages[0], ''));
+    } else if (entry.kind === 'question') {
+      replies.push(foldReply('question-answer', null, ''));
+    } else if (entry.kind === 'request') {
+      replies.push(foldReply('interactive-pause', null, ''));
+    } else if (entry.kind === 'work') {
+      for (let w: number = 0; w < entry.messages.length; w++) {
+        const m: ThreadMessage = entry.messages[w];
+        const itemType: string = m.itemType ?? '';
+        if (isReasoningMessage(m)) {
+          replies.push(foldReply('reasoning', null, ''));
+        } else if (INTERACTIVE_REQUEST_TYPES.indexOf(itemType) >= 0) {
+          replies.push(foldReply('interactive-pause', null, ''));
+        } else {
+          replies.push(foldReply('work', null, itemType === 'dynamic_tool' ? m.text : ''));
+        }
+      }
+    } else if (entry.kind !== 'viewed-images') {
+      replies.push(foldReply('work', null, ''));
+    }
+  }
+  return replies;
+}
+
+const QUESTION_TOOL_RE: RegExp = /(?:^|[._:/-])(?:askuserquestion|ask_question)$/i;
+const INTERACTIVE_PAUSE_TOOL_RE: RegExp = /(?:^|[._:/-])(?:askuserquestion|ask_question|request_secret)$/i;
+
+function isAsyncReply(reply: FoldReply): boolean {
+  return reply.kind === 'assistant' && reply.message !== null && reply.message.delivery === 'async';
+}
+
+function toolMatches(reply: FoldReply, pattern: RegExp): boolean {
+  return reply.kind === 'work' && reply.toolName.length > 0 && pattern.test(reply.toolName);
+}
+
+/** shared replyBefore: the reply before index, skipping reasoning and what skip accepts. */
+function replyBefore(replies: FoldReply[], index: number, skip: (reply: FoldReply) => boolean): ThreadMessage | null {
+  for (let cursor: number = index - 1; cursor >= 0; cursor--) {
+    const reply: FoldReply = replies[cursor];
+    if (reply.kind === 'reasoning' || skip(reply)) {
       continue;
     }
-    if (assistant.delivery === 'async') {
+    return reply.kind === 'assistant' ? reply.message : null;
+  }
+  return null;
+}
+
+/**
+ * shared selectRetainedTurnFoldAssistantIds (turnFoldReplies.ts): async replies, the reply
+ * before an answered question or a steer, and the answer a short sign-off followed; plus
+ * final_answer replies (threadFeed.ts:1436-1444).
+ */
+function retainedAssistantIds(entries: SegmentEntry[], splitSteers: number[]): Set<string> {
+  const retained: Set<string> = new Set<string>();
+  for (let i: number = 0; i < entries.length; i++) {
+    const assistant: ThreadMessage | null = entryAssistant(entries[i]);
+    if (assistant !== null && assistant.phase === 'final_answer') {
       retained.add(assistant.id);
-    } else {
-      terminalIndex = i;
     }
-    if (assistant.phase === 'final_answer') {
-      retained.add(assistant.id);
+  }
+  const replies: FoldReply[] = foldReplies(entries, splitSteers);
+  let terminalIndex: number = -1;
+  for (let index: number = 0; index < replies.length; index++) {
+    const entry: FoldReply = replies[index];
+    if (entry.kind === 'assistant' && !isAsyncReply(entry)) {
+      terminalIndex = index;
+    }
+    if (isAsyncReply(entry) && entry.message !== null) {
+      retained.add(entry.message.id);
+      continue;
+    }
+    if (entry.kind === 'question-answer') {
+      const reply: ThreadMessage | null = replyBefore(replies, index,
+        (skipped: FoldReply): boolean => isAsyncReply(skipped) || toolMatches(skipped, QUESTION_TOOL_RE));
+      if (reply !== null && reply.phase !== 'commentary') {
+        retained.add(reply.id);
+      }
+    }
+    if (entry.kind === 'steer') {
+      let crossedPause: boolean = false;
+      const reply: ThreadMessage | null = replyBefore(replies, index, (skipped: FoldReply): boolean => {
+        if (isAsyncReply(skipped)) {
+          return true;
+        }
+        const pause: boolean = skipped.kind === 'interactive-pause' || skipped.kind === 'question-answer' ||
+          toolMatches(skipped, INTERACTIVE_PAUSE_TOOL_RE);
+        crossedPause = crossedPause || pause;
+        return pause;
+      });
+      if (reply === null || reply.phase === 'commentary') {
+        continue;
+      }
+      const text: string = reply.text.trim();
+      if (crossedPause || (text.length >= 120 && !isShortInterimNarration(text))) {
+        retained.add(reply.id);
+      }
     }
   }
   if (terminalIndex < 0) {
     return retained;
   }
-  const terminal: ThreadMessage = entries[terminalIndex].messages[0];
+  const terminal: ThreadMessage | null = replies[terminalIndex].message;
+  if (terminal === null) {
+    return retained;
+  }
   const terminalText: string = terminal.text.trim();
   if (!isThinReply(terminalText)) {
     return retained;
   }
   let housekeeping: number = 0;
-  let reply: ThreadMessage | null = null;
-  let blocked: boolean = false;
-  for (let cursor: number = terminalIndex - 1; cursor >= 0; cursor--) {
-    const entry: SegmentEntry = entries[cursor];
-    const assistant: ThreadMessage | null = entryAssistant(entry);
-    if (assistant !== null) {
-      if (assistant.delivery === 'async' || assistant.text.trim().length < 180) {
-        continue;
-      }
-      reply = assistant;
-      break;
+  const reply: ThreadMessage | null = replyBefore(replies, terminalIndex, (skipped: FoldReply): boolean => {
+    if (skipped.kind === 'assistant') {
+      return isAsyncReply(skipped) || (skipped.message !== null && skipped.message.text.trim().length < 180);
     }
-    if (entry.kind === 'work' && entry.messages.every((m: ThreadMessage): boolean => isReasoningMessage(m))) {
-      continue;
+    if (!toolMatches(skipped, HOUSEKEEPING_TOOL_RE)) {
+      return false;
     }
-    if (entry.kind === 'work' && entry.messages.length === 1 && entry.messages[0].itemType === 'dynamic_tool' &&
-      HOUSEKEEPING_TOOL_RE.test(entry.messages[0].text)) {
-      housekeeping += 1;
-      if (housekeeping <= 4) {
-        continue;
-      }
-    }
-    blocked = true;
-    break;
-  }
-  if (blocked || reply === null || reply.phase !== undefined) {
+    housekeeping += 1;
+    return housekeeping <= 4;
+  });
+  if (reply === null || reply.phase !== undefined) {
     return retained;
   }
   const text: string = reply.text.trim();
@@ -1419,7 +1534,9 @@ function pushStandaloneRow(rows: ThreadTimelineItem[], entry: SegmentEntry, runK
       id: `${entry.kind}:${message.id}`,
       kind: entry.kind,
       message: message,
-      label: entry.kind === 'plan' ? '' : message.text,
+      // iOS shows the answer after the title (thread-work-log.tsx:1271-1276, 1408-1417).
+      label: entry.kind === 'plan' ? '' : (message.answerPreview !== undefined && message.answerPreview.length > 0
+        ? `${message.text}  ${message.answerPreview}` : message.text),
       detail: detail,
       expanded: false,
       pending: message.pending,
@@ -1429,6 +1546,44 @@ function pushStandaloneRow(rows: ThreadTimelineItem[], entry: SegmentEntry, runK
       hasFailure: false,
       shimmer: false,
       showTimestamp: false,
+    });
+    return;
+  }
+  if (entry.kind === 'request') {
+    rows.push({
+      id: `request:${message.id}`,
+      kind: 'request',
+      message: message,
+      label: '',
+      detail: '',
+      expanded: false,
+      pending: false,
+      runKey: runKey,
+      revision: `request|${message.requestStatus ?? ''}|${message.requestLabel ?? ''}|${message.requestFailure ?? ''}`,
+      thought: '',
+      hasFailure: false,
+      shimmer: false,
+      showTimestamp: false,
+    });
+    return;
+  }
+  if (entry.kind === 'steer') {
+    const updatedAt: string = message.updatedAt !== undefined ? message.updatedAt : '';
+    rows.push({
+      id: `message:${message.id}`,
+      kind: 'user',
+      message: message,
+      label: '',
+      detail: '',
+      expanded: false,
+      pending: message.pending,
+      runKey: '',
+      revision: `${message.pending ? '1' : '0'}|${message.status ?? ''}|${message.text.length}|${message.createdAt}|${updatedAt}` +
+        `|${attachmentsKey(message)}|steer|1`,
+      thought: '',
+      hasFailure: false,
+      shimmer: false,
+      showTimestamp: true,
     });
     return;
   }
@@ -1489,10 +1644,44 @@ function pushStandaloneRow(rows: ThreadTimelineItem[], entry: SegmentEntry, runK
   });
 }
 
+/** The latest end time of a segment's rows. */
+function entriesEnd(entries: SegmentEntry[], from: number, to: number): string {
+  let end: string = '';
+  for (let i: number = from; i < to; i++) {
+    for (let k: number = 0; k < entries[i].messages.length; k++) {
+      const m: ThreadMessage = entries[i].messages[k];
+      const at: string = m.updatedAt !== undefined && m.updatedAt.length > 0 ? m.updatedAt : m.createdAt;
+      if (at.length > 0 && (end.length === 0 || Date.parse(at) > Date.parse(end))) {
+        end = at;
+      }
+    }
+  }
+  return end;
+}
+
+function runFoldRow(key: string, label: string, detail: string, expanded: boolean): ThreadTimelineItem {
+  return {
+    id: `run:${key}`,
+    kind: 'run-fold',
+    message: null,
+    label: label,
+    detail: detail,
+    expanded: expanded,
+    pending: false,
+    runKey: key,
+    revision: `${label}|${expanded ? '1' : '0'}|0`,
+    thought: '',
+    hasFailure: false,
+    shimmer: false,
+    showTimestamp: false,
+  };
+}
+
 /**
  * One turn of a response span, folded the way iOS deriveThreadFeedRunFolds does: the
  * terminal reply, retained replies, and rows that stay out of the fold stay visible;
- * everything else hides behind one `Worked for …` row placed at the first hidden row.
+ * the rest hides behind a fold row at the first hidden row. A steer after output starts
+ * its own "Continued for …" fold (threadFeed.ts:1520-1536, 1717-1767).
  */
 function appendTurnSegment(
   rows: ThreadTimelineItem[],
@@ -1512,10 +1701,23 @@ function appendTurnSegment(
       break;
     }
   }
+  // Back-to-back steers split once, after the last of them (threadFeed.ts:1526-1536).
+  const splitSteers: number[] = [];
+  let seenOutput: boolean = false;
+  for (let i: number = 0; i < entries.length; i++) {
+    if (entries[i].kind !== 'steer') {
+      seenOutput = true;
+    } else if (seenOutput) {
+      if (splitSteers.length > 0 && splitSteers[splitSteers.length - 1] === i - 1) {
+        splitSteers[splitSteers.length - 1] = i;
+      } else {
+        splitSteers.push(i);
+      }
+    }
+  }
   const effectiveTerminal: number = terminalIndex >= 0 ? terminalIndex : entries.length;
-  const retained: Set<string> = retainedAssistantIds(entries);
+  const retained: Set<string> = retainedAssistantIds(entries, splitSteers);
   const hidden: boolean[] = [];
-  let hiddenCount: number = 0;
   for (let i: number = 0; i < entries.length; i++) {
     const entry: SegmentEntry = entries[i];
     let hide: boolean = false;
@@ -1526,40 +1728,59 @@ function appendTurnSegment(
       hide = !trailingVisible && !isRetained && !staysOutOfFold(entry);
     }
     hidden.push(hide);
-    if (hide) {
-      hiddenCount += 1;
-    }
   }
 
   const segmentKey: string = `${runKey}#${segment[0].id}`;
-  let expanded: boolean = turnActive;
-  if (!turnActive) {
-    if (containsValue(options.expandedRunKeys, segmentKey)) {
-      expanded = true;
-    } else if (containsValue(options.collapsedRunKeys, segmentKey)) {
-      expanded = false;
+  const isExpanded = (key: string): boolean => {
+    if (turnActive) {
+      return true;
     }
+    if (containsValue(options.expandedRunKeys, key)) {
+      return true;
+    }
+    return false;
+  };
+  // Fold segments: the whole turn, then one per split steer, each opening alone.
+  const segStarts: number[] = [0];
+  for (let k: number = 0; k < splitSteers.length; k++) {
+    segStarts.push(splitSteers[k]);
   }
-  const hasFold: boolean = hiddenCount > 0 ||
-    (turnActive && segment.some((m: ThreadMessage): boolean => isThreadWorkMessage(m) &&
-      m.itemType !== 'notification'));
-  if (hasFold) {
-    const label: string = runFoldLabel(segment, turnActive);
-    rows.push({
-      id: `run:${segmentKey}`,
-      kind: 'run-fold',
-      message: null,
-      label: label,
-      detail: turnActive ? runFoldStartedAt(segment) : '',
-      expanded: expanded,
-      pending: false,
-      runKey: segmentKey,
-      revision: `${label}|${expanded ? '1' : '0'}|0`,
-      thought: '',
-      hasFailure: false,
-      shimmer: false,
-      showTimestamp: false,
-    });
+  const segOf: number[] = [];
+  const segExpanded: boolean[] = [];
+  const foldAt: Map<number, ThreadTimelineItem> = new Map<number, ThreadTimelineItem>();
+  for (let s: number = 0; s < segStarts.length; s++) {
+    const from: number = segStarts[s];
+    const to: number = s + 1 < segStarts.length ? segStarts[s + 1] : entries.length;
+    for (let i: number = from; i < to; i++) {
+      segOf.push(s);
+    }
+    const steer: ThreadMessage | null = s === 0 ? null : entries[from].messages[0];
+    const key: string = steer === null ? segmentKey : `${segmentKey}:steer:${steer.id}`;
+    const expanded: boolean = isExpanded(key);
+    segExpanded.push(expanded);
+    if (turnActive) {
+      continue;
+    }
+    let firstHidden: number = -1;
+    for (let i: number = from; i < to; i++) {
+      if (hidden[i]) {
+        firstHidden = i;
+        break;
+      }
+    }
+    if (firstHidden < 0) {
+      continue;
+    }
+    let label: string = runFoldLabel(segment, false);
+    if (steer !== null) {
+      const duration: string = formatRunDuration(steer.createdAt, entriesEnd(entries, from, to));
+      label = duration.length > 0 ? `Continued for ${duration}` : 'Continued';
+    }
+    foldAt.set(firstHidden, runFoldRow(key, label, '', expanded));
+  }
+  if (turnActive && segment.some((m: ThreadMessage): boolean => isThreadWorkMessage(m) &&
+    m.itemType !== 'notification')) {
+    foldAt.set(0, runFoldRow(segmentKey, runFoldLabel(segment, true), runFoldStartedAt(segment), true));
   }
 
   let pendingWork: ThreadMessage[] = [];
@@ -1587,7 +1808,12 @@ function appendTurnSegment(
 
   for (let i: number = 0; i < entries.length; i++) {
     const entry: SegmentEntry = entries[i];
-    if (hidden[i] && !expanded) {
+    const fold: ThreadTimelineItem | undefined = foldAt.get(i);
+    if (fold !== undefined) {
+      flushPendingWork();
+      rows.push(fold);
+    }
+    if (hidden[i] && !segExpanded[segOf[i]]) {
       continue;
     }
     if (entry.kind === 'work') {
@@ -1635,9 +1861,23 @@ export function buildThreadTimeline(
       hasStreamingRow = true;
     }
   }
+  // iOS folds an answer's "async-answer:" prompt into the answered question (threadFeed.ts:3016-3019, 3078-3081).
+  const foldedAnswerRunIds: Map<string, string> = new Map<string, string>();
+  for (let p: number = 0; p < messages.length; p++) {
+    const requestId: string | undefined = messages[p].answerRequestId;
+    if (requestId !== undefined) {
+      foldedAnswerRunIds.set(`async-answer:${requestId}`, messages[p].runId ?? '');
+    }
+  }
+  const isFoldedAnswer = (m: ThreadMessage): boolean =>
+    m.role === 'user' && foldedAnswerRunIds.has(m.id) && foldedAnswerRunIds.get(m.id) === (m.runId ?? '');
   let i: number = 0;
   while (i < messages.length) {
     const message: ThreadMessage = messages[i];
+    if (isFoldedAnswer(message)) {
+      i += 1;
+      continue;
+    }
     if (isResponseBoundary(message)) {
       const updatedAt: string = message.updatedAt !== undefined ? message.updatedAt : '';
       if (message.role === 'user' && message.freshContext === true) {
@@ -1679,8 +1919,22 @@ export function buildThreadTimeline(
       continue;
     }
     // Collect the entire response span until the next user/system boundary.
+    // A steer into a run that already has output stays in that run (threadFeed.ts:1520-1536).
+    const spanRunIds: Set<string> = new Set<string>();
+    if (messages[i].runId !== undefined) {
+      spanRunIds.add(messages[i].runId as string);
+    }
     let spanEnd: number = i + 1;
-    while (spanEnd < messages.length && !isResponseBoundary(messages[spanEnd])) {
+    while (spanEnd < messages.length) {
+      const next: ThreadMessage = messages[spanEnd];
+      const nextRunId: string = next.runId ?? '';
+      if (isResponseBoundary(next) && !isFoldedAnswer(next) &&
+        !(isSteerMessage(next) && nextRunId.length > 0 && spanRunIds.has(nextRunId))) {
+        break;
+      }
+      if (nextRunId.length > 0) {
+        spanRunIds.add(nextRunId);
+      }
       spanEnd += 1;
     }
     // Partition the span by runId (preserving first-seen order) so multi-run spans stay separated.
@@ -1689,6 +1943,9 @@ export function buildThreadTimeline(
     const fallbackRunKey: string = `runless:${messages[i].id}`;
     for (let k: number = i; k < spanEnd; k++) {
       const item: ThreadMessage = messages[k];
+      if (isFoldedAnswer(item)) {
+        continue;
+      }
       const rawRunId: string = item.runId !== undefined ? item.runId : '';
       const key: string = rawRunId.length > 0 ? rawRunId : fallbackRunKey;
       const existing: ThreadMessage[] | undefined = byRunKey.get(key);
@@ -2938,6 +3195,25 @@ export struct UserMessageBubble {
   onOpenFile: ((path: string) => void) | null = null;
   @State private attributionExpanded: boolean = false;
   @State private rowWidth: number = 0;
+  @State private bodyHeight: number = 0;
+  @State private bodyExpanded: boolean = false;
+
+  /** iOS CollapsibleUserMessageBody: folds at 176pt once the body is at least twice that. */
+  private bodyCollapsible(): boolean {
+    return this.bodyHeight >= USER_MESSAGE_FOLDED_HEIGHT * 2;
+  }
+
+  private bodyCollapsed(): boolean {
+    return this.bodyCollapsible() && !this.bodyExpanded;
+  }
+
+  /** iOS resolveUserMessageIntentBadge (userMessageIntentBadge.ts:11-42). */
+  private intentBadge(): string {
+    if (this.message === null || !isSteerMessage(this.message)) {
+      return '';
+    }
+    return this.message.steerUnread === true ? 'Steer · waiting to be read' : 'Steer';
+  }
 
   private messageBodyMaxWidth(): Length {
     if (this.rowWidth <= 0) {
@@ -3169,6 +3445,56 @@ export struct UserMessageBubble {
     }
   }
 
+  /** iOS CollapsibleUserMessageBody.tsx: clip at 176, a 28pt fade, Show full message / Show less. */
+  @Builder
+  private CollapsibleBody() {
+    Column() {
+      Stack({ alignContent: Alignment.Bottom }) {
+        Column() {
+          this.BodyText(IosTheme.USER_BUBBLE_FG);
+        }
+        .alignItems(HorizontalAlign.Start)
+        .onAreaChange((_oldArea: Area, newArea: Area): void => {
+          if (this.bodyCollapsed()) {
+            return;
+          }
+          const rawHeight: Length = newArea.height;
+          const height: number = typeof rawHeight === 'number' ? rawHeight :
+            typeof rawHeight === 'string' ? Number.parseFloat(rawHeight) : 0;
+          if (Number.isFinite(height) && height > 0 && height !== this.bodyHeight) {
+            this.bodyHeight = height;
+          }
+        });
+        if (this.bodyCollapsed()) {
+          Column()
+            .width('100%')
+            .height(28)
+            .hitTestBehavior(HitTestMode.None)
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: [[transparentColor(IosTheme.USER_BUBBLE_BG), 0], [IosTheme.USER_BUBBLE_BG, 1]],
+            });
+        }
+      }
+      .constraintSize({ maxHeight: this.bodyCollapsed() ? USER_MESSAGE_FOLDED_HEIGHT : 100000 })
+      .clip(true);
+      if (this.bodyCollapsible()) {
+        Text(this.bodyExpanded ? 'Show less' : 'Show full message')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .constraintSize({ minHeight: 44 })
+          .margin({ top: 6 })
+          .alignSelf(ItemAlign.End)
+          .accessibilityText(this.bodyExpanded ? 'Show less' : 'Show full message')
+          .onClick((): void => {
+            this.bodyExpanded = !this.bodyExpanded;
+          });
+      }
+    }
+    .alignItems(HorizontalAlign.Start);
+  }
+
   @Builder
   private FileCards() {
     Column({ space: 4 }) {
@@ -3260,7 +3586,7 @@ export struct UserMessageBubble {
               this.FileCards();
             }
             if (this.messageText().length > 0) {
-              this.BodyText(IosTheme.USER_BUBBLE_FG);
+              this.CollapsibleBody();
             }
             if (this.isPending()) {
               Text('Sending…')
@@ -3303,6 +3629,24 @@ export struct UserMessageBubble {
                   open(this.senderThreadId());
                 }
               });
+          }
+          if (this.intentBadge().length > 0) {
+            // iOS intent badge before the time (ThreadFeed.tsx:2765-2786).
+            Row({ space: 4 }) {
+              SymbolGlyph($r('sys.symbol.arrowshape_turn_up_right'))
+                .fontSize(12)
+                .fontColor([IosTheme.FOREGROUND_MUTED]);
+              Text(this.intentBadge())
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(IosTheme.FOREGROUND_TERTIARY);
+            }
+            if (this.showTimestamp && this.timeLabel().length > 0) {
+              Text('·')
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(IosTheme.FOREGROUND_TERTIARY);
+            }
           }
           if (this.showTimestamp && this.timeLabel().length > 0) {
             Text(this.timeLabel())
@@ -3593,6 +3937,10 @@ export struct ThreadWorkRow {
     }
     if (itemType === 'web_search') {
       return NativeIcons.WORK_WEB;
+    }
+    if (itemType === 'approval_request' && this.message.requestKind === 'permission') {
+      // iOS workKindIcon "lock" for a permission approval (threadFeed.ts:617-618).
+      return NativeIcons.LOCK;
     }
     if (itemType === 'approval_request' || itemType === 'user_input_request') {
       // iOS workKindIcon "message" (threadFeed.ts:617-621); Harmony maps it to text.bubble.
@@ -4563,10 +4911,100 @@ export function stripPlanTitle(markdown: string): string {
   return body.length > 0 ? `${before.join('\n')}\n\n${body}` : before.join('\n');
 }
 
-/** iOS ProposedPlanCard (ProposedPlanCard.tsx:76-87): title, Copy plan, Markdown body. */
+/** iOS ProposedPlanCard (ProposedPlanCard.tsx:61-87): title, Copy plan, Markdown body, Save to workspace. */
 @Component
 export struct ProposedPlanCard {
   @Prop markdown: string = '';
+  /** iOS enables Save with a workspace root (ProposedPlanCard.tsx:71-74). */
+  @Prop canSave: boolean = false;
+  onSave: ((relativePath: string, contents: string) => Promise<string>) | null = null;
+  @State private saving: boolean = false;
+  @State private promptOpen: boolean = false;
+  @State private lastPath: string = 'plan.md';
+  @State private draftPath: string = 'plan.md';
+
+  private showAlert(title: string, message: string): void {
+    this.getUIContext().showAlertDialog({
+      title: title,
+      message: message,
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      confirm: {
+        value: 'OK',
+        action: (): void => {},
+      },
+    });
+  }
+
+  /** iOS save (ProposedPlanCard.tsx:32-58): projects.writeFile with the trimmed plan plus a newline. */
+  private async save(path: string): Promise<void> {
+    const relativePath: string = path.trim();
+    const onSave = this.onSave;
+    if (!this.canSave || onSave === null || this.saving) {
+      return;
+    }
+    if (relativePath.length === 0) {
+      this.showAlert('Enter a workspace path', '');
+      return;
+    }
+    this.promptOpen = false;
+    this.saving = true;
+    this.lastPath = relativePath;
+    try {
+      const saved: string = await onSave(relativePath, `${this.markdown.trimEnd()}\n`);
+      this.saving = false;
+      this.showAlert('Plan saved to workspace', saved);
+    } catch (caught) {
+      this.saving = false;
+      this.showAlert('Could not save plan', formatErrorMessage(caught as Object));
+    }
+  }
+
+  @Builder
+  private SavePrompt() {
+    // iOS Dialog.prompt (ProposedPlanCard.tsx:75-83); Harmony has no text prompt dialog, so it opens in the card.
+    Column({ space: 8 }) {
+      Text('Save plan to workspace')
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(IosTheme.FOREGROUND);
+      Text('Enter a path relative to the thread\'s workspace. A file already at that path is replaced.')
+        .fontSize(13)
+        .lineHeight(18)
+        .fontColor(IosTheme.FOREGROUND_MUTED);
+      TextInput({ text: this.draftPath })
+        .fontSize(15)
+        .height(40)
+        .onChange((value: string): void => {
+          this.draftPath = value;
+        });
+      Row({ space: 8 }) {
+        Blank();
+        Button('Cancel', { type: ButtonType.Capsule })
+          .fontSize(14)
+          .fontColor(IosTheme.FOREGROUND)
+          .backgroundColor(IosTheme.SUBTLE_STRONG_BG)
+          .height(36)
+          .onClick((): void => {
+            this.promptOpen = false;
+          });
+        Button('Save', { type: ButtonType.Capsule })
+          .fontSize(14)
+          .fontColor(IosTheme.PRIMARY_FOREGROUND)
+          .backgroundColor(IosTheme.PRIMARY)
+          .height(36)
+          .onClick((): void => {
+            void this.save(this.draftPath);
+          });
+      }
+      .width('100%');
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(14)
+    .backgroundColor(IosTheme.CARD_BG)
+    .alignItems(HorizontalAlign.Start);
+  }
   resolveMediaUrl: MarkdownMediaUrlResolver | null = null;
   onPreviewImage: ((url: string, title: string) => void) | null = null;
   onOpenLink: ((url: string) => void) | null = null;
@@ -4618,6 +5056,23 @@ export struct ProposedPlanCard {
         onOpenLink: this.onOpenLink,
         onOpenFile: this.onOpenFile,
       });
+      Row() {
+        Button(this.saving ? 'Saving...' : 'Save to workspace', { type: ButtonType.Capsule })
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND)
+          .backgroundColor(IosTheme.SUBTLE_STRONG_BG)
+          .height(36)
+          .enabled(this.canSave && !this.saving)
+          .opacity(this.canSave && !this.saving ? 1 : 0.5)
+          .onClick((): void => {
+            this.draftPath = this.lastPath;
+            this.promptOpen = true;
+          });
+      }
+      if (this.promptOpen) {
+        this.SavePrompt();
+      }
     }
     .width('100%')
     .padding(16)
@@ -4843,5 +5298,160 @@ export struct ScrollToBottomButton {
     .onClick(() => {
       this.onPress();
     });
+  }
+}
+
+/** iOS CollapsibleUserMessageBody FOLDED_HEIGHT. */
+const USER_MESSAGE_FOLDED_HEIGHT: number = 176;
+
+function transparentColor(color: string): string {
+  return /^#[0-9a-fA-F]{6}$/.test(color) ? `#00${color.substring(1)}` : 'rgba(0, 0, 0, 0)';
+}
+
+/** iOS linkDestination (client-runtime linkRequest.ts:76): the address's origin. */
+function linkDestination(address: string): string {
+  const match: RegExpMatchArray | null = address.trim().match(/^([a-z][a-z0-9+.-]*:\/\/)(?:[^@\/?#]*@)?([^\/?#]+)/i);
+  return match !== null ? `${match[1]}${match[2]}`.toLowerCase() : address.trim();
+}
+
+/**
+ * iOS Secret/Feedback/Handoff/LinkRequestCard: an answered request is one muted line with an
+ * outcome icon (SecretRequestCard.tsx:62-75, FeedbackRequestCard.tsx:48-71,
+ * HandoffRequestCard.tsx:58-70, LinkRequestCard.tsx:97-111); a pending one shows the card head.
+ */
+@Component
+export struct ThreadRequestCard {
+  @Prop message: ThreadMessage | null = null;
+
+  private itemType(): string {
+    return this.message !== null && this.message.itemType !== undefined ? this.message.itemType : '';
+  }
+
+  private status(): string {
+    return this.message !== null && this.message.requestStatus !== undefined ? this.message.requestStatus : '';
+  }
+
+  private label(): string {
+    return this.message !== null && this.message.requestLabel !== undefined ? this.message.requestLabel : '';
+  }
+
+  private url(): string {
+    return this.message !== null && this.message.requestUrl !== undefined ? this.message.requestUrl : '';
+  }
+
+  private pendingTitle(): string {
+    const type: string = this.itemType();
+    if (type === 'secret_request') {
+      return this.label(); // SecretRequestCard.tsx:154
+    }
+    if (type === 'feedback_request') {
+      return 'Send this report to the T3 team?'; // FeedbackRequestCard.tsx:120-122
+    }
+    if (type === 'handoff_request') {
+      return 'Move this thread to another machine?'; // HandoffRequestCard.tsx:209-211
+    }
+    // LinkRequestCard.tsx:150-152
+    return this.url().length === 0 ? 'Link a machine to this environment'
+      : `Link ${linkDestination(this.url())} to this environment`;
+  }
+
+  private pendingDetail(): string {
+    const type: string = this.itemType();
+    if ((type === 'secret_request' || type === 'link_request') && this.message !== null &&
+      this.message.requestReason !== undefined) {
+      return this.message.requestReason.trim();
+    }
+    return '';
+  }
+
+  /** secretRequest.ts:177-205, feedbackRequest.ts:16-37, handoffRequest.ts:22-45, linkRequest.ts:436-485. */
+  private settledText(): string {
+    const type: string = this.itemType();
+    const status: string = this.status();
+    if (type === 'secret_request') {
+      const outcome: string = status === 'saved' ? 'Saved securely and kept private'
+        : status === 'declined' ? 'Declined' : 'Request ended';
+      return `${this.label()} · ${outcome}`;
+    }
+    if (type === 'feedback_request') {
+      const outcome: string = status === 'sent' ? 'Sent' : status === 'declined' ? 'Not sent' : 'Closed without sending';
+      return `Feedback for the T3 team · ${outcome}`;
+    }
+    if (type === 'handoff_request') {
+      const outcome: string = status === 'accepted'
+        ? (this.label().length > 0 ? `Accepted for ${this.label()}` : 'Accepted')
+        : status === 'declined' ? 'Declined' : 'Closed';
+      return `Move this thread · ${outcome}`;
+    }
+    if (status === 'linked') {
+      const target: string = this.label().length > 0 ? this.label()
+        : (this.url().length > 0 ? linkDestination(this.url()) : '');
+      const accessRaw: string = this.message !== null && this.message.requestAccess !== undefined
+        ? this.message.requestAccess : '';
+      const access: string = accessRaw === 'read-only' ? 'Read only' : '';
+      const linked: string = target.length > 0 ? `Linked ${target}` : 'Linked a machine';
+      return access.length > 0 ? `${linked} · ${access}` : linked;
+    }
+    if (status === 'declined') {
+      return 'Declined';
+    }
+    if (status === 'failed') {
+      const failure: string = this.message !== null && this.message.requestFailure !== undefined
+        ? this.message.requestFailure : '';
+      return failure.length > 0 ? `Could not link: ${failure}` : 'Could not link: the other environment refused';
+    }
+    return 'Request ended';
+  }
+
+  private settledIcon(): Resource {
+    const status: string = this.status();
+    if (status === 'saved' || status === 'sent' || status === 'accepted' || status === 'linked') {
+      return $r('sys.symbol.checkmark');
+    }
+    if (status === 'failed') {
+      return $r('sys.symbol.xmark');
+    }
+    return $r('sys.symbol.minus');
+  }
+
+  build() {
+    if (this.status() === 'pending') {
+      Column({ space: 4 }) {
+        Text(this.pendingTitle())
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(IosTheme.FOREGROUND);
+        if (this.pendingDetail().length > 0) {
+          Text(this.pendingDetail())
+            .fontSize(14)
+            .lineHeight(20)
+            .fontColor(IosTheme.FOREGROUND_MUTED);
+        }
+      }
+      .width('100%')
+      .padding(16)
+      .borderRadius(20)
+      .border({ width: 1, color: IosTheme.BORDER })
+      .backgroundColor(IosTheme.SUBTLE_BG)
+      .alignItems(HorizontalAlign.Start)
+      .margin({ left: 4, right: 4, bottom: 12 });
+    } else {
+      Row({ space: 8 }) {
+        SymbolGlyph(this.settledIcon())
+          .fontSize(13)
+          .fontColor([IosTheme.FOREGROUND_MUTED]);
+        Text(this.settledText())
+          .fontSize(14)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1);
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 36 })
+      .padding({ left: 4, right: 4 })
+      .margin({ bottom: 12 })
+      .alignItems(VerticalAlign.Center);
+    }
   }
 }

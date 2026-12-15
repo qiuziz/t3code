@@ -267,6 +267,24 @@ export interface ThreadMessage {
   contextRecords?: object[];
   /** user_input_request carried a questionAnswer: iOS shows it as a standalone row (threadFeed.ts:1245-1249). */
   questionAnswered?: boolean;
+  /** questionAnswer.requestId; iOS hides the matching "async-answer:" prompt (threadFeed.ts:3016-3021, 3078-3081). */
+  answerRequestId?: string;
+  /** iOS getQuestionAnswerPreview, shown after the row title (thread-work-log.tsx:1271-1276, 1408-1417). */
+  answerPreview?: string;
+  /** approval_request.requestKind; a permission approval shows a lock (threadFeed.ts:617-618). */
+  requestKind?: string;
+  /** user_message.inputIntent (contracts orchestrationV2.ts:2136): steer / promoted_queued_to_steer / ... */
+  inputIntent?: string;
+  /** user_message item status "pending": iOS badges a steer "waiting to be read" (ThreadFeed.tsx:2518-2523). */
+  steerUnread?: boolean;
+  /** secret/feedback/handoff/link request status (contracts orchestrationV2.ts:2026-2117). */
+  requestStatus?: string;
+  /** secret label, handoff acceptedLabel, link linkedLabel. */
+  requestLabel?: string;
+  requestReason?: string;
+  requestUrl?: string;
+  requestAccess?: string;
+  requestFailure?: string;
   /** notification.source.kind (`subagent`, `command`, ...). */
   notificationSource?: string;
   /** Child thread a subagent notification opens. */
@@ -1010,6 +1028,21 @@ interface RawUserInputQuestion {
 }
 
 /** contracts providerPolicy.ts:103-108 UserInputAttachmentAnswerPayload. */
+/** contracts orchestrationV2.ts:2026-2117: the request fields a settled card shows. */
+interface RawRequestItem {
+  label?: string;
+  reason?: string;
+  url?: string;
+  secretStatus?: string;
+  feedbackStatus?: string;
+  handoffStatus?: string;
+  linkStatus?: string;
+  acceptedLabel?: string;
+  linkedLabel?: string;
+  linkedAccess?: string;
+  failure?: string | object;
+}
+
 interface RawQuestionAnswer {
   requestId?: string;
   questionTextById?: Record<string, string>;
@@ -1350,6 +1383,10 @@ function applyMessageAttribution(target: ThreadMessage, raw: Object): void {
   const senderThreadId: string = readOptionalStringField(raw, 'senderThreadId');
   if (senderThreadId.length > 0) {
     target.senderThreadId = senderThreadId;
+  }
+  const inputIntent: string = readOptionalStringField(raw, 'inputIntent');
+  if (inputIntent.length > 0) {
+    target.inputIntent = inputIntent;
   }
   const asTurn: RawTurnItem = raw as RawTurnItem;
   const asMessage: RawConversationMessage = raw as RawConversationMessage;
@@ -1793,6 +1830,31 @@ function questionAnswerText(value: Object | undefined, question: RawUserInputQue
   return questionAnswerText(nested['answers'], question);
 }
 
+/** iOS getQuestionAnswerPreview (client-runtime work-log/userInput.ts:49-72), answers part. */
+function questionAnswerPreview(rawItem: RawTurnItem): string {
+  const answer: RawQuestionAnswer | undefined = rawItem.questionAnswer;
+  const answers: Record<string, Object> | undefined = answer !== undefined ? answer.answers : undefined;
+  if (answers === undefined) {
+    return '';
+  }
+  const questions: RawUserInputQuestion[] = rawItem.questions !== undefined ? rawItem.questions : [];
+  const parts: string[] = [];
+  const keys: string[] = Object.keys(answers);
+  for (let i: number = 0; i < keys.length; i++) {
+    let question: RawUserInputQuestion | undefined = undefined;
+    for (let q: number = 0; q < questions.length; q++) {
+      if (questions[q].id === keys[i]) {
+        question = questions[q];
+      }
+    }
+    const text: string = questionAnswerText(answers[keys[i]], question);
+    if (text.length > 0) {
+      parts.push(text);
+    }
+  }
+  return parts.join(' · ').replace(/\s+/g, ' ').trim();
+}
+
 function questionAnswerDetail(rawItem: RawTurnItem): string {
   const answer: RawQuestionAnswer | undefined = rawItem.questionAnswer;
   const questions: RawUserInputQuestion[] = rawItem.questions !== undefined ? rawItem.questions : [];
@@ -1882,6 +1944,9 @@ function extractTurnItemAsMessage(
     }
     if (rawItem.freshContext === true) {
       message.freshContext = true;
+    }
+    if (rawItem.status === 'pending') {
+      message.steerUnread = true;
     }
     applyMessageAttribution(message, rawItem);
     const attachments: ThreadAttachment[] = toThreadAttachments(rawItem.attachments);
@@ -2094,10 +2159,42 @@ function extractTurnItemAsMessage(
       updatedAt,
       detail,
     );
+    if (isApproval && typeof rawItem.requestKind === 'string') {
+      message.requestKind = rawItem.requestKind;
+    }
     if (!isApproval && rawItem.questionAnswer !== undefined) {
       message.questionAnswered = true;
       message.pending = false;
+      const answerRequestId: string | undefined = rawItem.questionAnswer.requestId;
+      if (typeof answerRequestId === 'string' && answerRequestId.length > 0) {
+        message.answerRequestId = answerRequestId;
+      }
+      message.answerPreview = questionAnswerPreview(rawItem);
     }
+    attachRunInfo(message, runMap);
+    return message;
+  }
+  if (itemType === 'secret_request' || itemType === 'feedback_request' || itemType === 'handoff_request' ||
+    itemType === 'link_request') {
+    // iOS prominent request cards (threadFeed.ts:518-528; ThreadFeed.tsx:2357-2395).
+    if (typeof rawItem.id !== 'string' || rawItem.id.length === 0) {
+      return null;
+    }
+    const req: RawRequestItem = (rawItem as object) as RawRequestItem;
+    const status: string = itemType === 'secret_request' ? (req.secretStatus ?? '')
+      : itemType === 'feedback_request' ? (req.feedbackStatus ?? '')
+      : itemType === 'handoff_request' ? (req.handoffStatus ?? '') : (req.linkStatus ?? '');
+    const label: string = itemType === 'secret_request' ? (req.label ?? '')
+      : itemType === 'handoff_request' ? (req.acceptedLabel ?? '')
+      : itemType === 'link_request' ? (req.linkedLabel ?? '') : '';
+    const message: ThreadMessage = createWorkMessage(rawItem, itemType, itemType, createdAt, updatedAt, '');
+    message.pending = false;
+    message.requestStatus = status;
+    message.requestLabel = label;
+    message.requestReason = typeof req.reason === 'string' ? req.reason : '';
+    message.requestUrl = typeof req.url === 'string' ? req.url : '';
+    message.requestAccess = typeof req.linkedAccess === 'string' ? req.linkedAccess : '';
+    message.requestFailure = typeof req.failure === 'string' ? req.failure : '';
     attachRunInfo(message, runMap);
     return message;
   }

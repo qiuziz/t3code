@@ -90,6 +90,7 @@ import {
   ThreadContextDivider,
   ThreadNotificationRow,
   ProposedPlanCard,
+  ThreadRequestCard,
   ThreadSubagentCard,
   ThreadSubagentGroupCard,
   ViewedImagesGrid,
@@ -311,6 +312,8 @@ export struct ThreadView {
   onOpenPullRequest: (url: string) => void = (_url: string): void => {};
   resolveAttachmentUrl: AttachmentUrlResolver | null = null;
   resolveMarkdownMediaUrl: MarkdownMediaUrlResolver | null = null;
+  /** Writes a plan into the thread's workspace via projects.writeFile (iOS ProposedPlanCard.tsx:32-58). */
+  savePlanToWorkspace: ((relativePath: string, contents: string) => Promise<string>) | null = null;
   /** Opens a nested subagent child thread (iOS SubagentRow). */
   onOpenSubagentThread: ((threadId: string) => void) | null = null;
   /** Thread title by id; an agent message names its sender thread (iOS ThreadFeed.tsx:1777-1781). */
@@ -2287,6 +2290,8 @@ export struct ThreadView {
                       } else if (row.kind === 'plan') {
                         ProposedPlanCard({
                           markdown: row.message !== null ? row.message.text : '',
+                          canSave: this.threadWorkspaceRoot.length > 0 && this.savePlanToWorkspace !== null,
+                          onSave: this.savePlanToWorkspace,
                           resolveMediaUrl: this.resolveMarkdownMediaUrl,
                           onPreviewImage: (url: string, title: string): void => {
                             this.previewImageTitle = title;
@@ -2299,6 +2304,8 @@ export struct ThreadView {
                             this.handleOpenFileLink(path);
                           },
                         });
+                      } else if (row.kind === 'request') {
+                        ThreadRequestCard({ message: row.message });
                       } else if (row.kind === 'question') {
                         ThreadWorkRow({
                           message: row.message,

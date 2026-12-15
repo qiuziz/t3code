@@ -9,6 +9,8 @@ import {
 const METHOD_LIST_ENTRIES: string = 'projects.listEntries';
 const METHOD_SEARCH_ENTRIES: string = 'projects.searchEntries';
 const METHOD_READ_FILE: string = 'projects.readFile';
+/** contracts rpc.ts:525 projectsWriteFile; input/result project.ts:557-567. */
+const METHOD_WRITE_FILE: string = 'projects.writeFile';
 const METHOD_ASSETS_CREATE_URL: string = 'assets.createUrl';
 /** Contracts cap `projects.searchEntries.limit` at 200; the page shows this same bound. */
 export const SEARCH_ENTRIES_LIMIT: number = 200;
@@ -51,6 +53,16 @@ interface SearchEntriesPayload {
 interface ReadFilePayload {
   cwd: string;
   relativePath: string;
+}
+
+interface WriteFilePayload {
+  cwd: string;
+  relativePath: string;
+  contents: string;
+}
+
+interface RawWriteFileResult {
+  relativePath?: string;
 }
 
 /** contracts AssetResource: `_tag` picks the tag this file is minted under. */
@@ -195,6 +207,18 @@ export class FilesStore {
     };
     const raw: object = await this.client.request(METHOD_READ_FILE, payload);
     return parseReadFileResult(raw);
+  }
+
+  /** iOS projectCommands writeFile (client-runtime state/projectCommands.ts:247-262); replaces an existing file. */
+  async writeFile(cwd: string, relativePath: string, contents: string): Promise<string> {
+    const payload: WriteFilePayload = {
+      cwd: cwd.trim(),
+      relativePath: relativePath,
+      contents: contents,
+    };
+    const raw: object = await this.client.request(METHOD_WRITE_FILE, payload);
+    const result: RawWriteFileResult = raw as RawWriteFileResult;
+    return typeof result.relativePath === 'string' ? result.relativePath : relativePath;
   }
 
   /**
