@@ -3006,7 +3006,10 @@ struct Index {
       return '';
     }
     const activeId: string = this.activeEnv?.environmentId ?? '';
-    if (activeId.length > 0 && this.threadStore !== null && this.threadStore.projectById(draft.projectId) !== null) {
+    // A dropped socket parks its store; the draft keeps its environment through the resume.
+    const activeStore: ThreadStore | null =
+      this.threadStore ?? (this.heldStoreEnvId === activeId ? this.parkedStore : null);
+    if (activeId.length > 0 && activeStore !== null && activeStore.projectById(draft.projectId) !== null) {
       return activeId;
     }
     let found: string = '';
