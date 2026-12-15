@@ -468,26 +468,22 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
-  const configuredReplicaSink = yield* ActivityReplicaSinkOption;
-  const replicaSink =
-    configuredReplicaSink ??
-    (yield* Effect.gen(function* () {
-      const originOption = yield* secrets.get(PRIVATE_HARMONY_ACTIVITY_ORIGIN_SECRET);
-      const keyOption = yield* secrets.get(PRIVATE_HARMONY_ACTIVITY_SOURCE_KEY_SECRET);
-      if (Option.isNone(originOption) || Option.isNone(keyOption)) return null;
+  let replicaSink = yield* ActivityReplicaSinkOption;
+  if (replicaSink === null) {
+    const originOption = yield* secrets.get(PRIVATE_HARMONY_ACTIVITY_ORIGIN_SECRET);
+    const keyOption = yield* secrets.get(PRIVATE_HARMONY_ACTIVITY_SOURCE_KEY_SECRET);
+    if (Option.isSome(originOption) && Option.isSome(keyOption)) {
       const origin = new TextDecoder().decode(originOption.value).trim();
       const environmentId = yield* serverEnvironment.getEnvironmentId;
-      try {
-        return makePrivateHarmonyActivitySink({
+      replicaSink = Option.getOrNull(
+        Option.liftThrowable(makePrivateHarmonyActivitySink)({
           origin,
           environmentId,
           sourceKey: keyOption.value,
-        });
-      } catch {
-        // Invalid origin/key length must not take down the default relay.
-        return null;
-      }
-    }));
+        }),
+      );
+    }
+  }
   const activityReplica = replicaSink
     ? makeActivityReplica(replicaSink, yield* random.uuidV4())
     : undefined;

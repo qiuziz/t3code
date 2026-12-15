@@ -1,5 +1,4 @@
-import { createHmac } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 import type { ActivityReplicaFrame } from "./AgentAwarenessReplica.ts";
 import { makePrivateHarmonyActivitySink } from "./PrivateHarmonyActivitySink.ts";
 
@@ -36,9 +35,17 @@ describe("private Harmony Desktop source sender", () => {
       "x-t3-source-mac",
       "x-t3-source-time",
     ]);
-    const mac = createHmac("sha256", key)
-      .update("T3 private Harmony accepted activity v1\n1796947200000\n" + init?.body)
-      .digest("hex");
+    const signingKey = await crypto.subtle.importKey(
+      "raw",
+      key,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const payload = new TextEncoder().encode(
+      "T3 private Harmony accepted activity v1\n1796947200000\n" + init?.body,
+    );
+    const mac = Buffer.from(await crypto.subtle.sign("HMAC", signingKey, payload)).toString("hex");
     expect(headers.get("x-t3-source-mac")).toBe(mac);
   });
 

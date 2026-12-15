@@ -1,5 +1,5 @@
-import { createHmac } from "node:crypto";
 import type { ActivityReplicaSink } from "./AgentAwarenessReplica.ts";
+import { privateHarmonyMac } from "./PrivateHarmonyMac.ts";
 
 const signatureDomain = "T3 private Harmony accepted activity v1\n";
 const activityPath = "/v1/pilot/activity";
@@ -82,12 +82,7 @@ export function makePrivateHarmonyActivitySink(input: {
     if (!/^[0-9]{13}$/.test(time) || Buffer.byteLength(body) > 4096) {
       throw new Error("private_harmony_event_rejected");
     }
-    const mac = createHmac("sha256", key)
-      .update(signatureDomain)
-      .update(time)
-      .update("\n")
-      .update(body)
-      .digest("hex");
+    const mac = privateHarmonyMac(key, signatureDomain, time, body);
     try {
       const response = await deliver(url, {
         signal,

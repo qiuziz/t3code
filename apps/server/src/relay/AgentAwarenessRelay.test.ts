@@ -372,7 +372,8 @@ describe("AgentAwarenessRelay", () => {
           });
           timeline.push("private");
           return Response.json({ accepted: true });
-        }, { preconnect: () => {} },
+        },
+        { preconnect: () => {} },
       );
       const { relay, currentShell, publications } = yield* makeTestRelay({
         respond: () => {
@@ -380,8 +381,10 @@ describe("AgentAwarenessRelay", () => {
           return Response.json({ ok: true, deliveries: [] });
         },
         replicaSink: makePrivateHarmonyActivitySink({
-          origin: "https://private.example.test", environmentId: "relay-environment",
-          sourceKey: new Uint8Array(32).fill(7), fetch: capture,
+          origin: "https://private.example.test",
+          environmentId: "relay-environment",
+          sourceKey: new Uint8Array(32).fill(7),
+          fetch: capture,
         }),
       });
       yield* relay.publishThread(THREAD_ID);
@@ -391,7 +394,10 @@ describe("AgentAwarenessRelay", () => {
       yield* TestClock.adjust("5 seconds");
       yield* relay.drain;
       assert.deepStrictEqual(timeline, ["official", "private", "official", "private"]);
-      assert.deepStrictEqual(requests.map((item) => item.phase), ["running", "completed"]);
+      assert.deepStrictEqual(
+        requests.map((item) => item.phase),
+        ["running", "completed"],
+      );
       assert.equal(publications[1]?.authorization, "Bearer credential-1");
       assert.equal(requests[1]?.request, "https://private.example.test/v1/pilot/activity");
       assert.isFalse(requests[1]?.headers.has("Authorization") ?? true);

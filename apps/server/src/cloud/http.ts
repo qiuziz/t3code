@@ -124,6 +124,8 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const cloudLink = yield* CloudLink.CloudLink;
     const reachability = yield* ConnectReachability.ConnectReachability;
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
     return handlers
       .handle("linkProof", ({ payload }) =>
         Effect.gen(function* () {
@@ -173,8 +175,6 @@ export const layer = HttpApiBuilder.group(
       .handle("harmonyPushDevice", ({ payload }) =>
         Effect.gen(function* () {
           yield* requireEnvironmentScope(AuthRelayWriteScope);
-          const secrets = yield* ServerSecretStore.ServerSecretStore;
-          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
           const originOption = yield* secrets.get(PRIVATE_HARMONY_ACTIVITY_ORIGIN_SECRET);
           const keyOption = yield* secrets.get(PRIVATE_HARMONY_ACTIVITY_SOURCE_KEY_SECRET);
           const ownerOption = yield* secrets.get(PRIVATE_HARMONY_OWNER_ID_SECRET);
@@ -183,9 +183,9 @@ export const layer = HttpApiBuilder.group(
             Option.isNone(keyOption) ||
             Option.isNone(ownerOption)
           ) {
-            return yield* Effect.fail(
-              new EnvironmentHttpBadRequestError({ message: "harmony push is not configured" }),
-            );
+            return yield* new EnvironmentHttpBadRequestError({
+              message: "harmony push is not configured",
+            });
           }
           const origin = new TextDecoder().decode(originOption.value).trim();
           const ownerId = new TextDecoder().decode(ownerOption.value).trim();
@@ -209,7 +209,11 @@ export const layer = HttpApiBuilder.group(
               }),
           });
           return { ok: true as const };
-        }),
+        }).pipe(
+          Effect.catchIf(ServerSecretStore.isSecretStoreError, (cause) =>
+            internalServerError({ message: "harmony push configuration read failed" }, cause),
+          ),
+        ),
       )
       .handle("health", ({ payload }) =>
         toHttpError(cloudLink.answerHealthRequest(payload)).pipe(

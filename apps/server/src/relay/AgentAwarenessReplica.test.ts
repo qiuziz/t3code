@@ -1,7 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { makeActivityReplica, type ActivityReplicaFrame } from "./AgentAwarenessReplica.ts";
 
-const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 const published = {
   ok: true,
   environmentId: "env",
@@ -26,7 +25,7 @@ describe("activity replica", () => {
     });
     queue.acceptOfficialPublish({ ...published, state: null });
     assert.deepEqual(received, []);
-    await flush();
+    await queue.whenIdle();
     assert.deepEqual(received, [
       {
         v: 1,
@@ -61,25 +60,24 @@ describe("activity replica", () => {
 
   it("starts a new baseline on overflow without waiting for a blocked sink", async () => {
     const received: ActivityReplicaFrame[] = [];
-    let release: (() => void) | undefined;
-    const first = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const started = Promise.withResolvers<void>();
+    const first = Promise.withResolvers<void>();
     const queue = makeActivityReplica(
       async (frame) => {
         received.push(frame);
-        if (received.length === 1) await first;
+        started.resolve();
+        if (received.length === 1) await first.promise;
       },
       "test",
       { capacity: 1 },
     );
     queue.acceptOfficialPublish(published);
-    await flush();
+    await started.promise;
     queue.acceptOfficialPublish({ ...published, threadId: "dropped" });
     queue.acceptOfficialPublish({ ...published, threadId: "latest" });
     assert.lengthOf(received, 1);
-    release?.();
-    await flush();
+    first.resolve();
+    await queue.whenIdle();
     assert.deepEqual(
       received.map(({ generation, sequence, threadId }) => [generation, sequence, threadId]),
       [
@@ -98,9 +96,9 @@ describe("activity replica", () => {
     }, "test");
     queue.acceptOfficialPublish(published);
     queue.acceptOfficialPublish({ ...published, threadId: "discarded" });
-    await flush();
+    await queue.whenIdle();
     queue.acceptOfficialPublish({ ...published, threadId: "fresh" });
-    await flush();
+    await queue.whenIdle();
     assert.deepEqual(
       received.map(({ generation, threadId }) => [generation, threadId]),
       [
@@ -138,7 +136,7 @@ describe("activity replica", () => {
     await aborted;
     queue.close();
     queue.acceptOfficialPublish(published);
-    await flush();
+    await queue.whenIdle();
     assert.lengthOf(received, 1);
   });
 });

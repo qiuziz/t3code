@@ -1,4 +1,5 @@
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
+import * as Effect from "effect/Effect";
 
 type ProjectedState = Pick<RelayAgentActivityState, "phase" | "updatedAt">;
 
@@ -36,7 +37,7 @@ export function makeActivityReplica(
   let generation = 0;
   let sequence = 0;
   let closed = false;
-  let draining = false;
+  let draining: Promise<void> | undefined;
   let controller: AbortController | undefined;
   const queue: ActivityReplicaFrame[] = [];
 
@@ -52,7 +53,12 @@ export function makeActivityReplica(
         const event = queue.shift()!;
         const active = new AbortController();
         controller = active;
-        const timeout = setTimeout(() => active.abort(), deadlineMs);
+        const timeout = Effect.runFork(
+          Effect.delay(
+            Effect.sync(() => active.abort()),
+            deadlineMs,
+          ),
+        );
         try {
           await sink(event, active.signal);
           if (active.signal.aborted) invalidate();
@@ -60,12 +66,12 @@ export function makeActivityReplica(
           // Never propagate sink failures into the already accepted official request.
           invalidate();
         } finally {
-          clearTimeout(timeout);
+          timeout.interruptUnsafe();
           controller = undefined;
         }
       }
     } finally {
-      draining = false;
+      draining = undefined;
     }
   }
 
@@ -87,11 +93,9 @@ export function makeActivityReplica(
         phase: input.state?.phase ?? null,
         updatedAt: input.state?.updatedAt ?? null,
       });
-      if (!draining) {
-        draining = true;
-        queueMicrotask(() => void drain());
-      }
+      draining ??= Promise.resolve().then(drain);
     },
+    whenIdle: () => draining ?? Promise.resolve(),
     close() {
       closed = true;
       queue.length = 0;

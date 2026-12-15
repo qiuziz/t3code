@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { privateHarmonyMac } from "./PrivateHarmonyMac.ts";
 
 const signatureDomain = "T3 private Harmony source device v1\n";
 const sourceDevicePath = "/v1/pilot/source-device";
@@ -43,12 +43,7 @@ export async function registerPrivateHarmonySourceDevice(input: {
   if (!/^[0-9]{13}$/.test(time) || Buffer.byteLength(body) > 4096) {
     throw new Error("private_harmony_device_rejected");
   }
-  const mac = createHmac("sha256", Buffer.from(input.sourceKey))
-    .update(signatureDomain)
-    .update(time)
-    .update("\n")
-    .update(body)
-    .digest("hex");
+  const mac = privateHarmonyMac(input.sourceKey, signatureDomain, time, body);
   const url = new URL(sourceDevicePath, origin).href;
   const deliver = input.fetch ?? globalThis.fetch;
   const response = await deliver(url, {
