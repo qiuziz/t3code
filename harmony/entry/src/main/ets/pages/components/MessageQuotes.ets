@@ -263,10 +263,8 @@ export function buildUserInlineContent(
       fileQuotes.push({ label: record.label.length > 0 ? record.label : link.label.trim(), record: record });
       continue;
     }
-    if (kind === 'image' && link.image) {
-      // Image references render with the message's attachments, not as text.
-      continue;
-    }
+    // iOS rewrites every context reference, the image ones included, to a [label](t3-context://…) chip
+    // (ThreadFeed.tsx:3007-3014); the image itself still shows above the bubble.
     const available: boolean = record !== null || !hasContext;
     let label: string = link.label.trim();
     if (record !== null && record.kind === 'review-comment' && record.rangeLabel.length > 0) {

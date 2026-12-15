@@ -2193,6 +2193,7 @@ export struct ThreadView {
                         UserMessageBubble({
                           message: row.message,
                           showTimestamp: row.showTimestamp,
+                          continuesSteer: row.continuesSteer === true,
                           resolveAttachmentUrl: this.resolveAttachmentUrl,
                           onOpenAttachment: (attachment: ThreadAttachment): void => {
                             this.openAttachmentPreview(attachment);
@@ -2280,6 +2281,8 @@ export struct ThreadView {
                         ThreadWorkRow({
                           message: row.message,
                           label: row.label,
+                          answerPreview: row.message !== null && row.message.answerPreview !== undefined
+                            ? row.message.answerPreview : '',
                           detail: this.expandedWorkRowIds.indexOf(row.id) >= 0 ? row.detail : '',
                           expanded: this.expandedWorkRowIds.indexOf(row.id) >= 0,
                           pending: false,

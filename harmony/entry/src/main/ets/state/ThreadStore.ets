@@ -20,8 +20,6 @@ import {
 import { randomUuidV4 } from '../net/Crypto';
 import { formatErrorMessage } from '../model/ViewModels';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { notifyAgentAlertIfBackgrounded, notifyRunCompletedIfBackgrounded } from '../push/CompletionNotifier';
-import { AgentAlertPhase, requestAlertPhase } from '../push/NotificationPreferences';
 
 const METHOD_SUBSCRIBE_SHELL: string = 'orchestration.subscribeShell';
 const METHOD_SUBSCRIBE_THREAD: string = 'orchestration.subscribeThread';
@@ -222,6 +220,8 @@ export interface ThreadMessage {
   subagentStatus?: string;
   /** Subagent stable id when itemType is subagent. */
   subagentId?: string;
+  /** Provider turn of a subagent item; iOS groups subagents per provider turn. */
+  providerTurnId?: string;
   /** Subagent provider driver (claudeAgent, codex, gemini, pi, cursor). */
   subagentDriver?: string;
   /** Subagent model display label or slug. */
@@ -906,6 +906,7 @@ interface RawFailureInfo {
 }
 
 interface RawTurnItem {
+  providerTurnId?: string;
   createdBy?: string;
   creationSource?: string;
   scheduledTaskId?: string;
@@ -2096,6 +2097,9 @@ function extractTurnItemAsMessage(
       subagentTitle: title,
       subagentStatus: status,
     };
+    if (typeof rawItem.providerTurnId === 'string' && rawItem.providerTurnId.length > 0) {
+      message.providerTurnId = rawItem.providerTurnId;
+    }
     if (typeof rawItem.subagentId === 'string' && rawItem.subagentId.length > 0) {
       message.subagentId = rawItem.subagentId;
     }
@@ -5855,27 +5859,11 @@ export class ThreadStore {
       this.archivedThreadMap.set(summary.id, summary);
       return removed;
     }
-    const previous: ThreadSummary | undefined = this.threadMap.get(summary.id);
     this.archivedThreadMap.delete(summary.id);
     this.threadMap.set(summary.id, summary);
     if (this.activeThreadId === summary.id && this.activeRunId === null) {
       // The live run owns the status while it works; the list row only fills the gaps.
       this.activeThreadStatusValue = normalizeThreadDisplayStatus(summary.status);
-    }
-    if (this.shellSynchronizedValue && previous !== undefined) {
-      const requestPhase: AgentAlertPhase | null = requestAlertPhase(summary.pendingRuntimeRequestKind);
-      if (requestPhase !== null && summary.pendingRuntimeRequestCreatedAt.length > 0 &&
-        (summary.pendingRuntimeRequestKind !== previous.pendingRuntimeRequestKind ||
-          summary.pendingRuntimeRequestCreatedAt !== previous.pendingRuntimeRequestCreatedAt)) {
-        notifyAgentAlertIfBackgrounded(summary.id, summary.title, requestPhase,
-          requestPhase === 'waiting_for_input' ? 'Agent needs your input' : 'Agent needs approval',
-          this.notificationEnvironmentId, summary.pendingRuntimeRequestCreatedAt);
-      }
-      if (summary.latestRunId.length > 0 && previous.latestRunId === summary.latestRunId &&
-        isWorkingRunStatus(previous.runtimeStatus)) {
-        notifyRunCompletedIfBackgrounded(summary.id, summary.title, summary.runtimeStatus,
-          summary.projectTitle, this.notificationEnvironmentId, summary.latestRunId);
-      }
     }
     return true;
   }

@@ -75,14 +75,12 @@ export function parseInlineSpans(input: string): MarkdownInlineSpan[] {
       const endBold: number = input.indexOf('**', cursor + 2);
       if (endBold > cursor + 2) {
         flushPlain();
-        spans.push({
-          text: input.substring(cursor + 2, endBold),
-          isCode: false,
-          isBold: true,
-          isFileLink: false,
-          linkTarget: '',
-          isExternalLink: false,
-        });
+        // iOS renders GitHub-flavoured Markdown (md4c via EnrichedMarkdownText.tsx:203-209), where links and
+        // code nest inside strong; the strong style and the link style both apply (EnrichedMarkdownText.tsx:99-104).
+        for (const span of parseInlineSpans(input.substring(cursor + 2, endBold))) {
+          span.isBold = true;
+          spans.push(span);
+        }
         cursor = endBold + 2;
         continue;
       }
@@ -91,15 +89,10 @@ export function parseInlineSpans(input: string): MarkdownInlineSpan[] {
       const endStrike: number = input.indexOf('~~', cursor + 2);
       if (endStrike > cursor + 2) {
         flushPlain();
-        spans.push({
-          text: input.substring(cursor + 2, endStrike),
-          isCode: false,
-          isBold: false,
-          isFileLink: false,
-          linkTarget: '',
-          isExternalLink: false,
-          isStrike: true,
-        });
+        for (const span of parseInlineSpans(input.substring(cursor + 2, endStrike))) {
+          span.isStrike = true;
+          spans.push(span);
+        }
         cursor = endStrike + 2;
         continue;
       }

@@ -81,6 +81,8 @@ export interface ThreadTimelineItem {
   subagents?: SubagentRowItem[];
   /** Inline viewed-image paths when kind is viewed-images (1:1 iOS ThreadFeed viewed-images). */
   viewedImages?: string[];
+  /** iOS userMessageGrouping.continuesSteer: this steer follows another own steer, so it drops its badge. */
+  continuesSteer?: boolean;
 }
 
 export interface ThreadTimelineOptions {
@@ -1246,7 +1248,9 @@ function buildSegmentEntries(segment: ThreadMessage[]): SegmentEntry[] {
       }
     } else if (itemType === 'subagent') {
       const last: SegmentEntry | undefined = entries.length > 0 ? entries[entries.length - 1] : undefined;
-      if (last !== undefined && last.kind === 'subagents') {
+      // iOS threadFeed.ts:1251-1258: one group per run and provider turn.
+      if (last !== undefined && last.kind === 'subagents' &&
+        (last.messages[0].providerTurnId ?? '') === (item.providerTurnId ?? '')) {
         last.messages.push(item);
       } else {
         entries.push(segmentEntry('subagents', [item]));
@@ -1534,9 +1538,8 @@ function pushStandaloneRow(rows: ThreadTimelineItem[], entry: SegmentEntry, runK
       id: `${entry.kind}:${message.id}`,
       kind: entry.kind,
       message: message,
-      // iOS shows the answer after the title (thread-work-log.tsx:1271-1276, 1408-1417).
-      label: entry.kind === 'plan' ? '' : (message.answerPreview !== undefined && message.answerPreview.length > 0
-        ? `${message.text}  ${message.answerPreview}` : message.text),
+      // The answer preview renders as its own span after the title (ThreadWorkRow answerPreview).
+      label: entry.kind === 'plan' ? '' : message.text,
       detail: detail,
       expanded: false,
       pending: message.pending,
@@ -1982,8 +1985,36 @@ export function buildThreadTimeline(
       showTimestamp: false,
     });
   }
+  markContinuedSteers(rows);
   return rows;
 }
+
+function isOwnUserMessage(message: ThreadMessage | null): boolean {
+  // resolveUserMessagePresentation gives no attribution (client-runtime userMessage.ts:150-166).
+  if (message === null || message.role !== 'user' || message.createdBy === 'agent') {
+    return false;
+  }
+  return !(message.id.indexOf('scheduled-task-message:') === 0 &&
+    /^\[Triggered by schedule task: [^\r\n]+\]\r?\n\r?\n/.test(message.text));
+}
+
+/**
+ * iOS resolveUserMessageGrouping (client-runtime userMessage.ts:174-188): a steer right after another own steer
+ * continues it, and ThreadFeed.tsx:2518-2524 shows the intent badge only on the first.
+ */
+function markContinuedSteers(rows: ThreadTimelineItem[]): void {
+  for (let i: number = 1; i < rows.length; i++) {
+    const row: ThreadTimelineItem = rows[i];
+    const previous: ThreadTimelineItem = rows[i - 1];
+    if (row.kind === 'user' && previous.kind === 'user' && row.message !== null && previous.message !== null &&
+      isOwnUserMessage(row.message) && isOwnUserMessage(previous.message) &&
+      isSteerMessage(row.message) && isSteerMessage(previous.message)) {
+      row.continuesSteer = true;
+      row.revision = row.revision + '|cs';
+    }
+  }
+}
+
 
 function resolveAssistantTimestamp(message: ThreadMessage): string {
   const rawObj: object = message as object;
@@ -3182,6 +3213,7 @@ struct UserBubbleQuotedText {
 export struct UserMessageBubble {
   @Prop message: ThreadMessage | null = null;
   @Prop showTimestamp: boolean = true;
+  @Prop continuesSteer: boolean = false;
   /** Mints signed URLs for image thumbnails; null leaves every attachment as a name card. */
   resolveAttachmentUrl: AttachmentUrlResolver | null = null;
   /** Opens one attachment in the preview layer. */
@@ -3207,9 +3239,9 @@ export struct UserMessageBubble {
     return this.bodyCollapsible() && !this.bodyExpanded;
   }
 
-  /** iOS resolveUserMessageIntentBadge (userMessageIntentBadge.ts:11-42). */
+  /** iOS resolveUserMessageIntentBadge (userMessageIntentBadge.ts:11-42), skipped on a continued steer. */
   private intentBadge(): string {
-    if (this.message === null || !isSteerMessage(this.message)) {
+    if (this.continuesSteer || this.message === null || !isSteerMessage(this.message)) {
       return '';
     }
     return this.message.steerUnread === true ? 'Steer · waiting to be read' : 'Steer';
@@ -3902,6 +3934,8 @@ export struct ThreadWorkGroupRow {
 export struct ThreadWorkRow {
   @Prop message: ThreadMessage | null = null;
   @Prop label: string = '';
+  /** iOS answered-question preview after the title (thread-work-log.tsx:1271-1276, 1408-1417). */
+  @Prop answerPreview: string = '';
   @Prop detail: string = '';
   @Prop expanded: boolean = false;
   @Prop pending: boolean = false;
@@ -3959,12 +3993,21 @@ export struct ThreadWorkRow {
             glyphSize: 14,
             color: this.pending ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED,
           });
-          Text(this.label)
+          Text() {
+            Span(this.label);
+            if (this.answerPreview.length > 0) {
+              // iOS: text-foreground while collapsed, muted once expanded; the title stays muted
+              // (thread-work-log.tsx:1408-1417, WorkLogLabel work-log-layout.tsx:61-81).
+              Span('  ' + this.answerPreview)
+                .fontColor(this.expanded ? IosTheme.FOREGROUND_MUTED : IosTheme.FOREGROUND);
+            }
+          }
             .fontSize(13)
             .fontColor(this.pending ? IosTheme.FOREGROUND : IosTheme.FOREGROUND_MUTED)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1);
+            .layoutWeight(1)
+            .accessibilityText(this.answerPreview.length > 0 ? this.label + ': ' + this.answerPreview : this.label);
           DisclosureChevron({ expanded: this.expanded, glyphSize: 10 });
         }
         .layoutWeight(1)
