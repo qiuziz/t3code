@@ -4551,6 +4551,7 @@ export struct ThreadThoughtGroup {
   @Prop @Watch('onPendingChanged') pending: boolean = false;
   onToggle: () => void = (): void => {};
   @State private previewFullExpanded: boolean = false;
+  @State private thoughtPreviewOverflows: boolean = false;
   @State private shimmerOpacity: number = 1;
   private shimmerTimer: number = -1;
 
@@ -4652,13 +4653,18 @@ export struct ThreadThoughtGroup {
       if (this.expanded && this.hasDetail()) {
         if (this.pending && !this.previewFullExpanded) {
           // Running: capped preview with bottom fade; tap to reveal full thought.
+          // The fade only shows once the thought is taller than the cap (iOS ThreadReasoningGroup fade opacity is 0
+          // while content fits, thread-work-log.tsx:637-649); a one-line thought otherwise got a gray bar over it.
           Stack({ alignContent: Alignment.BottomStart }) {
             Column() {
               MarkdownMessageContent({ text: this.detail });
             }
             .width('100%')
             .padding({ left: 10, right: 4, top: 2, bottom: 14 })
-            .opacity(0.86);
+            .opacity(0.86)
+            .onAreaChange((_old: Area, area: Area): void => {
+              this.thoughtPreviewOverflows = Number(area.height) > THOUGHT_PREVIEW_MAX_HEIGHT;
+            });
 
             Column()
               .width('100%')
@@ -4667,6 +4673,7 @@ export struct ThreadThoughtGroup {
                 angle: 180,
                 colors: [[Color.Transparent, 0.0], [IosTheme.SCREEN_BG, 1.0]],
               })
+              .visibility(this.thoughtPreviewOverflows ? Visibility.Visible : Visibility.Hidden)
               .hitTestBehavior(HitTestMode.None);
           }
           .width('100%')

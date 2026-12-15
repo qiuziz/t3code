@@ -115,6 +115,9 @@ import {
 } from '../model/TriageDraft';
 import { NewTaskDraft } from './NewTaskDraft';
 import { NewTaskProjectPicker } from './NewTaskProjectPicker';
+import { DraftEnvironmentOption, NewTaskEnvironmentPicker } from './NewTaskEnvironmentPicker';
+import { draftLaunchEnvironmentId, matchProjectOnEnvironment } from './components/DraftEnvironmentSelection';
+import { ThreadNavEntry, popThreadStack, pushThreadOverThread, threadBelow } from './components/ThreadNavStack';
 
 const RECENT_THREAD_LIMIT: number = 16;
 const MAX_RECONNECT_DELAY_MS: number = 30_000;
@@ -517,6 +520,7 @@ struct Index {
   @State terminalPendingScriptNonce: number = 0;
   @State @Watch('onSelectedThreadChanged') archiveVisible: boolean = false;
   @State savedEnvironments: SavedEnvironmentSummary[] = [];
+  @State environmentPickerVisible: boolean = false;
   @State pushStatusLabel: string = '';
   @StorageLink('t3AppearanceEpoch') appearanceEpoch: number = 0;
   @StorageLink('t3AppearanceDark') appearanceDark: boolean = false;
@@ -715,6 +719,10 @@ struct Index {
       }
       return true;
     }
+    if (this.environmentPickerVisible) {
+      this.environmentPickerVisible = false;
+      return true;
+    }
     if (this.projectPickerVisible) {
       this.projectPickerVisible = false;
       return true;
@@ -727,7 +735,7 @@ struct Index {
       if (this.threadViewBackHandler?.() === true) {
         return true;
       }
-      this.leaveThread();
+      this.leaveThreadOrReturnToParent();
       return true;
     }
     return false;
@@ -2177,7 +2185,7 @@ struct Index {
         this.settleDetailBack();
         return;
       }
-      this.leaveThread(this.stackSpringCurve());
+      this.leaveThreadOrReturnToParent(this.stackSpringCurve());
       return;
     }
     this.settleDetailBack();
@@ -2477,10 +2485,80 @@ struct Index {
     this.scheduleRecentThreadsSave();
   }
 
+  /** Threads underneath the open thread page (subagent children pushed over their parent). */
+  private threadNavStack: ThreadNavEntry[] = [];
+  private openingChildThread: boolean = false;
+  private returningToParent: boolean = false;
+
+  private currentThreadEntry(): ThreadNavEntry | null {
+    if (this.selectedThreadId.length === 0) {
+      return null;
+    }
+    const entry: ThreadNavEntry = {
+      environmentId: this.activeEnv?.environmentId ?? '',
+      threadId: this.selectedThreadId,
+    };
+    return entry;
+  }
+
+  /** A subagent / linked child thread opens over the current thread, which back returns to. */
+  private async openChildThread(threadId: string): Promise<void> {
+    if (threadId === this.selectedThreadId || threadId.trim().length === 0) {
+      return;
+    }
+    const current: ThreadNavEntry | null = this.currentThreadEntry();
+    const peerOwner: string = this.peerEnvironmentForThread(threadId);
+    const target: ThreadNavEntry = {
+      environmentId: peerOwner.length > 0 ? peerOwner : (this.activeEnv?.environmentId ?? ''),
+      threadId: threadId,
+    };
+    const below: ThreadNavEntry | null = threadBelow(this.threadNavStack);
+    const popsToBelow: boolean = below !== null && below.threadId === target.threadId;
+    this.threadNavStack = pushThreadOverThread(this.threadNavStack, current, target);
+    this.openingChildThread = !popsToBelow;
+    this.returningToParent = popsToBelow;
+    try {
+      if (popsToBelow && below !== null && below.environmentId.length > 0 &&
+        below.environmentId !== (this.activeEnv?.environmentId ?? '')) {
+        await this.openThreadInEnvironment(below.environmentId, threadId);
+      } else {
+        await this.handleSelectThread(threadId);
+      }
+    } finally {
+      this.openingChildThread = false;
+      this.returningToParent = false;
+    }
+  }
+
+  /** Back on a thread page: to the thread underneath if one was pushed over, else to the list. */
+  private leaveThreadOrReturnToParent(curve?: ICurve): void {
+    const below: ThreadNavEntry | null = threadBelow(this.threadNavStack);
+    if (below === null || this.leavingThread) {
+      this.threadNavStack = [];
+      this.leaveThread(curve);
+      return;
+    }
+    this.threadNavStack = popThreadStack(this.threadNavStack);
+    this.returningToParent = true;
+    const done = (): void => {
+      this.returningToParent = false;
+    };
+    if (below.environmentId.length > 0 && below.environmentId !== (this.activeEnv?.environmentId ?? '')) {
+      this.openThreadInEnvironment(below.environmentId, below.threadId).then(done).catch(done);
+    } else {
+      this.handleSelectThread(below.threadId).then(done).catch(done);
+    }
+  }
+
   private async handleSelectThread(threadId: string): Promise<void> {
     if (threadId === this.selectedThreadId) {
       return;
     }
+    if (!this.openingChildThread && !this.returningToParent) {
+      this.threadNavStack = [];
+    }
+    const keepHistory: boolean = this.openingChildThread;
+    const returning: boolean = this.returningToParent;
     const peerOwner: string = this.peerEnvironmentForThread(threadId);
     if (peerOwner.length > 0) {
       await this.openThreadInEnvironment(peerOwner, threadId);
@@ -2532,16 +2610,23 @@ struct Index {
     // Phone/folded: mount the detail off screen right, then push it in over the parallaxing list.
     this.leavingThread = false;
     this.listCovered = false;
-    this.detailOffset = this.threadStackWidth;
-    this.selectedThreadId = threadId;
-    this.getUIContext().animateTo({
-      curve: this.stackSpringCurve(),
-      onFinish: (): void => {
-        this.coverListIfSettled(threadId);
-      },
-    }, () => {
+    if (returning) {
+      // Back from a child thread reveals the parent in place (iOS pop), no push from the right.
       this.detailOffset = 0;
-    });
+      this.selectedThreadId = threadId;
+      this.coverListIfSettled(threadId);
+    } else {
+      this.detailOffset = this.threadStackWidth;
+      this.selectedThreadId = threadId;
+      this.getUIContext().animateTo({
+        curve: this.stackSpringCurve(),
+        onFinish: (): void => {
+          this.coverListIfSettled(threadId);
+        },
+      }, () => {
+        this.detailOffset = 0;
+      });
+    }
     AppStorage.setOrCreate('t3SelectedThreadId', threadId);
     const summary: ThreadSummary | null =
       this.findThreadSummary(this.threads, threadId) ??
@@ -2575,6 +2660,9 @@ struct Index {
       return;
     }
     try {
+      if (keepHistory) {
+        store.keepHistoryForReturn();
+      }
       await store.openThread(threadId);
       await this.loadThreadComposerState(threadId, generation);
     } catch (caught) {
@@ -2950,9 +3038,34 @@ struct Index {
   }
 
   /** Opens the draft composer with the project's model default already chosen. */
+  /** Workspace/branch reads for the draft go to the draft's environment, not always the active one. */
+  private draftRpcClient(): RpcClient | null {
+    if (this.draftOnPeerEnvironment()) {
+      const peer: PeerShell | undefined = this.peerShells.get(this.currentDraftEnvironmentId() ?? '');
+      return peer !== undefined ? peer.socket.client : null;
+    }
+    return this.phase === 'connected' ? (this.webSocket?.client ?? null) : null;
+  }
+
+  /** The store of the environment the open draft starts its thread on (iOS draft project.environmentId). */
+  private draftStore(): ThreadStore | null {
+    const id: string = this.currentDraftEnvironmentId() ?? '';
+    const activeId: string = this.activeEnv?.environmentId ?? '';
+    if (id.length === 0 || id === activeId) {
+      return this.threadStore;
+    }
+    const peer: PeerShell | undefined = this.peerShells.get(id);
+    return peer !== undefined ? peer.store : null;
+  }
+
+  private draftOnPeerEnvironment(): boolean {
+    const id: string = this.currentDraftEnvironmentId() ?? '';
+    return id.length > 0 && id !== (this.activeEnv?.environmentId ?? '');
+  }
+
   private async openDraftForProject(projectId: string, preserveDraft: boolean = false,
     stillCurrent: (() => boolean) | null = null, initialText: string = '', triageOwner: string = '', draftId: string = ''): Promise<void> {
-    const store: ThreadStore | null = this.threadStore;
+    const store: ThreadStore | null = preserveDraft && this.draftOnPeerEnvironment() ? this.draftStore() : this.threadStore;
     if (store === null) {
       throw new Error('The thread store is not ready');
     }
@@ -2973,7 +3086,11 @@ struct Index {
       this.invalidateDraftSubmission();
     }
     this.draftModelOptions = toModelOptionItems(options);
-    this.syncCatalogFromStore(store);
+    if (store === this.threadStore) {
+      this.syncCatalogFromStore(store);
+    } else {
+      this.draftSlashItems = this.mapSlashRows(store.slashMenuItems());
+    }
     const projectChanged: boolean = this.draftProjectId !== projectId;
     this.draftProjectId = projectId;
     this.draftProjectTitle = project !== null ? project.title : '';
@@ -3066,7 +3183,7 @@ struct Index {
   }
 
   private currentDraftEnvironmentId(): string | undefined {
-    const id: string = this.draftEnvironmentId.length > 0 ? this.draftEnvironmentId : (this.activeEnv?.environmentId ?? '');
+    const id: string = draftLaunchEnvironmentId(this.draftEnvironmentId, this.activeEnv?.environmentId ?? '');
     return id.length > 0 ? id : undefined;
   }
 
@@ -3368,6 +3485,153 @@ struct Index {
   }
 
   /** The environment chip names the host the draft will start on. */
+  /** JSON map environmentId -> snoozePresets from each environment's server settings (iOS per-environment presets). */
+  private snoozePresetSettingsJson(): string {
+    const epoch: number = this.peerStateEpoch;
+    void epoch;
+    const all: Record<string, object> = {};
+    const activeId: string = this.activeEnv?.environmentId ?? '';
+    const activePresets = this.threadStore !== null ? this.threadStore.snoozePresets() : undefined;
+    if (activeId.length > 0 && activePresets !== undefined) {
+      all[activeId] = activePresets;
+    }
+    this.peerShells.forEach((peer: PeerShell, envId: string): void => {
+      const presets = peer.store.snoozePresets();
+      if (presets !== undefined) {
+        all[envId] = presets;
+      }
+    });
+    return JSON.stringify(all);
+  }
+
+  private savedEnvironmentLabel(environmentId: string): string {
+    for (let i: number = 0; i < this.savedEnvironments.length; i++) {
+      if (this.savedEnvironments[i].environmentId === environmentId) {
+        const saved: string = this.savedEnvironments[i].label.trim();
+        if (saved.length > 0) {
+          return saved;
+        }
+      }
+    }
+    return environmentId.substring(0, 8);
+  }
+
+  /** The chip names the environment the draft will start on, which the Environment picker can change. */
+  private draftEnvironmentLabel(): string {
+    if (!this.draftOnPeerEnvironment()) {
+      return this.environmentLabel();
+    }
+    const id: string = this.currentDraftEnvironmentId() ?? '';
+    const peer: PeerShell | undefined = this.peerShells.get(id);
+    const serverLabel: string = peer !== undefined ? peer.store.environmentLabel().trim() : '';
+    if (serverLabel.length > 0 && !looksLikeHostPort(serverLabel)) {
+      return serverLabel;
+    }
+    return this.savedEnvironmentLabel(id);
+  }
+
+  /** Enabled saved environments, pinned first (iOS NewTaskEnvironmentPickerRouteScreen pinned/other split). */
+  private folderNameOf(root: string): string {
+    const parts: string[] = root.replace(/\/+$/, '').split('/');
+    return parts.length > 0 ? parts[parts.length - 1] : '';
+  }
+
+  private environmentHostsDraftProject(environmentId: string, connected: boolean): boolean {
+    const base: string = this.folderNameOf(this.draftProjectRoot);
+    const title: string = this.draftProjectTitle;
+    if (this.draftProjectId.length === 0) {
+      return connected;
+    }
+    if (base.length === 0 && title.length === 0) {
+      return true;
+    }
+    const store: ThreadStore | null = this.peerShells.get(environmentId)?.store ?? null;
+    if (store === null) {
+      return false;
+    }
+    const projects: ProjectSummary[] = store.projects();
+    for (let i: number = 0; i < projects.length; i++) {
+      const project: ProjectSummary = projects[i];
+      if (base.length > 0 && this.folderNameOf(project.workspaceRoot) === base) {
+        return true;
+      }
+      if (title.length > 0 && project.title === title) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private draftEnvironmentOptions(): DraftEnvironmentOption[] {
+    const epoch: number = this.peerStateEpoch;
+    void epoch;
+    const activeId: string = this.activeEnv?.environmentId ?? '';
+    const pinned: DraftEnvironmentOption[] = [];
+    const other: DraftEnvironmentOption[] = [];
+    for (let i: number = 0; i < this.savedEnvironments.length; i++) {
+      const row: SavedEnvironmentSummary = this.savedEnvironments[i];
+      if (!this.isEnvironmentEnabled(row.environmentId)) {
+        continue;
+      }
+      const isActive: boolean = row.environmentId === activeId;
+      const connected: boolean = isActive ? this.phase === 'connected' : this.peerShells.has(row.environmentId);
+      // iOS environments (new-task-flow-provider.tsx:898-912): only environments that host the draft's
+      // repository/workspace are offered; a scratch draft offers connected environments.
+      if (!isActive && row.environmentId !== this.currentDraftEnvironmentId() &&
+        !this.environmentHostsDraftProject(row.environmentId, connected)) {
+        continue;
+      }
+      const option: DraftEnvironmentOption = {
+        environmentId: row.environmentId,
+        label: row.environmentId === activeId ? this.environmentLabel() : this.savedEnvironmentLabel(row.environmentId),
+        pinned: this.isEnvironmentPinned(row.environmentId),
+        connected: connected,
+        statusText: connected ? 'Connected' : 'Offline',
+      };
+      if (option.pinned) {
+        pinned.push(option);
+      } else {
+        other.push(option);
+      }
+    }
+    return pinned.concat(other);
+  }
+
+  /**
+   * iOS selectEnvironment (new-task-flow-provider.tsx:625-641): move the draft to the chosen environment's
+   * matching project (same workspace folder name, else same title, else its first project).
+   */
+  private async handleChooseDraftEnvironment(environmentId: string): Promise<void> {
+    this.environmentPickerVisible = false;
+    const currentId: string = this.currentDraftEnvironmentId() ?? '';
+    if (environmentId === currentId) {
+      return;
+    }
+    const target: ThreadStore | null = environmentId === (this.activeEnv?.environmentId ?? '')
+      ? this.threadStore
+      : (this.peerShells.get(environmentId)?.store ?? null);
+    if (target === null) {
+      this.errorMessage = 'That environment is not connected.';
+      return;
+    }
+    const projects: ProjectSummary[] = target.projects().filter((project: ProjectSummary): boolean =>
+      project.workspaceRoot.length > 0);
+    if (projects.length === 0) {
+      this.errorMessage = 'That environment has no project to start a thread in.';
+      return;
+    }
+    const match: ProjectSummary | null = matchProjectOnEnvironment(projects, this.draftProjectRoot,
+      this.draftProjectTitle) as ProjectSummary | null;
+    const chosen: ProjectSummary = match !== null ? match : projects[0];
+    this.draftEnvironmentId = environmentId;
+    this.errorMessage = '';
+    try {
+      await this.openDraftForProject(chosen.id, true);
+    } catch (caught) {
+      this.errorMessage = formatErrorMessage(caught as Object);
+    }
+  }
+
   private environmentLabel(): string {
     const env: PairedEnvironment | null = this.activeEnv;
     if (env === null) {
@@ -3445,7 +3709,7 @@ struct Index {
   }
 
   private async handleSelectNoProject(): Promise<void> {
-    const store: ThreadStore | null = this.threadStore;
+    const store: ThreadStore | null = this.draftStore();
     if (store === null) {
       this.errorMessage = 'Not connected to the server, cannot create a thread';
       return;
@@ -3461,7 +3725,7 @@ struct Index {
 
   /** The picker lists every project, including the scratch one once it exists. */
   private projectPickerProjects(): ProjectSummary[] {
-    const store: ThreadStore | null = this.threadStore;
+    const store: ThreadStore | null = this.draftStore();
     if (store === null) {
       return [];
     }
@@ -3482,7 +3746,7 @@ struct Index {
     if (this.draftSubmitting) {
       return;
     }
-    const store: ThreadStore | null = this.threadStore;
+    const store: ThreadStore | null = this.draftStore();
     if (store === null) {
       throw new Error('The thread store is not ready');
     }
@@ -3549,7 +3813,13 @@ struct Index {
       this.draftAttachments = [];
       this.draftInitialWorkspace = null;
       this.draftVisible = false;
-      await this.handleSelectThread(createdId);
+      const launchEnvironmentId: string = this.currentDraftEnvironmentId() ?? '';
+      if (launchEnvironmentId.length > 0 && launchEnvironmentId !== (this.activeEnv?.environmentId ?? '')) {
+        // The draft was switched to another environment: open the new thread there.
+        await this.openThreadInEnvironment(launchEnvironmentId, createdId);
+      } else {
+        await this.handleSelectThread(createdId);
+      }
       // The shell delta for a brand-new thread arrives later; seed the composer now.
       this.threadModelOptions = this.draftModelOptions;
       this.threadModelSelection = toSelectionPayload(selection);
@@ -3692,6 +3962,7 @@ struct Index {
     this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.archiveThread(threadId));
     this.showUndoBanner('archive', threadId, 'Thread archived');
     if (this.selectedThreadId === threadId) {
+      this.threadNavStack = [];
       this.leaveThread();
     }
   }
@@ -3699,6 +3970,7 @@ struct Index {
   private handleDeleteThreadAction(threadId: string): void {
     this.runThreadCommandFor(threadId, (store: ThreadStore): Promise<void> => store.deleteThread(threadId));
     if (this.selectedThreadId === threadId) {
+      this.threadNavStack = [];
       this.leaveThread();
     }
   }
@@ -4562,7 +4834,11 @@ struct Index {
               if (this.draftVisible) {
                 NewTaskDraft({
                   projectTitle: this.draftProjectTitle,
-                  environmentLabel: this.environmentLabel(),
+                  environmentLabel: this.draftEnvironmentLabel(),
+                  canChooseEnvironment: this.draftEnvironmentOptions().length > 1 && this.triageDraftEnvironmentId.length === 0,
+                  onChooseEnvironment: (): void => {
+                    this.environmentPickerVisible = true;
+                  },
                   modelOptions: this.draftModelOptions,
                   selectedModel: this.draftSelectionPayload(),
                   selectedModelLabel: this.draftModelLabel,
@@ -4583,8 +4859,7 @@ struct Index {
                   defaultStartFromOrigin: this.draftDefaultStartFromOrigin(),
                   workspaceLaunchSupported: this.triageDraftEnvironmentId.length === 0,
                   triageProjectLocked: this.triageDraftEnvironmentId.length > 0,
-                  resolveClient: (): RpcClient | null =>
-                    this.phase === 'connected' ? (this.webSocket?.client ?? null) : null,
+                  resolveClient: (): RpcClient | null => this.draftRpcClient(),
                   onWorkspaceSelectionChange: (selection: DraftWorkspaceSelection): void => {
                     this.handleDraftWorkspaceSelectionChanged(selection);
                   },
@@ -4654,6 +4929,21 @@ struct Index {
                   },
                 });
               }
+              if (this.environmentPickerVisible && this.draftVisible) {
+                NewTaskEnvironmentPicker({
+                  options: this.draftEnvironmentOptions(),
+                  selectedEnvironmentId: this.currentDraftEnvironmentId() ?? '',
+                  onSelectEnvironment: (environmentId: string): void => {
+                    void this.handleChooseDraftEnvironment(environmentId);
+                  },
+                  onTogglePinned: (environmentId: string, pinned: boolean): void => {
+                    this.handleSetEnvironmentPinned(environmentId, pinned);
+                  },
+                  onDismiss: (): void => {
+                    this.environmentPickerVisible = false;
+                  },
+                });
+              }
             }
             .width('100%')
             .height('100%');
@@ -4694,6 +4984,7 @@ struct Index {
               errorMessage: this.errorMessage,
               creating: this.creatingThread,
               fallbackHostLabel: this.environmentLabel(),
+                snoozePresetSettingsJson: this.snoozePresetSettingsJson(),
               savedEnvironments: this.savedEnvironments,
               activeEnvironmentId: this.activeEnv?.environmentId ?? '',
               onSelectSavedEnvironment: (environmentId: string): void => {
@@ -4848,7 +5139,7 @@ struct Index {
                   return summary !== null ? summary.title : '';
                 },
                 onOpenSubagentThread: (threadId: string): void => {
-                  void this.handleSelectThread(threadId);
+                  void this.openChildThread(threadId);
                 },
                 onSelectModel: (selection: object): void => {
                   this.handleThreadSelectModel(selection);
@@ -5040,6 +5331,7 @@ struct Index {
                 errorMessage: this.errorMessage,
                 creating: this.creatingThread,
                 fallbackHostLabel: this.environmentLabel(),
+                snoozePresetSettingsJson: this.snoozePresetSettingsJson(),
                 savedEnvironments: this.savedEnvironments,
                 activeEnvironmentId: this.activeEnv?.environmentId ?? '',
                 onSelectSavedEnvironment: (environmentId: string): void => {
@@ -5202,7 +5494,7 @@ struct Index {
                   return summary !== null ? summary.title : '';
                 },
                 onOpenSubagentThread: (threadId: string): void => {
-                  void this.handleSelectThread(threadId);
+                  void this.openChildThread(threadId);
                 },
                 onSelectModel: (selection: object): void => {
                   this.handleThreadSelectModel(selection);
@@ -5251,8 +5543,8 @@ struct Index {
                   this.threadViewBackHandler = handler;
                 },
                 onBack: (): void => {
-                  // Phone/folded: standalone detail page pops straight back to ThreadList.
-                  this.leaveThread();
+                  // Phone/folded: detail page pops to the thread underneath (child thread) or to ThreadList.
+                  this.leaveThreadOrReturnToParent();
                 },
                 onPickMedia: (): Promise<void> => this.handlePickAttachments('thread', 'media'),
                 onPickFiles: (): Promise<void> => this.handlePickAttachments('thread', 'files'),

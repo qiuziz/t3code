@@ -40,6 +40,7 @@ import {
   ThreadListEntry,
   ThreadListSectionKind,
   buildSnoozePresetOptions,
+  SnoozePresetSetting,
   buildThreadListEntries,
   collectFilterOptions,
 } from './components/ThreadListModel';
@@ -120,6 +121,8 @@ export struct ThreadList {
   @Prop @Watch('onPropsChanged') fallbackHostLabel: string = '';
   @Prop @Watch('onPropsChanged') savedEnvironments: SavedEnvironmentSummary[] = [];
   @Prop @Watch('onPropsChanged') activeEnvironmentId: string = '';
+  /** JSON map environmentId -> that environment's snoozePresets setting (server settings). */
+  @Prop snoozePresetSettingsJson: string = '';
   /** "environmentId=machineKind" lines from the server configs (iOS machineByEnvironmentId). */
   @Prop @Watch('onPropsChanged') environmentMachineKinds: string = '';
   onSelectSavedEnvironment: (environmentId: string) => void = (_environmentId: string): void => {};
@@ -488,12 +491,26 @@ export struct ThreadList {
     return !this.disconnected && this.threadSnoozeSupported && this.threadSwipeAuthorization !== 'read-only';
   }
 
+  private snoozePresetSettingsFor(thread: ThreadSummary): SnoozePresetSetting[] | undefined {
+    if (this.snoozePresetSettingsJson.length === 0) {
+      return undefined;
+    }
+    try {
+      const all: Record<string, SnoozePresetSetting[]> =
+        JSON.parse(this.snoozePresetSettingsJson) as Record<string, SnoozePresetSetting[]>;
+      const own: SnoozePresetSetting[] | undefined = all[thread.environmentId];
+      return Array.isArray(own) ? own : undefined;
+    } catch (_caught) {
+      return undefined;
+    }
+  }
+
   private openSnoozeSheet(thread: ThreadSummary): void {
     if (!this.canUseSnoozeAction()) {
       return;
     }
     this.actionTargetThread = thread;
-    this.snoozePresets = buildSnoozePresetOptions(Date.now());
+    this.snoozePresets = buildSnoozePresetOptions(Date.now(), this.snoozePresetSettingsFor(thread));
     this.snoozeCustomExpanded = false;
     this.customSnoozeDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
     this.actionSheetMode = 'snooze';

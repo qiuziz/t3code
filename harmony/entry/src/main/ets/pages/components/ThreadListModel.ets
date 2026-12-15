@@ -459,9 +459,9 @@ export function resolveThreadStatusBadge(status: ThreadListStatusKind): ThreadSt
     case 'request':
       return { kind: status, label: 'Request', color: IosTheme.FUCHSIA, showLabel: true };
     case 'working':
-      return { kind: status, label: '', color: IosTheme.SKY, showLabel: false };
+      return { kind: status, label: 'Working', color: IosTheme.SKY, showLabel: true };
     case 'waiting':
-      return { kind: status, label: '', color: IosTheme.FOREGROUND_TERTIARY, showLabel: false };
+      return { kind: status, label: 'Waiting', color: IosTheme.FOREGROUND_TERTIARY, showLabel: true };
     case 'failed':
       return { kind: status, label: 'Failed', color: IosTheme.DANGER_FG, showLabel: true };
     case 'limited':
@@ -613,7 +613,8 @@ export function resolveRowTrailingSlot(metadata: ThreadMetadata, nowMs: number):
       showBadge: false,
       badgeLabel: '',
       badgeColor: badge.color,
-      timeText: metadata.durationText,
+      // iOS ThreadRowStatus (thread-list-v2-items.tsx:185-190, 303-316): "Working"/"Waiting" then the timer.
+      timeText: metadata.durationText.length > 0 ? badge.label + ' ' + metadata.durationText : badge.label,
     };
   }
   return {
@@ -707,48 +708,148 @@ function shortWeekdayName(day: number): string {
   }
 }
 
+export interface SnoozePresetSetting {
+  kind: string;
+  minutes?: number;
+  day?: string;
+  time?: string;
+}
+
+/** iOS DEFAULT_SNOOZE_PRESETS (packages/contracts/src/settings.ts:148-154). */
+export const DEFAULT_SNOOZE_PRESETS: SnoozePresetSetting[] = [
+  { kind: 'after', minutes: 60 },
+  { kind: 'after', minutes: 180 },
+  { kind: 'at', day: 'today', time: '18:00' },
+  { kind: 'at', day: 'tomorrow', time: '09:00' },
+  { kind: 'at', day: 'monday', time: '09:00' },
+];
+
+const SNOOZE_WEEKDAYS: string[] = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const SNOOZE_WEEKDAY_LABELS: string[] = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function snoozeDurationLabel(minutes: number): string {
+  if (minutes % (24 * 60) === 0) {
+    const days: number = minutes / (24 * 60);
+    return days === 1 ? 'In 1 day' : 'In ' + days + ' days';
+  }
+  if (minutes % 60 === 0) {
+    const hours: number = minutes / 60;
+    return hours === 1 ? 'In 1 hour' : 'In ' + hours + ' hours';
+  }
+  return minutes === 1 ? 'In 1 minute' : 'In ' + minutes + ' minutes';
+}
+
 /**
- * Computes the four preset wake-up timestamps in ISO-8601 UTC (`toISOString()`).
+ * The snooze menu from the environment's snoozePresets setting (iOS resolveSnoozePresets,
+ * packages/client-runtime/src/state/threadSettled.ts:234-402): soonest first, one row per wake minute,
+ * then Indefinitely.
  */
-export function buildSnoozePresetOptions(nowMs: number = Date.now()): SnoozePresetOption[] {
-  const oneHourDate: Date = new Date(nowMs + 60 * 60 * 1000);
-  const threeHoursDate: Date = new Date(nowMs + 3 * 60 * 60 * 1000);
+export function buildSnoozePresetOptions(nowMs: number = Date.now(),
+  presets: SnoozePresetSetting[] | undefined = undefined): SnoozePresetOption[] {
+  const settings: SnoozePresetSetting[] = presets !== undefined && presets.length > 0 ? presets : DEFAULT_SNOOZE_PRESETS;
+  const now: Date = new Date(nowMs);
+  const out: SnoozePresetOption[] = [];
+  for (let i: number = 0; i < settings.length; i++) {
+    const setting: SnoozePresetSetting = settings[i];
+    let wake: Date;
+    let daysAhead: number = 0;
+    let id: string;
+    if (setting.kind === 'after') {
+      const minutes: number = setting.minutes ?? 0;
+      if (minutes <= 0) {
+        continue;
+      }
+      wake = new Date(nowMs + minutes * 60000);
+      id = 'after:' + minutes;
+    } else if (setting.kind === 'at') {
+      const time: string = setting.time ?? '';
+      const day: string = setting.day ?? '';
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+        continue;
+      }
+      if (day === 'today') {
+        daysAhead = 0;
+      } else if (day === 'tomorrow') {
+        daysAhead = 1;
+      } else {
+        const weekday: number = SNOOZE_WEEKDAYS.indexOf(day);
+        if (weekday < 0) {
+          continue;
+        }
+        daysAhead = (weekday - now.getDay() + 7) % 7 || 7;
+      }
+      wake = new Date(nowMs);
+      wake.setDate(wake.getDate() + daysAhead);
+      wake.setHours(Number(time.slice(0, 2)), Number(time.slice(3)), 0, 0);
+      if (wake.getTime() <= nowMs) {
+        continue;
+      }
+      id = 'at:' + day + ':' + time;
+    } else {
+      continue;
+    }
+    let label: string;
+    if (setting.kind === 'after') {
+      label = snoozeDurationLabel(setting.minutes ?? 0);
+    } else if (daysAhead === 0) {
+      const hour: number = Number((setting.time ?? '00:00').slice(0, 2));
+      label = hour < 12 ? 'This morning' : (hour < 17 ? 'This afternoon' : 'This evening');
+    } else if (daysAhead === 1) {
+      label = 'Tomorrow';
+    } else if (setting.day === 'monday') {
+      label = 'Next week';
+    } else if (setting.day === 'today' || setting.day === 'tomorrow') {
+      label = '';
+    } else {
+      const weekday: number = SNOOZE_WEEKDAYS.indexOf(setting.day ?? '');
+      label = (daysAhead === 7 ? 'Next ' : '') + SNOOZE_WEEKDAY_LABELS[weekday];
+    }
+    const labelNamesDay: boolean = setting.kind === 'at' && !(daysAhead > 1 && setting.day === 'monday');
+    const timeText: string = formatClockLabel(wake);
+    out.push({
+      id: id,
+      label: label,
+      whenLabel: labelNamesDay || wake.toDateString() === now.toDateString()
+        ? timeText
+        : shortWeekdayName(wake.getDay()) + ' ' + timeText,
+      snoozedUntil: wake.toISOString(),
+    });
+  }
+  out.sort((a: SnoozePresetOption, b: SnoozePresetOption): number =>
+    Math.floor(Date.parse(a.snoozedUntil) / 60000) - Math.floor(Date.parse(b.snoozedUntil) / 60000));
+  const seen: number[] = [];
+  const deduped: SnoozePresetOption[] = [];
+  for (let i: number = 0; i < out.length; i++) {
+    const minute: number = Math.floor(Date.parse(out[i].snoozedUntil) / 60000);
+    if (seen.indexOf(minute) < 0) {
+      seen.push(minute);
+      deduped.push(out[i]);
+    }
+  }
+  deduped.push({ id: 'indefinite', label: 'Indefinitely', whenLabel: '', snoozedUntil: '9999-12-31T23:59:59.000Z' });
+  return deduped;
+}
 
-  const tomorrowDate: Date = new Date(nowMs);
-  tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-  tomorrowDate.setHours(9, 0, 0, 0);
-
-  const nextWeekDate: Date = new Date(nowMs);
-  const daysUntilMonday: number = (1 - nextWeekDate.getDay() + 7) % 7 || 7;
-  nextWeekDate.setDate(nextWeekDate.getDate() + daysUntilMonday);
-  nextWeekDate.setHours(9, 0, 0, 0);
-
-  return [
-    {
-      id: 'after:60',
-      label: '1 hour',
-      whenLabel: formatClockLabel(oneHourDate),
-      snoozedUntil: oneHourDate.toISOString(),
-    },
-    {
-      id: 'after:180',
-      label: '3 hours',
-      whenLabel: formatClockLabel(threeHoursDate),
-      snoozedUntil: threeHoursDate.toISOString(),
-    },
-    {
-      id: 'at:tomorrow:09:00',
-      label: 'Tomorrow 9:00 AM',
-      whenLabel: `${shortWeekdayName(tomorrowDate.getDay())} 09:00`,
-      snoozedUntil: tomorrowDate.toISOString(),
-    },
-    {
-      id: 'at:monday:09:00',
-      label: 'Next week',
-      whenLabel: `${shortWeekdayName(nextWeekDate.getDay())} 09:00`,
-      snoozedUntil: nextWeekDate.toISOString(),
-    },
-  ];
+/**
+ * Time until a snoozed thread wakes, as the snoozed list row shows it (iOS snoozeWakeLabel,
+ * packages/client-runtime/src/state/threadSettled.ts:426-444): now / Nm / Nh / Nd, ∞ when indefinite.
+ */
+export function snoozeWakeLabel(snoozedUntil: string, nowMs: number = Date.now()): string {
+  const wakeMs: number = Date.parse(snoozedUntil);
+  if (!Number.isNaN(wakeMs) && wakeMs >= Date.parse('9999-12-31T23:59:59.000Z')) {
+    return '∞';
+  }
+  if (Number.isNaN(wakeMs) || wakeMs <= nowMs) {
+    return 'now';
+  }
+  const minutes: number = Math.max(1, Math.floor(wakeMs / 60000) - Math.floor(nowMs / 60000));
+  if (minutes < 60) {
+    return minutes + 'm';
+  }
+  if (minutes < 24 * 60) {
+    return Math.ceil(minutes / 60) + 'h';
+  }
+  return Math.ceil(minutes / (24 * 60)) + 'd';
 }
 
 /**
@@ -1417,7 +1518,9 @@ function isWorkingThread(item: ThreadWithMeta): boolean {
   if (hasPendingApprovals(thread) || hasPendingUserInput(thread)) {
     return false;
   }
-  const runtimeLive: boolean = WORKING_RUNTIME_STATUSES.indexOf(thread.runtimeStatus) >= 0;
+  // iOS isThreadWorking (threadInbox.ts:23-30): a runtime parked at idle (waiting on background work) is working.
+  const runtimeLive: boolean = WORKING_RUNTIME_STATUSES.indexOf(thread.runtimeStatus) >= 0 ||
+    thread.runtimeStatus === 'idle';
   const runLive: boolean =
     thread.activeRunId.length > 0 &&
     thread.activeRunId === thread.latestRunId &&

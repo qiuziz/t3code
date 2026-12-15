@@ -67,6 +67,8 @@ export interface ThreadSummary {
   lastErrorClass: string;
   runtimeStatus: string;
   blockedOnThreadWait: boolean;
+  /** iOS shellRuntime parkAtIdle (models.ts:296-300): awaited background work / subagents hold completion. */
+  backgroundWorkHoldsCompletion?: boolean;
   activeRunId: string;
   latestRunId: string;
   latestRunStatus: string;
@@ -817,6 +819,13 @@ interface UpdateHiddenSettingsRpcPayload {
   patch: ModelHiddenSettingsPatch;
 }
 
+interface SnoozePresetSettingWire {
+  kind?: string;
+  minutes?: number;
+  day?: string;
+  time?: string;
+}
+
 interface RawServerSettingsEntry {
   environmentIcon?: string | null;
   providerInstances?: Record<string, RawProviderInstanceEntry>;
@@ -830,6 +839,7 @@ interface RawServerSettingsEntry {
   defaultProjectScripts?: RawProjectScript[];
   projectScriptOverrides?: Record<string, RawProjectScript[] | null>;
   projectSettingsFolded?: boolean;
+  snoozePresets?: SnoozePresetSettingWire[];
 }
 
 interface RawServerConfigEntry {
@@ -1266,6 +1276,15 @@ function safeInt(value: number | null | undefined): number {
   return typeof value === 'number' ? value : 0;
 }
 
+/** iOS backgroundWorkHoldsCompletion (orchestrationV2PendingBackgroundWork.ts:102-127). */
+function backgroundTasksHoldCompletion(tasks: BackgroundWorkWire[] | undefined): boolean {
+  if (!Array.isArray(tasks)) {
+    return false;
+  }
+  return tasks.some((task: BackgroundWorkWire): boolean =>
+    task.awaited === true || task.kind === 'subagent' || task.kind === 'background_task');
+}
+
 function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShellProject>): ThreadSummary | null {
   if (typeof raw.id !== 'string' || raw.id.length === 0) {
     return null;
@@ -1280,8 +1299,9 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
   const latestRunId: string = safeString(raw.latestRunId);
   const interactionMode: string = safeString(raw.interactionMode);
   // Mirrors shellRuntime: a thread that never ran has no runtime to badge on.
-  const runtimeStatus: string =
-    latestRunId.length > 0 ? safeString(raw.activityRunStatus ?? raw.status) : '';
+  const holdsCompletion: boolean = status !== 'failed' && backgroundTasksHoldCompletion(raw.pendingBackgroundTasks);
+  const runtimeStatus: string = holdsCompletion ? 'idle'
+    : (latestRunId.length > 0 ? safeString(raw.activityRunStatus ?? raw.status) : '');
   const latestRunStatus: string = latestRunId.length > 0
     ? (status === 'idle' ? 'completed' : status)
     : '';
@@ -1318,6 +1338,7 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
     lastErrorClass: safeString(raw.lastErrorClass),
     runtimeStatus: runtimeStatus,
     blockedOnThreadWait: safeBool(raw.blockedOnThreadWait),
+    backgroundWorkHoldsCompletion: holdsCompletion,
     activeRunId: safeString(raw.activeRunId),
     latestRunId: latestRunId,
     latestRunStatus: latestRunStatus,
@@ -3282,6 +3303,9 @@ export class ThreadStore {
   private modelOptionsCache: ModelOption[] = [];
   private modelOptionsLoaded: boolean = false;
   private modelOptionsSettings: RawServerSettingsEntry | undefined = undefined;
+  /** Server setting snoozePresets (iOS reads it per environment); undefined until getConfig answers. */
+  private snoozePresetSettings: SnoozePresetSettingWire[] | undefined = undefined;
+  private snoozePresetsEpoch: number = 0;
   private serverEnvironmentLabel: string = '';
   private serverMachineKind: string = '';
   private slashMenuCache: ProviderSlashMenuItem[] = [];
@@ -3329,6 +3353,8 @@ export class ThreadStore {
    * bounded snapshot, so the older rows are put back in front of it when they overlap.
    */
   private carriedOlderHistory: CarriedOlderHistory | null = null;
+  /** Older history of threads left underneath a pushed child thread, restored when back returns to them. */
+  private stashedOlderHistory: Map<string, CarriedOlderHistory> = new Map<string, CarriedOlderHistory>();
 
   private readonly notificationEnvironmentId: string;
 
@@ -3738,6 +3764,24 @@ export class ThreadStore {
     this.threadsChangedHandlers.push(handler);
   }
 
+  private stashHistoryOnSwitch: boolean = false;
+
+  /** The next thread switch keeps the current thread's loaded history for when back returns to it. */
+  keepHistoryForReturn(): void {
+    this.stashHistoryOnSwitch = true;
+  }
+
+  private snapshotOlderHistory(): CarriedOlderHistory {
+    const rows: ThreadMessage[] = [];
+    for (let i: number = 0; i < this.messageOrder.length; i++) {
+      const row: ThreadMessage | undefined = this.messageMap.get(this.messageOrder[i]);
+      if (row !== undefined && !row.pending && this.optimisticUserIds.indexOf(row.id) < 0) {
+        rows.push(row);
+      }
+    }
+    return { rows: rows, cursor: this.historyCursorValue, hasMore: this.hasMoreHistoryValue };
+  }
+
   async openThread(threadId: string): Promise<void> {
     if (this.closed) {
       throw new Error('The thread store is closed');
@@ -3749,6 +3793,11 @@ export class ThreadStore {
       this.threadSubscription = null;
     }
     const previousThreadId: string | null = this.activeThreadId;
+    if (previousThreadId !== null && previousThreadId !== threadId && this.olderHistoryLoaded &&
+      this.stashHistoryOnSwitch) {
+      this.stashedOlderHistory.set(previousThreadId, this.snapshotOlderHistory());
+    }
+    this.stashHistoryOnSwitch = false;
     this.activeThreadId = threadId;
     this.activeThreadWorktreePath = null;
     const shellSummary: ThreadSummary | undefined = this.threadMap.get(threadId);
@@ -3767,6 +3816,14 @@ export class ThreadStore {
         }
       }
       this.carriedOlderHistory = { rows: rows, cursor: this.historyCursorValue, hasMore: this.hasMoreHistoryValue };
+    }
+    this.olderHistoryLoaded = false;
+    const stashed: CarriedOlderHistory | undefined = this.stashedOlderHistory.get(threadId);
+    if (stashed !== undefined) {
+      this.stashedOlderHistory.delete(threadId);
+      if (this.carriedOlderHistory === null) {
+        this.carriedOlderHistory = stashed;
+      }
     }
     this.olderHistoryLoaded = false;
     this.messageMap.clear();
@@ -4212,6 +4269,7 @@ export class ThreadStore {
     this.slashMenuCache = buildSlashMenuItems(config);
     this.slashMenuConfig = config;
     this.modelOptionsSettings = config.settings;
+    this.noteSnoozePresets(config.settings);
     this.serverDefaultThreadEnvMode = normalizeThreadEnvMode(
       config.settings !== undefined ? config.settings.defaultThreadEnvMode : undefined,
     );
@@ -4261,6 +4319,7 @@ export class ThreadStore {
       return;
     }
     const config: RawServerConfigEntry = raw as RawServerConfigEntry;
+    this.noteSnoozePresets(config.settings);
     const label: string = config.environment !== undefined ? trimmedText(config.environment.label) : '';
     if (label.length > 0) {
       this.serverEnvironmentLabel = label;
@@ -4269,6 +4328,18 @@ export class ThreadStore {
     const machine: string = typeof config.environment?.platform?.machine === 'string'
       ? config.environment.platform.machine : '';
     this.serverMachineKind = icon.length > 0 ? icon : machine;
+  }
+
+  private noteSnoozePresets(settings: RawServerSettingsEntry | undefined): void {
+    if (settings !== undefined && Array.isArray(settings.snoozePresets)) {
+      this.snoozePresetSettings = settings.snoozePresets;
+      this.snoozePresetsEpoch += 1;
+      this.emitThreadsChanged();
+    }
+  }
+
+  snoozePresets(): SnoozePresetSettingWire[] | undefined {
+    return this.snoozePresetSettings;
   }
 
   /** EnvironmentMachineKind from getConfig; "server" until the config arrives, like iOS. */

@@ -122,6 +122,9 @@ export struct NewTaskDraft {
   resolveClient: () => RpcClient | null = (): RpcClient | null => null;
 
   onSelectProject: () => void = (): void => {};
+  /** iOS DraftEnvironmentControl onChooseEnvironment (NewTaskDraftScreen.tsx:775-781). */
+  onChooseEnvironment: () => void = (): void => {};
+  @Prop canChooseEnvironment: boolean = false;
   onBrowseWorkspace: () => void = (): void => {};
   onSelectModel: (selection: ModelSelectionPayload) => void =
     (_selection: ModelSelectionPayload): void => {};
@@ -635,7 +638,12 @@ export struct NewTaskDraft {
       .backgroundColor(IosTheme.SUBTLE_BG)
       .border({ width: 1, color: IosTheme.BORDER })
       .alignItems(VerticalAlign.Center)
-      .accessibilityText(`Environment ${this.environmentLabel}`);
+      .accessibilityText(`Environment ${this.environmentLabel}`)
+      .onClick((): void => {
+        if (this.canChooseEnvironment) {
+          this.onChooseEnvironment();
+        }
+      });
     }
   }
 

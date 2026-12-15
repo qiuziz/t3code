@@ -32,6 +32,7 @@ export class NativeIcons {
 
   static readonly PIN: string = 'pin'; // pin.fill
   static readonly CLOCK: string = 'clock'; // clock
+  static readonly ALARM: string = 'alarm'; // alarm
   static readonly REFRESH: string = 'refresh'; // arrow.clockwise
   static readonly LINK: string = 'link'; // link
   static readonly BELL: string = 'bell'; // bell
@@ -117,6 +118,8 @@ export struct NativeIcon {
         return $r('sys.symbol.pin');
       case NativeIcons.CLOCK:
         return $r('sys.symbol.clock');
+      case NativeIcons.ALARM:
+        return $r('sys.symbol.alarm');
       case NativeIcons.REFRESH:
         return $r('sys.symbol.arrow_clockwise');
       case NativeIcons.LINK:

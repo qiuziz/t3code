@@ -11,6 +11,7 @@ import {
   ThreadStatusBadge,
   formatProjectInitial,
   formatRelativeTimeLabel,
+  snoozeWakeLabel,
   resolveAvatarBgColor,
   resolveAvatarTextColor,
   resolveProviderBadgeColor,
@@ -549,6 +550,10 @@ export struct ThreadListRowCard {
   }
 
   private timeText(): string {
+    // iOS snoozed rows show the time until wake, not last activity (threadListV2.ts:562-565, 513-519).
+    if (this.metadata !== null && this.metadata.isSnoozed && this.metadata.snoozedUntil.length > 0) {
+      return snoozeWakeLabel(this.metadata.snoozedUntil);
+    }
     const activityAt: string = this.metadata !== null ? this.metadata.activityAt : '';
     return formatRelativeTimeLabel(activityAt);
   }
@@ -641,9 +646,12 @@ export struct ThreadListRowCard {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1);
 
+        if (this.isSnoozed()) {
+          NativeIcon({ name: NativeIcons.ALARM, glyphSize: 12, color: IosTheme.SKY });
+        }
         Text(this.timeText())
           .fontSize(13)
-          .fontColor(this.mutedColor());
+          .fontColor(this.isSnoozed() ? IosTheme.SKY : this.mutedColor());
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
