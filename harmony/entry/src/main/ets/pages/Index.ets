@@ -4789,6 +4789,10 @@ struct Index {
                   this.resolveAttachmentUrl(attachment),
                 resolveMarkdownMediaUrl: (target: string, isVideo: boolean): Promise<string | null> =>
                   this.resolveMarkdownMediaUrl(target, isVideo),
+                resolveThreadTitle: (threadId: string): string => {
+                  const summary: ThreadSummary | null = this.findThreadSummary(this.threads, threadId);
+                  return summary !== null ? summary.title : '';
+                },
                 onOpenSubagentThread: (threadId: string): void => {
                   void this.handleSelectThread(threadId);
                 },
@@ -5137,6 +5141,10 @@ struct Index {
                   this.resolveAttachmentUrl(attachment),
                 resolveMarkdownMediaUrl: (target: string, isVideo: boolean): Promise<string | null> =>
                   this.resolveMarkdownMediaUrl(target, isVideo),
+                resolveThreadTitle: (threadId: string): string => {
+                  const summary: ThreadSummary | null = this.findThreadSummary(this.threads, threadId);
+                  return summary !== null ? summary.title : '';
+                },
                 onOpenSubagentThread: (threadId: string): void => {
                   void this.handleSelectThread(threadId);
                 },

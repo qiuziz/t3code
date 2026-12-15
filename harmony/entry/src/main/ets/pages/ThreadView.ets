@@ -89,6 +89,7 @@ import {
   ThreadTimelineOptions,
   ThreadContextDivider,
   ThreadNotificationRow,
+  ProposedPlanCard,
   ThreadSubagentCard,
   ThreadSubagentGroupCard,
   ViewedImagesGrid,
@@ -312,6 +313,8 @@ export struct ThreadView {
   resolveMarkdownMediaUrl: MarkdownMediaUrlResolver | null = null;
   /** Opens a nested subagent child thread (iOS SubagentRow). */
   onOpenSubagentThread: ((threadId: string) => void) | null = null;
+  /** Thread title by id; an agent message names its sender thread (iOS ThreadFeed.tsx:1777-1781). */
+  resolveThreadTitle: ((threadId: string) => string) | null = null;
   registerBackHandler: (handler: (() => boolean) | null) => void =
     (_handler: (() => boolean) | null): void => {};
   onSendMessage: (text: string) => Promise<void> = async (_text: string): Promise<void> => {};
@@ -2224,6 +2227,18 @@ export struct ThreadView {
                           onOpenThreadRef: (targetThreadId: string): void => {
                             this.openSubagentThread(targetThreadId);
                           },
+                          resolveThreadTitle: this.resolveThreadTitle,
+                          resolveMediaUrl: this.resolveMarkdownMediaUrl,
+                          onPreviewImage: (url: string, title: string): void => {
+                            this.previewImageTitle = title;
+                            this.previewImageUrl = url;
+                          },
+                          onOpenLink: (url: string): void => {
+                            this.handleOpenLink(url);
+                          },
+                          onOpenFile: (path: string): void => {
+                            this.handleOpenFileLink(path);
+                          },
                         });
                       } else if (row.kind === 'system') {
                         SystemMessageView({ message: row.message });
@@ -2232,6 +2247,10 @@ export struct ThreadView {
                           message: row.message,
                           showTimestamp: row.showTimestamp,
                           onFork: row.showTimestamp ? this.forkHandler(row.message) : null,
+                          resolveAttachmentUrl: this.resolveAttachmentUrl,
+                          onOpenAttachment: (attachment: ThreadAttachment): void => {
+                            this.openAttachmentPreview(attachment);
+                          },
                           resolveMediaUrl: this.resolveMarkdownMediaUrl,
                           onPreviewImage: (url: string, title: string): void => {
                             this.previewImageTitle = title;
@@ -2264,6 +2283,33 @@ export struct ThreadView {
                           onToggle: (): void => {
                             this.toggleWorkGroup(row.runKey, row.expanded);
                           },
+                        });
+                      } else if (row.kind === 'plan') {
+                        ProposedPlanCard({
+                          markdown: row.message !== null ? row.message.text : '',
+                          resolveMediaUrl: this.resolveMarkdownMediaUrl,
+                          onPreviewImage: (url: string, title: string): void => {
+                            this.previewImageTitle = title;
+                            this.previewImageUrl = url;
+                          },
+                          onOpenLink: (url: string): void => {
+                            this.handleOpenLink(url);
+                          },
+                          onOpenFile: (path: string): void => {
+                            this.handleOpenFileLink(path);
+                          },
+                        });
+                      } else if (row.kind === 'question') {
+                        ThreadWorkRow({
+                          message: row.message,
+                          label: row.label,
+                          detail: this.expandedWorkRowIds.indexOf(row.id) >= 0 ? row.detail : '',
+                          expanded: this.expandedWorkRowIds.indexOf(row.id) >= 0,
+                          pending: false,
+                          onToggle: (): void => {
+                            this.toggleWorkRow(row.id, this.expandedWorkRowIds.indexOf(row.id) >= 0);
+                          },
+                          onOpenCommandTerminal: null,
                         });
                       } else if (row.kind === 'notification') {
                         ThreadNotificationRow({

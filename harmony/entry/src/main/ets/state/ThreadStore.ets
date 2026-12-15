@@ -265,6 +265,8 @@ export interface ThreadMessage {
   delivery?: string;
   /** user_message context.records, as the wire sent them (composer quotes and mentions). */
   contextRecords?: object[];
+  /** user_input_request carried a questionAnswer: iOS shows it as a standalone row (threadFeed.ts:1245-1249). */
+  questionAnswered?: boolean;
   /** notification.source.kind (`subagent`, `command`, ...). */
   notificationSource?: string;
   /** Child thread a subagent notification opens. */
@@ -937,6 +939,8 @@ interface RawTurnItem {
   appName?: string;
   options?: RawApprovalOption[];
   questions?: RawUserInputQuestion[];
+  /** user_input_request answer (UserInputAttachmentAnswerPayload), contracts orchestrationV2.ts:2183. */
+  questionAnswer?: RawQuestionAnswer;
   responseMode?: string;
   nodeId?: string | null;
   attachments?: object[];
@@ -1003,6 +1007,13 @@ interface RawUserInputQuestion {
   allowCustomAnswer?: boolean;
   initialAnswer?: string;
   required?: boolean;
+}
+
+/** contracts providerPolicy.ts:103-108 UserInputAttachmentAnswerPayload. */
+interface RawQuestionAnswer {
+  requestId?: string;
+  questionTextById?: Record<string, string>;
+  answers?: Record<string, Object>;
 }
 
 interface RawUserInputOption {
@@ -1750,6 +1761,55 @@ function sentMessageFromTool(toolName: string, output: Object | undefined): stri
   return sent;
 }
 
+/**
+ * iOS getQuestionAnswerText / QuestionAnswerHistory (client-runtime work-log/userInput.ts:22-40):
+ * each question with its answer; an option value shows as its label.
+ */
+function questionAnswerText(value: Object | undefined, question: RawUserInputQuestion | undefined): string {
+  if (value === undefined || value === null) {
+    return '';
+  }
+  if (typeof value === 'string') {
+    const options: RawUserInputOption[] = question !== undefined && question.options !== undefined ? question.options : [];
+    for (let i: number = 0; i < options.length; i++) {
+      if (options[i].value === value && typeof options[i].label === 'string') {
+        return options[i].label as string;
+      }
+    }
+    return value as string;
+  }
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    const list: Object[] = value as Object[];
+    for (let i: number = 0; i < list.length; i++) {
+      const text: string = questionAnswerText(list[i], question);
+      if (text.length > 0) {
+        parts.push(text);
+      }
+    }
+    return parts.join(', ');
+  }
+  const nested: Record<string, Object> = value as Record<string, Object>;
+  return questionAnswerText(nested['answers'], question);
+}
+
+function questionAnswerDetail(rawItem: RawTurnItem): string {
+  const answer: RawQuestionAnswer | undefined = rawItem.questionAnswer;
+  const questions: RawUserInputQuestion[] = rawItem.questions !== undefined ? rawItem.questions : [];
+  const lines: string[] = [];
+  for (let i: number = 0; i < questions.length; i++) {
+    const q: RawUserInputQuestion = questions[i];
+    const id: string = typeof q.id === 'string' ? q.id : '';
+    const text: string = typeof q.question === 'string' ? q.question : '';
+    const answers: Record<string, Object> | undefined = answer !== undefined ? answer.answers : undefined;
+    const reply: string = answers !== undefined && id.length > 0 ? questionAnswerText(answers[id], q) : '';
+    if (text.length > 0) {
+      lines.push(reply.length > 0 ? text + '\n' + reply : text);
+    }
+  }
+  return lines.join('\n\n');
+}
+
 function createWorkMessage(
   rawItem: RawTurnItem,
   itemType: string,
@@ -1862,6 +1922,11 @@ function extractTurnItemAsMessage(
     if (typeof rawItem.delivery === 'string' && rawItem.delivery.length > 0) {
       message.delivery = rawItem.delivery;
     }
+    // contracts orchestrationV2.ts:2153; iOS MessageAttachmentList (ThreadFeed.tsx:2870-2875).
+    const assistantAttachments: ThreadAttachment[] = toThreadAttachments(rawItem.attachments);
+    if (assistantAttachments.length > 0) {
+      message.attachments = assistantAttachments;
+    }
     return message;
   }
   if (itemType === 'proposed_plan') {
@@ -1870,14 +1935,20 @@ function extractTurnItemAsMessage(
     if (id.length === 0 || markdown.length === 0) {
       return null;
     }
-    return {
+    // iOS: a prominent row rendered as ProposedPlanCard (threadFeed.ts:518-528; thread-work-log.tsx:547-557).
+    const plan: ThreadMessage = {
       id: id,
       role: 'assistant',
       text: markdown,
       createdAt: createdAt,
       updatedAt: updatedAt,
       pending: rawItem.streaming === true,
+      itemType: 'proposed_plan',
     };
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      plan.runId = rawItem.runId;
+    }
+    return plan;
   }
   if (itemType === 'error') {
     const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
@@ -2001,6 +2072,31 @@ function extractTurnItemAsMessage(
     }
     if (typeof rawItem.threadId === 'string' && rawItem.threadId.length > 0) {
       message.sourceThreadId = rawItem.threadId;
+    }
+    attachRunInfo(message, runMap);
+    return message;
+  }
+  if (itemType === 'approval_request' || itemType === 'user_input_request') {
+    // iOS: tool-like work rows "Approval requested" / "Input requested" (threadFeed.ts:505-515, 709-712);
+    // approval detail is the prompt (threadFeed.ts:893-899).
+    if (typeof rawItem.id !== 'string' || rawItem.id.length === 0) {
+      return null;
+    }
+    const isApproval: boolean = itemType === 'approval_request';
+    const detail: string = isApproval
+      ? (typeof rawItem.prompt === 'string' ? rawItem.prompt : '')
+      : questionAnswerDetail(rawItem);
+    const message: ThreadMessage = createWorkMessage(
+      rawItem,
+      itemType,
+      isApproval ? 'Approval requested' : 'Input requested',
+      createdAt,
+      updatedAt,
+      detail,
+    );
+    if (!isApproval && rawItem.questionAnswer !== undefined) {
+      message.questionAnswered = true;
+      message.pending = false;
     }
     attachRunInfo(message, runMap);
     return message;

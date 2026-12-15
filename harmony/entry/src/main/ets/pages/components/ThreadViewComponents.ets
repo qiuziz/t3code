@@ -1228,6 +1228,12 @@ function buildSegmentEntries(segment: ThreadMessage[]): SegmentEntry[] {
       }
     } else if (itemType === 'notification') {
       entries.push(segmentEntry('notification', [item]));
+    } else if (itemType === 'proposed_plan') {
+      // iOS itemIsProminent (threadFeed.ts:518-528): the plan stands alone as a card.
+      entries.push(segmentEntry('plan', [item]));
+    } else if (itemType === 'user_input_request' && item.questionAnswered === true) {
+      // iOS isStandaloneActivity (threadFeed.ts:1245-1249): an answered question is its own row.
+      entries.push(segmentEntry('question', [item]));
     } else if (itemType === 'sent-message') {
       entries.push(segmentEntry('sent-message', [item]));
     } else if (isHtmlRenderMessage(item)) {
@@ -1278,8 +1284,9 @@ function isLiveSubagentGroup(entry: SegmentEntry): boolean {
 
 /** iOS staysOutOfFold, for the entry kinds Harmony presents. */
 function staysOutOfFold(entry: SegmentEntry): boolean {
+  // plan / question: iOS keeps prominent rows and answered questions out of the fold (threadFeed.ts:1860-1866).
   return entry.kind === 'html-render' || entry.kind === 'mcp-app' || entry.kind === 'sent-message' ||
-    entry.kind === 'notification' || (entry.kind === 'subagents' && isLiveSubagentGroup(entry));
+    entry.kind === 'notification' || entry.kind === 'plan' || entry.kind === 'question' || (entry.kind === 'subagents' && isLiveSubagentGroup(entry));
 }
 
 function isFoldableTrailingEntry(entry: SegmentEntry): boolean {
@@ -1406,6 +1413,25 @@ function pushViewedImagesRow(rows: ThreadTimelineItem[], images: string[], runKe
 
 function pushStandaloneRow(rows: ThreadTimelineItem[], entry: SegmentEntry, runKey: string): void {
   const message: ThreadMessage = entry.messages[0];
+  if (entry.kind === 'plan' || entry.kind === 'question') {
+    const detail: string = entry.kind === 'question' && message.detail !== undefined ? message.detail : '';
+    rows.push({
+      id: `${entry.kind}:${message.id}`,
+      kind: entry.kind,
+      message: message,
+      label: entry.kind === 'plan' ? '' : message.text,
+      detail: detail,
+      expanded: false,
+      pending: message.pending,
+      runKey: runKey,
+      revision: `${entry.kind}|${message.text.length}|${detail.length}|${message.pending ? '1' : '0'}`,
+      thought: '',
+      hasFailure: false,
+      shimmer: false,
+      showTimestamp: false,
+    });
+    return;
+  }
   if (entry.kind === 'notification') {
     const child: string = message.notificationChildThreadId !== undefined ? message.notificationChildThreadId : '';
     const detail: string = message.detail !== undefined ? message.detail : '';
@@ -1943,6 +1969,12 @@ struct MarkdownMediaCard {
 @Component
 export struct MarkdownMessageContent {
   @Prop text: string = '';
+  /** Body text colour; user bubbles pass their own foreground (iOS userMessage markdown styles). */
+  @Prop textColor: string = IosTheme.FOREGROUND;
+  @Prop bodyFontSize: number = 15;
+  @Prop bodyLineHeight: number = 22;
+  /** Size to the text instead of the row, so a short user bubble hugs its words (iOS wideMarkdownBlocks.ts:82-102). */
+  @Prop fitContent: boolean = false;
   resolveMediaUrl: MarkdownMediaUrlResolver | null = null;
   onPreviewImage: ((url: string, title: string) => void) | null = null;
   onOpenLink: ((url: string) => void) | null = null;
@@ -2003,7 +2035,7 @@ export struct MarkdownMessageContent {
     }
     .lineHeight(lineHeight)
     .copyOption(CopyOptions.LocalDevice)
-    .width('100%');
+    .width(this.fitContent ? 'auto' : '100%');
   }
 
   /** Fixed per-column widths so every row lines up; content wider than the screen scrolls. */
@@ -2166,7 +2198,7 @@ export struct MarkdownMessageContent {
               block.text,
               block.level === 1 ? 19 : (block.level === 2 ? 17 : 15),
               block.level === 1 ? 26 : (block.level === 2 ? 24 : 22),
-              IosTheme.FOREGROUND,
+              this.textColor,
               true,
             );
           } else if (block.kind === 'blockquote') {
@@ -2197,15 +2229,16 @@ export struct MarkdownMessageContent {
               ForEach(
                 block.items,
                 (itemText: string) => {
-                  this.InlineText(itemText, 15, 22, IosTheme.FOREGROUND, false);
+                  this.InlineText(itemText, this.bodyFontSize, this.bodyLineHeight, this.textColor, false);
                 },
                 (itemText: string, index: number): string => `${index}:${itemText}`,
               );
             }
-            .width('100%')
+            .width(this.fitContent ? 'auto' : '100%')
+            .alignItems(HorizontalAlign.Start)
             .padding({ left: 8 });
           } else {
-            this.InlineText(block.text, 15, 22, IosTheme.FOREGROUND, false);
+            this.InlineText(block.text, this.bodyFontSize, this.bodyLineHeight, this.textColor, false);
           }
         },
         (block: MarkdownBlock, index: number): string =>
@@ -2213,7 +2246,7 @@ export struct MarkdownMessageContent {
           `${block.headers.join(',')}:${this.tableRowsKey(block)}`,
       );
     }
-    .width('100%')
+    .width(this.fitContent ? 'auto' : '100%')
     .alignItems(HorizontalAlign.Start);
   }
 }
@@ -2445,14 +2478,47 @@ function attributionPillLabel(attribution: string): string {
   return 'Agent';
 }
 
+/**
+ * iOS fold summary (ThreadFeed.tsx:2640-2646): the first non-empty line, with context
+ * references and file links shown as their labels; the row ellipsizes it to one line.
+ */
 function attributionSummary(text: string): string {
-  const trimmed: string = text.trim();
-  if (trimmed.length === 0) {
-    return '';
+  const plain: string = text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+  const lines: string[] = plain.split(/\r?\n/);
+  for (let i: number = 0; i < lines.length; i++) {
+    if (lines[i].trim().length > 0) {
+      return lines[i].trim();
+    }
   }
-  const lineBreak: number = trimmed.indexOf('\n');
-  const first: string = lineBreak >= 0 ? trimmed.substring(0, lineBreak) : trimmed;
-  return first.length > 48 ? `${first.substring(0, 48)}…` : first;
+  return '';
+}
+
+/** iOS hasWideMarkdownBlock with iOS options (ThreadFeed.tsx:417-421; wideMarkdownBlocks.ts:82-102). */
+function hasWideUserMarkdown(blocks: MarkdownBlock[]): boolean {
+  for (let i: number = 0; i < blocks.length; i++) {
+    const kind: string = blocks[i].kind;
+    if (kind === 'code' || kind === 'table' || kind === 'blockquote') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when the text has no Markdown structure, so it can stay one plain Text. */
+function isPlainUserText(blocks: MarkdownBlock[]): boolean {
+  for (let i: number = 0; i < blocks.length; i++) {
+    if (blocks[i].kind !== 'paragraph') {
+      return false;
+    }
+    const spans: MarkdownInlineSpan[] = parseInlineSpans(blocks[i].text);
+    for (let k: number = 0; k < spans.length; k++) {
+      const span: MarkdownInlineSpan = spans[k];
+      if (span.isCode || span.isBold || span.isFileLink || span.isExternalLink || span.isStrike === true) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 const USER_BUBBLE_WIDTH_FRACTION: number = 0.85;
@@ -2864,6 +2930,12 @@ export struct UserMessageBubble {
   /** Opens one attachment in the preview layer. */
   onOpenAttachment: ((attachment: ThreadAttachment) => void) | null = null;
   onOpenThreadRef: ((threadId: string) => void) | null = null;
+  /** Thread title by id, for an agent message's sender (iOS AgentMessageFoldHeader, ThreadFeed.tsx:1777-1781). */
+  resolveThreadTitle: ((threadId: string) => string) | null = null;
+  resolveMediaUrl: MarkdownMediaUrlResolver | null = null;
+  onPreviewImage: ((url: string, title: string) => void) | null = null;
+  onOpenLink: ((url: string) => void) | null = null;
+  onOpenFile: ((path: string) => void) | null = null;
   @State private attributionExpanded: boolean = false;
   @State private rowWidth: number = 0;
 
@@ -3010,109 +3082,185 @@ export struct UserMessageBubble {
     }
   }
 
+  /** iOS folds agent prompts (ThreadFeed.tsx:2509) and automation prompts (ThreadFeed.tsx:2483); t3code stays a bubble. */
+  private isFolded(): boolean {
+    const attribution: string = this.presentation().attribution;
+    return attribution === 'agent' || attribution === 'automation';
+  }
+
+  private senderThreadId(): string {
+    return this.message !== null && this.message.senderThreadId !== undefined ? this.message.senderThreadId.trim() : '';
+  }
+
+  /** iOS: sender thread title, else "Agent" (ThreadFeed.tsx:1781). */
+  private foldLabel(): string {
+    const attribution: string = this.presentation().attribution;
+    if (attribution === 'agent') {
+      const sender: string = this.senderThreadId();
+      const resolve = this.resolveThreadTitle;
+      const title: string = sender.length > 0 && resolve !== null ? resolve(sender).trim() : '';
+      return title.length > 0 ? title : 'Agent';
+    }
+    return attributionPillLabel(attribution);
+  }
+
+  private hasQuotedText(): boolean {
+    const text: string = this.messageText();
+    return text.indexOf('t3-citation://') >= 0 || text.indexOf('t3-context://') >= 0 || text.indexOf('t3://') >= 0 ||
+      text.trim().startsWith('>') ||
+      (this.message !== null && this.message.contextRecords !== undefined && this.message.contextRecords.length > 0 &&
+        text.indexOf('](t3') >= 0);
+  }
+
+  private hasBubble(): boolean {
+    return this.isFolded() || this.messageText().length > 0 || this.fileAttachments().length > 0 || this.isPending();
+  }
+
+  /** iOS UserMessageMarkdownContent: Markdown with soft breaks kept (ThreadFeed.tsx:3139-3160). */
+  @Builder
+  private BodyText(color: string) {
+    if (this.hasQuotedText()) {
+      UserBubbleQuotedText({
+        rawText: this.messageText(),
+        recordsKey: this.recordsKey(),
+        records: this.message !== null && this.message.contextRecords !== undefined
+          ? this.message.contextRecords : [],
+        maxWidth: this.messageBodyMaxWidth(),
+        onOpenThreadRef: this.onOpenThreadRef,
+      });
+    } else if (isPlainUserText(parseMarkdownBlocks(this.messageText()))) {
+      Text(this.messageText())
+        .fontSize(16)
+        .lineHeight(22)
+        .fontColor(color)
+        .wordBreak(WordBreak.BREAK_WORD)
+        .constraintSize({ maxWidth: this.messageBodyMaxWidth() });
+    } else if (hasWideUserMarkdown(parseMarkdownBlocks(this.messageText()))) {
+      // iOS gives a bubble with a wide block a definite width (ThreadFeed.tsx:2435, 2627-2633).
+      Column() {
+        MarkdownMessageContent({
+          text: this.messageText(),
+          textColor: color,
+          bodyFontSize: 16,
+          bodyLineHeight: 22,
+          resolveMediaUrl: this.resolveMediaUrl,
+          onPreviewImage: this.onPreviewImage,
+          onOpenLink: this.onOpenLink,
+          onOpenFile: this.onOpenFile,
+        });
+      }
+      .width(this.messageBodyMaxWidth());
+    } else {
+      Column() {
+        MarkdownMessageContent({
+          text: this.messageText(),
+          textColor: color,
+          bodyFontSize: 16,
+          bodyLineHeight: 22,
+          fitContent: true,
+          resolveMediaUrl: this.resolveMediaUrl,
+          onPreviewImage: this.onPreviewImage,
+          onOpenLink: this.onOpenLink,
+          onOpenFile: this.onOpenFile,
+        });
+      }
+      .constraintSize({ maxWidth: this.messageBodyMaxWidth() })
+      .alignItems(HorizontalAlign.Start);
+    }
+  }
+
+  @Builder
+  private FileCards() {
+    Column({ space: 4 }) {
+      ForEach(this.fileAttachments(), (item: ThreadAttachment) => {
+        MessageAttachmentFileCard({
+          attachment: item,
+          onOpenAttachment: this.onOpenAttachment,
+        });
+      }, (item: ThreadAttachment, index: number): string => `${index}:${item.id}:${item.name}`);
+    }
+    .width(this.isFolded() ? '100%' : ATTACHMENT_CARD_WIDTH);
+  }
+
   build() {
     Column({ space: 4 }) {
+      if (this.presentation().attribution === 't3code') {
+        // iOS ThreadFeed.tsx:2568-2572.
+        Text('Sent by T3 Code')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .opacity(0.6)
+          .padding({ right: 4 });
+      }
+      // iOS standalone media above the bubble (ThreadFeed.tsx:2534-2535, 2576-2591).
+      if (!this.isFolded() && this.imageAttachments().length > 0) {
+        this.AttachmentImages();
+      }
       Row() {
-        Column({ space: 6 }) {
-          if (this.presentation().attribution.length > 0) {
-            Column({ space: 0 }) {
-              Row({ space: 6 }) {
-                SymbolGlyph(this.presentation().attribution === 'automation'
-                  ? $r('sys.symbol.clock')
-                  : $r('sys.symbol.text_bubble_left_2'))
-                  .fontSize(14)
-                  .fontColor([IosTheme.AGENT_PILL_FG_MUTED]);
-                Text(attributionPillLabel(this.presentation().attribution))
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(IosTheme.AGENT_PILL_FG_MUTED)
-                  .maxLines(1);
-                Text(attributionSummary(this.messageText()))
-                  .fontSize(14)
-                  .fontColor(IosTheme.AGENT_PILL_FG)
-                  .layoutWeight(1)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis });
-                SymbolGlyph(this.attributionExpanded
-                  ? $r('sys.symbol.chevron_up')
-                  : $r('sys.symbol.chevron_down'))
-                  .fontSize(12)
-                  .fontColor([IosTheme.AGENT_PILL_FG_MUTED]);
-              }
-              .width('100%')
-              .constraintSize({ minHeight: 40 })
-              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-              .alignItems(VerticalAlign.Center)
-              .onClick((): void => {
-                this.attributionExpanded = !this.attributionExpanded;
-              });
-              if (this.attributionExpanded) {
-                Column({ space: 6 }) {
-                  if (this.imageAttachments().length > 0) {
-                    this.AttachmentImages();
-                  }
-                  if (this.fileAttachments().length > 0) {
-                    Column({ space: 4 }) {
-                      ForEach(this.fileAttachments(), (item: ThreadAttachment) => {
-                        MessageAttachmentFileCard({
-                          attachment: item,
-                          onOpenAttachment: this.onOpenAttachment,
-                        });
-                      }, (item: ThreadAttachment, index: number): string => `${index}:${item.id}:${item.name}`);
-                    }
-                    .width('100%');
-                  }
-                  if (this.messageText().length > 0) {
-                    Text(this.messageText())
-                      .fontSize(15)
-                      .fontColor(IosTheme.AGENT_PILL_FG)
-                      .width('100%');
-                  }
+        if (this.hasBubble() && this.isFolded()) {
+          Column({ space: 0 }) {
+            Row({ space: 6 }) {
+              SymbolGlyph(this.presentation().attribution === 'automation'
+                ? $r('sys.symbol.clock')
+                : $r('sys.symbol.text_bubble_left_2'))
+                .fontSize(14)
+                .fontColor([IosTheme.AGENT_PILL_FG_MUTED]);
+              Text(this.foldLabel())
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(IosTheme.AGENT_PILL_FG_MUTED)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '50%' });
+              Text(attributionSummary(this.messageText()))
+                .fontSize(14)
+                .fontColor(IosTheme.AGENT_PILL_FG)
+                .layoutWeight(1)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+              SymbolGlyph(this.attributionExpanded
+                ? $r('sys.symbol.chevron_up')
+                : $r('sys.symbol.chevron_down'))
+                .fontSize(12)
+                .fontColor([IosTheme.AGENT_PILL_FG_MUTED]);
+            }
+            .width('100%')
+            .constraintSize({ minHeight: 40 })
+            .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+            .alignItems(VerticalAlign.Center)
+            .onClick((): void => {
+              this.attributionExpanded = !this.attributionExpanded;
+            });
+            if (this.attributionExpanded) {
+              Column({ space: 6 }) {
+                if (this.imageAttachments().length > 0) {
+                  this.AttachmentImages();
                 }
-                .padding({ left: 14, right: 14, bottom: 10 })
-                .width('100%');
+                if (this.fileAttachments().length > 0) {
+                  this.FileCards();
+                }
+                if (this.messageText().length > 0) {
+                  this.BodyText(IosTheme.AGENT_PILL_FG);
+                }
               }
+              .padding({ left: 14, right: 14, bottom: 10 })
+              .width('100%')
+              .alignItems(HorizontalAlign.Start);
             }
-            .width('85%')
-            .borderRadius(20)
-            .backgroundColor(IosTheme.AGENT_PILL_BG)
-            .alignItems(HorizontalAlign.Start)
-            .accessibilityText(`${attributionPillLabel(this.presentation().attribution)} ${attributionSummary(this.messageText())}`);
-          } else {
-            if (this.imageAttachments().length > 0) {
-              this.AttachmentImages();
-            }
+          }
+          .width('85%')
+          .borderRadius(20)
+          .backgroundColor(IosTheme.AGENT_PILL_BG)
+          .alignItems(HorizontalAlign.Start)
+          .accessibilityText(`${this.foldLabel()} ${attributionSummary(this.messageText())}`);
+        } else if (this.hasBubble()) {
+          Column({ space: 6 }) {
             if (this.fileAttachments().length > 0) {
-              Column({ space: 4 }) {
-                ForEach(this.fileAttachments(), (item: ThreadAttachment) => {
-                  MessageAttachmentFileCard({
-                    attachment: item,
-                    onOpenAttachment: this.onOpenAttachment,
-                  });
-                }, (item: ThreadAttachment, index: number): string => `${index}:${item.id}:${item.name}`);
-              }
-              .width(ATTACHMENT_CARD_WIDTH);
+              this.FileCards();
             }
             if (this.messageText().length > 0) {
-              if (this.messageText().indexOf('t3-citation://') >= 0 || this.messageText().indexOf('t3-context://') >= 0 || this.messageText().indexOf('t3://') >= 0 || this.messageText().trim().startsWith('>') ||
-                (this.message !== null && this.message.contextRecords !== undefined && this.message.contextRecords.length > 0 &&
-                  this.messageText().indexOf('](t3') >= 0)) {
-                UserBubbleQuotedText({
-                  rawText: this.messageText(),
-                  recordsKey: this.recordsKey(),
-                  records: this.message !== null && this.message.contextRecords !== undefined
-                    ? this.message.contextRecords : [],
-                  maxWidth: this.messageBodyMaxWidth(),
-                  onOpenThreadRef: this.onOpenThreadRef,
-                });
-              } else {
-                Text(this.messageText())
-                  .fontSize(16)
-                  .lineHeight(22)
-                  .fontColor(IosTheme.USER_BUBBLE_FG)
-                  .wordBreak(WordBreak.BREAK_WORD)
-                  .constraintSize({ maxWidth: this.messageBodyMaxWidth() });
-              }
+              this.BodyText(IosTheme.USER_BUBBLE_FG);
             }
             if (this.isPending()) {
               Text('Sending…')
@@ -3120,16 +3268,12 @@ export struct UserMessageBubble {
                 .fontColor(IosTheme.FOREGROUND_MUTED);
             }
           }
+          .constraintSize({ maxWidth: '85%' })
+          .padding({ left: USER_BUBBLE_HORIZONTAL_PADDING, right: USER_BUBBLE_HORIZONTAL_PADDING, top: 10, bottom: 10 })
+          .borderRadius(20)
+          .backgroundColor(IosTheme.USER_BUBBLE_BG)
+          .alignItems(HorizontalAlign.Start);
         }
-        .constraintSize({ maxWidth: '85%' })
-        .padding(this.presentation().attribution.length > 0
-          ? { left: 0, right: 0, top: 0, bottom: 0 }
-          : { left: USER_BUBBLE_HORIZONTAL_PADDING, right: USER_BUBBLE_HORIZONTAL_PADDING, top: 10, bottom: 10 })
-        .borderRadius(20)
-        .backgroundColor(this.presentation().attribution.length > 0
-          ? Color.Transparent
-          : IosTheme.USER_BUBBLE_BG)
-        .alignItems(HorizontalAlign.Start);
       }
       .width('100%')
       .justifyContent(FlexAlign.End)
@@ -3142,9 +3286,24 @@ export struct UserMessageBubble {
         }
       });
 
-      if (this.presentation().attribution.length === 0 || this.attributionExpanded) {
+      if (!this.isFolded() || this.attributionExpanded) {
         Row({ space: 6 }) {
           Blank();
+          // iOS OpenSenderThreadButton under an expanded agent message (ThreadFeed.tsx:1823-1849, 2758-2764).
+          if (this.presentation().attribution === 'agent' && this.senderThreadId().length > 0) {
+            Text('Open thread')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .padding({ left: 4, right: 4, top: 4, bottom: 4 })
+              .accessibilityText('Open thread')
+              .onClick((): void => {
+                const open = this.onOpenThreadRef;
+                if (open !== null) {
+                  open(this.senderThreadId());
+                }
+              });
+          }
           if (this.showTimestamp && this.timeLabel().length > 0) {
             Text(this.timeLabel())
               .fontSize(11)
@@ -3434,6 +3593,10 @@ export struct ThreadWorkRow {
     }
     if (itemType === 'web_search') {
       return NativeIcons.WORK_WEB;
+    }
+    if (itemType === 'approval_request' || itemType === 'user_input_request') {
+      // iOS workKindIcon "message" (threadFeed.ts:617-621); Harmony maps it to text.bubble.
+      return NativeIcons.THREADS;
     }
     // dynamic_tool / mixed / other → hammer on iOS; WORK_TOOL on Harmony.
     return NativeIcons.WORK_TOOL;
@@ -4343,6 +4506,129 @@ export struct ThreadMcpAppFallback {
   }
 }
 
+/** iOS proposedPlanTitle (shared/src/proposedPlanText.ts:49-60): the first ATX heading's text. */
+function planHeadingIndex(lines: string[]): number {
+  let inFence: boolean = false;
+  for (let i: number = 0; i < lines.length; i++) {
+    if (/^ {0,3}(?:```|~~~)/.test(lines[i])) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence && /^ {0,3}#{1,6}(?:[ \t]|$)/.test(lines[i])) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function planHeadingText(line: string): string {
+  return line.replace(/^ {0,3}#{1,6}/, '').replace(/[ \t]#+[ \t]*$/, '').trim();
+}
+
+export function proposedPlanTitle(markdown: string): string {
+  const lines: string[] = markdown.replace(/^\uFEFF/, '').split(/\r\n?|\n/);
+  const index: number = planHeadingIndex(lines);
+  return index >= 0 ? planHeadingText(lines[index]) : '';
+}
+
+/**
+ * iOS stripDisplayedPlanMarkdown (shared/src/proposedPlanText.ts:69-133), without the
+ * HTML-comment preamble handling: drop the title heading and a following "Summary" heading.
+ */
+export function stripPlanTitle(markdown: string): string {
+  const lines: string[] = markdown.replace(/^\uFEFF/, '').trimEnd().split(/\r\n?|\n/);
+  const index: number = planHeadingIndex(lines);
+  if (index < 0) {
+    return lines.join('\n');
+  }
+  let start: number = index + 1;
+  while (start < lines.length && lines[start].trim().length === 0) {
+    start += 1;
+  }
+  if (start < lines.length && /^ {0,3}#{1,6}(?:[ \t]|$)/.test(lines[start]) &&
+    planHeadingText(lines[start]).toLowerCase() === 'summary') {
+    start += 1;
+  }
+  while (start < lines.length && lines[start].trim().length === 0) {
+    start += 1;
+  }
+  const before: string[] = lines.slice(0, index);
+  while (before.length > 0 && before[before.length - 1].trim().length === 0) {
+    before.pop();
+  }
+  const body: string = lines.slice(start).join('\n');
+  if (before.length === 0) {
+    return body;
+  }
+  return body.length > 0 ? `${before.join('\n')}\n\n${body}` : before.join('\n');
+}
+
+/** iOS ProposedPlanCard (ProposedPlanCard.tsx:76-87): title, Copy plan, Markdown body. */
+@Component
+export struct ProposedPlanCard {
+  @Prop markdown: string = '';
+  resolveMediaUrl: MarkdownMediaUrlResolver | null = null;
+  onPreviewImage: ((url: string, title: string) => void) | null = null;
+  onOpenLink: ((url: string) => void) | null = null;
+  onOpenFile: ((path: string) => void) | null = null;
+
+  private title(): string {
+    const title: string = proposedPlanTitle(this.markdown);
+    return title.length > 0 ? title : 'Proposed plan';
+  }
+
+  private async copyPlan(): Promise<void> {
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, `${this.markdown.trimEnd()}\n`);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.getUIContext().getPromptAction().showToast({ message: 'Copied' });
+    } catch (_caught) {
+      // Copy feedback is best-effort.
+    }
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text(this.title())
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(IosTheme.FOREGROUND)
+          .layoutWeight(1);
+        Row() {
+          SymbolGlyph($r('sys.symbol.doc_filled_on_doc'))
+            .fontSize(14)
+            .fontColor([IosTheme.FOREGROUND_MUTED]);
+        }
+        .width(28)
+        .height(28)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .accessibilityText('Copy plan')
+        .onClick((): void => {
+          void this.copyPlan();
+        });
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center);
+      MarkdownMessageContent({
+        text: stripPlanTitle(this.markdown),
+        resolveMediaUrl: this.resolveMediaUrl,
+        onPreviewImage: this.onPreviewImage,
+        onOpenLink: this.onOpenLink,
+        onOpenFile: this.onOpenFile,
+      });
+    }
+    .width('100%')
+    .padding(16)
+    .borderRadius(20)
+    .border({ width: 1, color: IosTheme.BORDER })
+    .backgroundColor(IosTheme.SUBTLE_BG)
+    .alignItems(HorizontalAlign.Start)
+    .margin({ left: 4, right: 4, bottom: 12 });
+  }
+}
+
 @Component
 export struct AssistantMessageView {
   @Prop message: ThreadMessage | null = null;
@@ -4353,6 +4639,12 @@ export struct AssistantMessageView {
   onPreviewImage: ((url: string, title: string) => void) | null = null;
   onOpenLink: ((url: string) => void) | null = null;
   onOpenFile: ((path: string) => void) | null = null;
+  resolveAttachmentUrl: AttachmentUrlResolver | null = null;
+  onOpenAttachment: ((attachment: ThreadAttachment) => void) | null = null;
+
+  private attachments(): ThreadAttachment[] {
+    return this.message !== null && this.message.attachments !== undefined ? this.message.attachments : [];
+  }
 
   private displayText(): string {
     if (this.message === null || this.message.text.length === 0) {
@@ -4401,13 +4693,43 @@ export struct AssistantMessageView {
 
   build() {
     Column({ space: 6 }) {
-      MarkdownMessageContent({
-        text: this.displayText(),
-        resolveMediaUrl: this.resolveMediaUrl,
-        onPreviewImage: this.onPreviewImage,
-        onOpenLink: this.onOpenLink,
-        onOpenFile: this.onOpenFile,
-      });
+      if (this.attachments().length === 0 || (this.message !== null && this.message.text.length > 0)) {
+        MarkdownMessageContent({
+          text: this.displayText(),
+          resolveMediaUrl: this.resolveMediaUrl,
+          onPreviewImage: this.onPreviewImage,
+          onOpenLink: this.onOpenLink,
+          onOpenFile: this.onOpenFile,
+        });
+      }
+      // iOS MessageAttachmentList (ThreadFeed.tsx:1281-1310, 2870-2875): full-width images, file cards.
+      if (this.attachments().length > 0) {
+        Column({ space: 6 }) {
+          ForEach(this.attachments(), (item: ThreadAttachment) => {
+            if (this.resolveAttachmentUrl !== null && isImageAttachment(item)) {
+              Column() {
+                MessageAttachmentImage({
+                  attachment: item,
+                  resolveAttachmentUrl: this.resolveAttachmentUrl,
+                  onOpenAttachment: this.onOpenAttachment,
+                });
+              }
+              .width('100%')
+              .aspectRatio(1.3)
+              .borderRadius(18)
+              .clip(true)
+              .backgroundColor(IosTheme.SUBTLE_BG);
+            } else {
+              MessageAttachmentFileCard({
+                attachment: item,
+                onOpenAttachment: this.onOpenAttachment,
+              });
+            }
+          }, (item: ThreadAttachment, index: number): string => `${index}:${item.id}`);
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start);
+      }
 
       // iOS showAssistantMeta: ONLY the terminal settled assistant conclusion renders Copy · Share · Fork · Time.
       if (this.showTimestamp && !this.streaming()) {
