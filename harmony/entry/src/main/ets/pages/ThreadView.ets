@@ -1917,12 +1917,6 @@ export struct ThreadView {
         this.onArchiveThread();
       },
     });
-    items.push({
-      value: 'Scroll to bottom',
-      action: (): void => {
-        this.handleScrollToBottomAction();
-      },
-    });
     if (this.hasMoreHistory) {
       items.push({
         value: 'Load earlier activity',
