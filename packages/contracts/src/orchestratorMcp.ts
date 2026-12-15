@@ -756,7 +756,7 @@ export const OrchestratorMcpThreadForceStopInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadForceStopInput = typeof OrchestratorMcpThreadForceStopInput.Type;
 
-export const MAX_CAPABILITY_PROVIDER_IDS = 20;
+const MAX_CAPABILITY_PROVIDER_IDS = 20;
 
 export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
