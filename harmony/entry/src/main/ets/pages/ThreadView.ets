@@ -2394,7 +2394,7 @@ export struct ThreadView {
                 ListItem() {
                   Column()
                     .width('100%')
-                    .height(this.showScrollToBottom || this.subagentPillSegment() !== null ? 52 : 8);
+                    .height(this.showScrollToBottom || this.subagentPillSegment() !== null ? 58 : 8);
                 };
               }
               .width('100%')
@@ -2693,7 +2693,7 @@ export struct ThreadView {
         // Layer 3: Floating translucent bottom overlay (subagent/scroll pills + interactive cards + glass composer).
         Column() {
           if (this.subagentPillSegment() !== null || this.showScrollToBottom) {
-            Row({ space: 12 }) {
+            Row({ space: 16 }) {
               if (this.subagentPillSegment() !== null) {
                 Row({ space: 6 }) {
                   SymbolGlyph($r('sys.symbol.person_2'))
@@ -2705,9 +2705,9 @@ export struct ThreadView {
                     .fontColor(IosTheme.FOREGROUND)
                     .maxLines(1);
                 }
-                .height(38.5)
+                .height(44)
                 .padding({ left: 13, right: 13 })
-                .borderRadius(19.25)
+                .borderRadius(22)
                 .backgroundColor(ComposerTokens.SURFACE)
                 .border({ width: 0.5, color: ComposerTokens.BORDER })
                 .alignItems(VerticalAlign.Center)

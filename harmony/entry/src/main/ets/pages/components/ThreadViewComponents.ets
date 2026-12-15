@@ -1,6 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ThreadAttachment, ThreadMessage } from '../../state/ThreadStore';
 import { IosTheme } from './IosTheme';
+import { ComposerTokens } from './ComposerSurface';
 import { NativeIcon, NativeIcons } from './NativeIcons';
 import {
   ParsedUserQuote,
@@ -3774,27 +3775,21 @@ export struct ScrollToBottomButton {
   onPress: () => void = (): void => {};
 
   build() {
-    // 44pt hit target (iOS HIG); visible disc stays 36 so it doesn't crowd the composer.
+    // iOS floating-working-control.tsx:374 ControlPill: 44pt circle, bg-glass-fallback, border, shadow-md black/10.
     Row() {
-      Row() {
-        SymbolGlyph($r('sys.symbol.chevron_down'))
-          .fontSize(16)
-          .fontColor([IosTheme.FOREGROUND]);
-      }
-      .width(36)
-      .height(36)
-      .borderRadius(18)
-      .backgroundColor(IosTheme.CARD_BG)
-      .border({ width: 1, color: IosTheme.BORDER })
-      .justifyContent(FlexAlign.Center)
-      .alignItems(VerticalAlign.Center)
-      .shadow({ radius: 8, color: '#66000000', offsetX: 0, offsetY: 2 });
+      SymbolGlyph($r('sys.symbol.chevron_down'))
+        .fontSize(16)
+        .fontColor([IosTheme.FOREGROUND]);
     }
     .width(44)
     .height(44)
+    .borderRadius(22)
+    .backgroundColor(ComposerTokens.SURFACE)
+    .border({ width: 1, color: IosTheme.BORDER })
+    .shadow({ radius: 6, color: '#1A000000', offsetX: 0, offsetY: 3 })
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .accessibilityText('Scroll to bottom')
+    .accessibilityText('Scroll to end')
     .hitTestBehavior(HitTestMode.Default)
     .onClick(() => {
       this.onPress();
