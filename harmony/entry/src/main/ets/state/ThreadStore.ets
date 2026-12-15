@@ -399,6 +399,12 @@ interface SubscribeShellPayload {
   httpSnapshotFallback?: boolean;
 }
 
+interface CarriedOlderHistory {
+  rows: ThreadMessage[];
+  cursor: string | null;
+  hasMore: boolean;
+}
+
 interface SubscribeThreadPayload {
   threadId: string;
   requestCompletionMarker: boolean;
@@ -3310,6 +3316,15 @@ export class ThreadStore {
   private activeThreadTurnCountValue: number = 0;
   /** True while an older history page is loading, so the UI can show it. */
   private historyLoadingValue: boolean = false;
+  /** Load earlier added rows to the open thread; a reconnect carries them (see carriedOlderHistory). */
+  private olderHistoryLoaded: boolean = false;
+  /**
+   * The rows on screen when the same thread reopens on reconnect. iOS resumes a reopened
+   * thread after its last sequence, so history loaded with Load earlier stays
+   * (client-runtime state/threads.ts:1598-1603, 1445-1449). Harmony reopens from a fresh
+   * bounded snapshot, so the older rows are put back in front of it when they overlap.
+   */
+  private carriedOlderHistory: CarriedOlderHistory | null = null;
 
   private readonly notificationEnvironmentId: string;
 
@@ -3738,6 +3753,18 @@ export class ThreadStore {
       : 'idle';
     this.activeRunId = null;
     this.activeTurnRunId = null;
+    this.carriedOlderHistory = null;
+    if (previousThreadId === threadId && this.olderHistoryLoaded) {
+      const rows: ThreadMessage[] = [];
+      for (let i: number = 0; i < this.messageOrder.length; i++) {
+        const row: ThreadMessage | undefined = this.messageMap.get(this.messageOrder[i]);
+        if (row !== undefined && !row.pending && this.optimisticUserIds.indexOf(row.id) < 0) {
+          rows.push(row);
+        }
+      }
+      this.carriedOlderHistory = { rows: rows, cursor: this.historyCursorValue, hasMore: this.hasMoreHistoryValue };
+    }
+    this.olderHistoryLoaded = false;
     this.messageMap.clear();
     this.messageOrder = [];
     this.runMap.clear();
@@ -5530,6 +5557,7 @@ export class ThreadStore {
         return;
       }
       this.messageOrder = olderIds.concat(this.messageOrder);
+      this.olderHistoryLoaded = true;
       this.emitMessagesChanged();
     } catch (caught) {
       this.emitError(`Failed to load older messages: ${formatErrorMessage(caught as Object)}`);
@@ -6281,6 +6309,45 @@ export class ThreadStore {
       const bIdx: number = indexById.get(bId) ?? 0;
       return aIdx - bIdx;
     });
+    this.restoreCarriedOlderHistory();
+  }
+
+  /**
+   * Puts the rows Load earlier added back in front of a reopened thread's snapshot, only
+   * when the snapshot's first row is among them, so no gap can open between the two.
+   */
+  private restoreCarriedOlderHistory(): void {
+    const carried: CarriedOlderHistory | null = this.carriedOlderHistory;
+    this.carriedOlderHistory = null;
+    if (carried === null || this.messageOrder.length === 0) {
+      return;
+    }
+    const firstId: string = this.messageOrder[0];
+    let overlap: number = -1;
+    for (let i: number = 0; i < carried.rows.length; i++) {
+      if (carried.rows[i].id === firstId) {
+        overlap = i;
+        break;
+      }
+    }
+    if (overlap <= 0) {
+      return;
+    }
+    const prefix: string[] = [];
+    for (let i: number = 0; i < overlap; i++) {
+      const row: ThreadMessage = carried.rows[i];
+      if (!this.messageMap.has(row.id)) {
+        this.messageMap.set(row.id, row);
+        prefix.push(row.id);
+      }
+    }
+    if (prefix.length === 0) {
+      return;
+    }
+    this.messageOrder = prefix.concat(this.messageOrder);
+    this.historyCursorValue = carried.cursor;
+    this.hasMoreHistoryValue = carried.hasMore;
+    this.olderHistoryLoaded = true;
   }
 
   private applyThreadEvent(event: RawDomainEvent): boolean {
