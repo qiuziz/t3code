@@ -23,7 +23,7 @@ import {
 } from '../state/PullRequestsStore';
 
 /** The three reads the change request screen offers, like the iOS overview sections. */
-type PullRequestSection = 'conversation' | 'files' | 'checks' | 'commits';
+type PullRequestSection = 'overview' | 'activity';
 
 interface PullRequestActionOption {
   action: string;
@@ -127,7 +127,7 @@ export struct PullRequestDetailView {
   @State detail: PullRequestDetailData | null = null;
   @State loading: boolean = false;
   @State errorMessage: string = '';
-  @State section: PullRequestSection = 'conversation';
+  @State section: PullRequestSection = 'overview';
   @State filePatchVisible: boolean = false;
   @State filePatchPath: string = '';
   @State filePatchBody: string = '';
@@ -903,15 +903,15 @@ export struct PullRequestDetailView {
       .alignItems(VerticalAlign.Center);
 
       Row({ space: 6 }) {
-        Text(detail.headBranch)
+        Text(detail.baseBranch)
           .fontSize(11)
           .fontFamily('monospace')
           .fontColor(IosTheme.FOREGROUND_MUTED)
           .maxLines(1);
-        Text('→')
+        Text('←')
           .fontSize(11)
           .fontColor(IosTheme.FOREGROUND_TERTIARY);
-        Text(detail.baseBranch)
+        Text(detail.headBranch)
           .fontSize(11)
           .fontFamily('monospace')
           .fontColor(IosTheme.FOREGROUND_MUTED)
@@ -982,10 +982,8 @@ export struct PullRequestDetailView {
   @Builder
   private SectionTabs() {
     Row({ space: 6 }) {
-      this.SectionTab('Conversation', 'conversation');
-      this.SectionTab('Files', 'files');
-      this.SectionTab('Checks', 'checks');
-      this.SectionTab('Commits', 'commits');
+      this.SectionTab('Overview', 'overview');
+      this.SectionTab('Activity', 'activity');
     }
     .width('100%')
     .alignItems(VerticalAlign.Center);
@@ -1135,9 +1133,11 @@ export struct PullRequestDetailView {
     .width('100%');
   }
 
+  /** iOS Overview: checks, reviewers, branch, labels, description, then files (PullRequestRouteScreen.tsx:375-416, 790-802). */
   @Builder
-  private Conversation(detail: PullRequestDetailData) {
-    Column({ space: 12 }) {
+  private Overview(detail: PullRequestDetailData) {
+    Column({ space: 14 }) {
+      this.Checks(detail);
       if (detail.body.trim().length > 0) {
         Column({ space: 4 }) {
           MarkdownMessageContent({ text: detail.body });
@@ -1154,7 +1154,26 @@ export struct PullRequestDetailView {
           .fontColor(IosTheme.FOREGROUND_MUTED)
           .width('100%');
       }
+      this.ChangedFiles(detail);
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
 
+  /** iOS Activity: the conversation timeline and commits (PullRequestRouteScreen.tsx:444, 812-824). */
+  @Builder
+  private Activity(detail: PullRequestDetailData) {
+    Column({ space: 14 }) {
+      this.Conversation(detail);
+      this.Commits(detail);
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private Conversation(detail: PullRequestDetailData) {
+    Column({ space: 12 }) {
       if (this.visibleComments.length === 0 && detail.reviewThreads.length === 0) {
         Text('No comments yet.')
           .fontSize(13)
@@ -1781,14 +1800,10 @@ export struct PullRequestDetailView {
         Column({ space: 14 }) {
           this.OverviewCard(this.detailValue());
           this.SectionTabs();
-          if (this.section === 'conversation') {
-            this.Conversation(this.detailValue());
-          } else if (this.section === 'files') {
-            this.ChangedFiles(this.detailValue());
-          } else if (this.section === 'checks') {
-            this.Checks(this.detailValue());
+          if (this.section === 'overview') {
+            this.Overview(this.detailValue());
           } else {
-            this.Commits(this.detailValue());
+            this.Activity(this.detailValue());
           }
         }
         .key(`pr-detail-${this.commentsEpoch}-${this.section}`)

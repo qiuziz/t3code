@@ -1,4 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { parseChangeRequestLink } from './components/ChangeRequestLink';
 import { GuestShareReview } from './components/GuestShareModel';
 import { BackgroundWorkItem, BackgroundWorkLine, presentBackgroundWorkLine } from './components/BackgroundWorkModel';
 import { type McpRpcCaller } from './components/McpAppHostBridge';
@@ -1536,6 +1537,12 @@ export struct ThreadView {
   private handleOpenLink(url: string): void {
     const trimmed: string = url.trim();
     if (trimmed.length === 0) {
+      return;
+    }
+    // iOS opens a pull request / merge request link in the feed in the in-app PullRequest route
+    // (ThreadFeed.tsx:3816-3823 -> useOpenPullRequest).
+    if (parseChangeRequestLink(trimmed) !== null) {
+      this.onOpenPullRequest(trimmed);
       return;
     }
     this.tunnelPreviewInitialUrl = trimmed;

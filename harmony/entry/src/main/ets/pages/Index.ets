@@ -73,6 +73,8 @@ import {
 } from '../state/AttachmentUploadStore';
 import { UsageStore } from '../state/UsageStore';
 import { PullRequestEntryView, PullRequestsStore } from '../state/PullRequestsStore';
+import { PullRequestDetailView } from './PullRequestDetailView';
+import { ChangeRequestLinkTarget, parseChangeRequestLink } from './components/ChangeRequestLink';
 import { IssueEntryView, IssuesStore } from '../state/IssuesStore';
 import { ConnectionPhase, formatErrorMessage, isThreadActiveStatus } from '../model/ViewModels';
 import { ComposerFollowUpBehavior } from './components/ComposerActionButton';
@@ -521,6 +523,9 @@ struct Index {
   @State @Watch('onSelectedThreadChanged') archiveVisible: boolean = false;
   @State savedEnvironments: SavedEnvironmentSummary[] = [];
   @State environmentPickerVisible: boolean = false;
+  /** A pull request opened in the app from a thread (iOS pushes the PullRequest route). */
+  @State linkedPullRequest: PullRequestEntryView | null = null;
+  private linkedPullRequestBackHandler: (() => boolean) | null = null;
   @State pushStatusLabel: string = '';
   @StorageLink('t3AppearanceEpoch') appearanceEpoch: number = 0;
   @StorageLink('t3AppearanceDark') appearanceDark: boolean = false;
@@ -663,6 +668,12 @@ struct Index {
    * whole app. The iOS client pops the thread first, so mirror that.
    */
   onBackPress(): boolean {
+    if (this.linkedPullRequest !== null) {
+      if (this.linkedPullRequestBackHandler?.() !== true) {
+        this.linkedPullRequest = null;
+      }
+      return true;
+    }
     if (this.commandPaletteVisible) {
       this.dismissCommandPalette();
       return true;
@@ -4517,6 +4528,86 @@ struct Index {
     await this.openExternalPullRequestUrl(entry.url);
   }
 
+  /**
+   * iOS opens a thread's pull request / merge request in the in-app PullRequest route
+   * (useOpenPullRequest.ts:103-108; GitOverviewSheet.tsx:230, ThreadGitControls.tsx:146-150,
+   * ThreadFeed.tsx:3823). A link that is not a change request, or that has no project to read it
+   * through, keeps the previous behaviour.
+   */
+  private openThreadPullRequestInApp(url: string): boolean {
+    const target: ChangeRequestLinkTarget | null = parseChangeRequestLink(url);
+    const projects: PullRequestProjectOption[] = this.pullRequestProjects();
+    if (target === null || this.pullRequestsStore === null || projects.length === 0) {
+      return false;
+    }
+    let projectId: string = projects[0].id;
+    for (let i: number = 0; i < projects.length; i++) {
+      if (projects[i].id === this.selectedThreadProjectId) {
+        projectId = projects[i].id;
+      }
+    }
+    const entry: PullRequestEntryView = {
+      provider: '',
+      host: target.host,
+      projectId: projectId,
+      projectTitle: '',
+      repository: target.repository,
+      number: target.number,
+      title: '',
+      url: url.trim(),
+      author: null,
+      headBranch: '',
+      baseBranch: '',
+      state: 'open',
+      isDraft: false,
+      mergeability: '',
+      additions: 0,
+      deletions: 0,
+      createdAt: '',
+      updatedAt: '',
+      viewerReviewRequested: false,
+      labels: [],
+      reviewDecision: '',
+      checksState: '',
+      visibility: '',
+      stackPosition: 0,
+      stackSize: 0,
+    };
+    this.linkedPullRequest = entry;
+    return true;
+  }
+
+  private handleThreadPullRequestUrl(url: string): void {
+    if (!this.openThreadPullRequestInApp(url)) {
+      void this.openExternalPullRequestUrl(url);
+    }
+  }
+
+  @Builder
+  private LinkedPullRequestOverlay() {
+    if (this.linkedPullRequest !== null) {
+      Column() {
+        PullRequestDetailView({
+          store: this.pullRequestsStore,
+          entry: this.linkedPullRequest,
+          onBack: (): void => {
+            this.linkedPullRequest = null;
+          },
+          onOpenInBrowser: (entry: PullRequestEntryView): void => {
+            void this.openExternalPullRequestUrl(entry.url);
+          },
+          registerBackHandler: (handler: (() => boolean) | null): void => {
+            this.linkedPullRequestBackHandler = handler;
+          },
+        });
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ top: this.safeAreaTopVp, bottom: this.safeAreaBottomVp })
+      .backgroundColor(IosTheme.SCREEN_BG);
+    }
+  }
+
   private async openExternalPullRequestUrl(url: string): Promise<void> {
     const trimmed: string = url.trim();
     if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) {
@@ -4546,6 +4637,7 @@ struct Index {
   }
 
   build() {
+    Stack({ alignContent: Alignment.TopStart }) {
     Column() {
       GridRow({
         columns: 12,
@@ -5182,7 +5274,7 @@ struct Index {
                   this.handleRunProjectScript(script);
                 },
                 onOpenPullRequest: (url: string): void => {
-                  void this.openExternalPullRequestUrl(url);
+                  this.handleThreadPullRequestUrl(url);
                 },
                 registerBackHandler: (handler: (() => boolean) | null): void => {
                   this.threadViewBackHandler = handler;
@@ -5537,7 +5629,7 @@ struct Index {
                   this.handleRunProjectScript(script);
                 },
                 onOpenPullRequest: (url: string): void => {
-                  void this.openExternalPullRequestUrl(url);
+                  this.handleThreadPullRequestUrl(url);
                 },
                 registerBackHandler: (handler: (() => boolean) | null): void => {
                   this.threadViewBackHandler = handler;
@@ -5764,5 +5856,9 @@ struct Index {
     })
     .backgroundColor(this.appearanceDark || this.appearanceEpoch >= 0 ? IosTheme.SCREEN_BG : IosTheme.SCREEN_BG)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]);
+    this.LinkedPullRequestOverlay();
+    }
+    .width('100%')
+    .height('100%');
   }
 }
