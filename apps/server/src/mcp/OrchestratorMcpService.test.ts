@@ -11,6 +11,9 @@ import {
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   type OrchestratorMcpCapabilitiesResult,
+  type OrchestratorMcpCapabilitiesInput,
+  type OrchestratorMcpDelegateTaskInput,
+  type OrchestratorMcpDelegateTaskResult,
   type Project,
   OrchestratorMcpTarget,
   type OrchestrationV2ThreadShell,
@@ -22,10 +25,12 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -75,6 +80,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import { runDelivery } from "./delegatedDelivery.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
@@ -424,6 +430,204 @@ describe("OrchestratorMcpService", () => {
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );
+
+  it.effect("sums the tokens the child's provider reported and leaves unknown usage out", () => {
+    const parentThreadId = ThreadId.make("thread:mcp-usage-parent");
+    const childThreadId = ThreadId.make("thread:mcp-usage-child");
+    const taskId = NodeId.make("node:mcp-usage-task");
+    const runId = RunId.make("run:mcp-usage-child");
+    const attemptId = RunAttemptId.make("attempt:mcp-usage-child");
+    const parentProjection = {
+      thread: { id: parentThreadId },
+      runs: [],
+      contextTransfers: [],
+      subagents: [
+        {
+          id: taskId,
+          threadId: parentThreadId,
+          origin: "app_owned",
+          childThreadId,
+          driver: "codex",
+          model: "requested-model",
+          status: "running",
+          result: null,
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+    let nested = false;
+    let providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn> = [];
+    const childProjection = {
+      thread: { id: childThreadId, title: "Child" },
+      attempts: [
+        { id: RunAttemptId.make("attempt:previous"), runId },
+        { id: attemptId, runId },
+      ],
+      runs: [
+        {
+          id: runId,
+          ordinal: 1,
+          status: "running",
+          delegatedTaskId: taskId,
+          activeAttemptId: attemptId,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "requested-model",
+          },
+          startedAt: DateTime.makeUnsafe("2026-10-03T10:00:00Z"),
+        },
+      ],
+      contextTransfers: [],
+      messages: [],
+      get subagents() {
+        return nested
+          ? [{ origin: "app_owned", runId, status: "completed", childThreadId: "nested" }]
+          : [];
+      },
+      providerThreads: [],
+      runtimeRequests: [],
+      turnItems: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const layerDependencies = Layer.mergeAll(
+      NodeServices.layer,
+      NodeCrypto.layer,
+      Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadRecords: (threadId) =>
+          Effect.succeed(
+            threadId === parentThreadId ? parentProjection : { ...childProjection, providerTurns },
+          ),
+        dispatch: () => Effect.succeed({} as never),
+      }),
+      ServerSettings.layerTest(),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+      Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+        list: () => Effect.succeed([]),
+      }),
+      Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+      Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+      Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+    );
+    const scope: McpInvocationScope = {
+      environmentId: EnvironmentId.make("environment:mcp-usage"),
+      requestNamespace: "provider-session:mcp-usage",
+      thread: {
+        threadId: parentThreadId,
+        providerSessionId: "provider-session:mcp-usage",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 1,
+    };
+
+    return Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      // Nothing reported yet: the field stays out instead of reading as zero.
+      const unknown = yield* service.taskStatus(scope, taskId);
+      assert.isUndefined(unknown.usage);
+      assert.equal(unknown.model, "requested-model");
+      assert.isNull(unknown.executedModel);
+
+      providerTurns = [
+        {
+          id: ProviderTurnId.make("turn:mcp-usage-1"),
+          nodeId: NodeId.make("node:mcp-usage-child"),
+          runAttemptId: RunAttemptId.make("attempt:previous"),
+          ordinal: 1,
+          status: "completed",
+          model: "actual-model",
+          turnTokenUsage: {
+            usageScope: "main_agent",
+            hasSubagents: false,
+            usageStatus: "complete",
+            inputTokens: 100,
+            outputTokens: 40,
+            cachedInputTokens: 60,
+            reasoningTokens: 10,
+          },
+        },
+        {
+          id: ProviderTurnId.make("turn:mcp-usage-2"),
+          nodeId: NodeId.make("node:mcp-usage-child"),
+          runAttemptId: attemptId,
+          ordinal: 2,
+          status: "running",
+          model: "actual-model",
+          turnTokenUsage: {
+            usageScope: "main_agent",
+            hasSubagents: false,
+            usageStatus: "partial",
+            inputTokens: 50,
+          },
+        },
+      ] as unknown as ReadonlyArray<OrchestrationV2ProviderTurn>;
+      const reported = yield* service.taskStatus(scope, taskId);
+      assert.equal(reported.executedModel, "actual-model");
+      assert.deepEqual(reported.usage, {
+        inputTokens: 150,
+        outputTokens: 40,
+        cachedInputTokens: 60,
+        reasoningTokens: 10,
+        turns: 2,
+        status: "partial",
+      });
+      const root = {
+        usageScope: "main_agent" as const,
+        usageStatus: "complete" as const,
+        hasSubagents: true,
+        inputTokens: 60,
+        outputTokens: 20,
+        cachedInputTokens: 30,
+        reasoningTokens: 10,
+      };
+      const firstTurn = providerTurns[0]!;
+      for (const otherUsage of [{ inputTokens: 100, outputTokens: 40 }, undefined]) {
+        providerTurns = [
+          { ...firstTurn, turnTokenUsage: otherUsage ? { ...root, otherUsage } : root },
+        ];
+        const task = yield* service.taskStatus(scope, taskId);
+        assert.deepEqual(task.usage, {
+          inputTokens: otherUsage ? 160 : 60,
+          outputTokens: otherUsage ? 60 : 20,
+          cachedInputTokens: 30,
+          reasoningTokens: 10,
+          turns: 1,
+          status: otherUsage ? "complete" : "partial",
+        });
+        let calls = 0;
+        const outcome = yield* runDelivery(
+          {
+            task: "Check usage",
+            clientRequestId: "usage",
+            target: { providerInstanceId: task.providerInstanceId, model: "requested-model" },
+            delivery: {
+              reviewer: { providerInstanceId: ProviderInstanceId.make("cbc"), model: "flash" },
+              fallback: [],
+              maxRepair: 1,
+              maxTokens: 100,
+            },
+          },
+          () => {
+            calls++;
+            return Effect.succeed({
+              ...task,
+              status: "completed" as const,
+              summary: "PASS",
+              hasPendingChildRuns: false,
+            });
+          },
+        );
+        assert.equal(outcome.deliveryOutcome?.state, otherUsage ? "budget_limit" : "usage_unknown");
+        if (otherUsage) {
+          nested = true;
+          const withNested = yield* service.taskStatus(scope, taskId);
+          assert.equal(withNested.usage?.status, "partial");
+          nested = false;
+        }
+        assert.equal(calls, 1);
+      }
+    }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+  });
 
   it.effect("takes a silent run's report only from the same task's earlier runs", () =>
     Effect.gen(function* () {
@@ -1996,10 +2200,17 @@ describe("OrchestratorMcpService provider resolution", () => {
       },
     ];
 
-    const capabilitiesWith = (search?: string, providers = catalog) =>
+    const capabilitiesWith = (
+      search?: string,
+      providers = catalog,
+      extra: Partial<OrchestratorMcpCapabilitiesInput> = {},
+    ) =>
       Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.capabilities(scope, search === undefined ? {} : { search });
+        return yield* service.capabilities(scope, {
+          ...extra,
+          ...(search === undefined ? {} : { search }),
+        });
       }).pipe(
         Effect.provide(
           layerOrchestratorService.pipe(
@@ -2120,6 +2331,39 @@ describe("OrchestratorMcpService provider resolution", () => {
             omitted: 0,
           });
         }
+      }),
+    );
+
+    it.effect("limits the list to named providers, to favorites, or to ids without options", () =>
+      Effect.gen(function* () {
+        const [, opencode] = listing(yield* capabilitiesWith());
+        assert.deepEqual(
+          listing(
+            yield* capabilitiesWith(undefined, catalog, { providerIds: [opencodeInstanceId] }),
+          ),
+          [opencode],
+        );
+        assert.deepEqual(
+          listing(
+            yield* capabilitiesWith(undefined, catalog, {
+              providerIds: [ProviderInstanceId.make("uninstalled")],
+            }),
+          ),
+          [],
+        );
+        // Favorites only: each provider lists its own, and one without any is left out.
+        assert.deepEqual(
+          listing(yield* capabilitiesWith(undefined, catalog, { favoritesOnly: true })),
+          [
+            { id: codexInstanceId, models: ["gpt-4"], omitted: 0 },
+            { id: opencodeInstanceId, models: ["oc/m10"], omitted: 0 },
+          ],
+        );
+        const brief = yield* capabilitiesWith(undefined, catalog, { compact: true });
+        assert.deepEqual(
+          brief.providers[0]?.models.find((entry) => entry.id === "gpt-6"),
+          { id: "gpt-6", label: "Sol" },
+        );
       }),
     );
 
@@ -4700,6 +4944,122 @@ describe("OrchestratorMcpService thread stop", () => {
         assert.deepEqual(yield* interruptMessages(threadId), [stop.message]);
         assert.deepEqual(yield* interruptMessages(childThreadId), [stop.message]);
       }).pipe(Effect.provide(layerTest));
+    }),
+  );
+});
+
+describe("bounded delegation", () => {
+  const target = (name: string) => ({
+    providerInstanceId: ProviderInstanceId.make(name),
+    model: name,
+  });
+  const plan = {
+    reviewer: target("second"),
+    fallback: [target("second"), target("third")],
+    maxRepair: 1,
+  };
+  const input = {
+    task: "Fix regression",
+    target: target("first"),
+    delivery: plan,
+    clientRequestId: "repair",
+  };
+  function simulate(reports: string[], request: OrchestratorMcpDelegateTaskInput = input) {
+    const calls: OrchestratorMcpDelegateTaskInput[] = [];
+    const execute = runDelivery(request, (step) => {
+      calls.push(step);
+      const summary = reports[calls.length - 1] ?? "BLOCKED";
+      const taskId = NodeId.make(`task${calls.length}`);
+      const result: OrchestratorMcpDelegateTaskResult = {
+        taskId,
+        childThreadId: null,
+        childRunId: null,
+        childNodeId: taskId,
+        status: summary === "error" ? "failed" : "completed",
+        workState: "result_available",
+        hasPendingChildRuns: false,
+        latestTerminalRunId: null,
+        latestTerminalStatus: null,
+        latestTerminalSummary: null,
+        latestTerminalResultContextTransferId: null,
+        providerInstanceId: step.target!.providerInstanceId!,
+        model: step.target!.model!,
+        options: step.target!.options ?? [],
+        summary,
+        resultContextTransferId: null,
+        hasPendingQuestion: false,
+        pendingApproval: null,
+        waitTimedOut: summary === "timeout",
+        ...(summary === "unknown"
+          ? {}
+          : { usage: { inputTokens: 12, outputTokens: 8, turns: 1, status: "complete" as const } }),
+      };
+      return Effect.succeed(result);
+    });
+    return { calls, execute };
+  }
+  it.effect(
+    "reselects an independent reviewer on fallback, repairs and rechecks in a fresh task",
+    () =>
+      Effect.gen(function* () {
+        const { calls, execute } = simulate([
+          "error",
+          "done",
+          "FAIL\nmissing case",
+          "fixed",
+          "PASS",
+        ]);
+        const result = yield* execute;
+        assert.equal(result.deliveryOutcome?.state, "passed");
+        assert.deepEqual(
+          calls.map((c) => c.target?.model),
+          ["first", "second", "third", "second", "third"],
+        );
+        assert.include(calls[3]!.task, "missing case");
+        assert.equal(new Set(calls.map((c) => c.clientRequestId)).size, 5);
+      }),
+  );
+  it.effect("binds step keys to request content and keeps retries stable", () =>
+    Effect.gen(function* () {
+      const keys: string[] = [];
+      for (const task of [input.task, input.task, "different assignment"]) {
+        const { calls, execute } = simulate(["done", "PASS"], { ...input, task });
+        yield* execute;
+        keys.push(calls[0]!.clientRequestId!);
+      }
+      assert.equal(keys[0], keys[1]);
+      assert.notEqual(keys[0], keys[2]);
+    }),
+  );
+  it.effect("reviews a successful fallback on the same model with different options", () =>
+    Effect.gen(function* () {
+      const writer = (value: string) => ({ ...input.target, options: [{ id: "effort", value }] });
+      const { calls, execute } = simulate(["error", "done", "PASS"], {
+        ...input,
+        target: writer("high"),
+        delivery: { ...plan, fallback: [writer("low")] },
+      });
+      assert.equal((yield* execute).deliveryOutcome?.state, "passed");
+      assert.equal(calls.length, 3);
+    }),
+  );
+  it.effect.each([
+    [["done", "FAIL\ncase", "fixed", "FAIL\nstill broken"], "repair_limit", undefined],
+    [["done", "PASSING"], "blocked", undefined],
+    [["timeout"], "paused", undefined],
+    [["unknown"], "usage_unknown", 100],
+    [["done"], "budget_limit", 20],
+    [["done", "PASS"], "passed", 40],
+    [["done", "PASS"], "budget_limit", 39],
+    [["done", "FAIL\nrepair"], "budget_limit", 40],
+  ] as const)("stops on %j with %s", ([reports, state, maxTokens]) =>
+    Effect.gen(function* () {
+      const { calls, execute } = simulate([...reports], {
+        ...input,
+        delivery: { ...plan, ...(maxTokens ? { maxTokens } : {}) },
+      });
+      assert.equal((yield* execute).deliveryOutcome?.state, state);
+      assert.equal(calls.length, reports.length);
     }),
   );
 });

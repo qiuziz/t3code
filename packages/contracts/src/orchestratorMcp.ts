@@ -191,6 +191,17 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
+  delivery: Schema.optional(
+    Schema.Struct({
+      reviewer: OrchestratorMcpTarget,
+      fallback: Schema.Array(OrchestratorMcpTarget).check(Schema.isMaxLength(3)),
+      maxRepair: NonNegativeInt.check(Schema.isLessThanOrEqualTo(2)),
+      maxTokens: Schema.optional(PositiveInt),
+    }).annotate({
+      description:
+        "Opt-in local shared implementation. Wait for independent review and bounded repairs. Supply named targets and a stable clientRequestId. Only use for retry-safe work.",
+    }),
+  ),
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
@@ -267,6 +278,19 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
 
+/** Tokens the child's provider reported for the task's turns; omitted when none reported any. */
+export const OrchestratorMcpTaskUsage = Schema.Struct({
+  inputTokens: Schema.optional(NonNegativeInt),
+  outputTokens: Schema.optional(NonNegativeInt),
+  cachedInputTokens: Schema.optional(NonNegativeInt),
+  reasoningTokens: Schema.optional(NonNegativeInt),
+  turns: NonNegativeInt.annotate({ description: "Turns whose usage this sums." }),
+  status: Schema.Literals(["complete", "partial"]).annotate({
+    description: "partial when some turns reported no usage or only part of it.",
+  }),
+});
+export type OrchestratorMcpTaskUsage = typeof OrchestratorMcpTaskUsage.Type;
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
@@ -291,6 +315,21 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   model: Schema.NullOr(Schema.String),
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
+  usage: Schema.optional(OrchestratorMcpTaskUsage),
+  deliveryOutcome: Schema.optional(
+    Schema.Struct({
+      state: Schema.Literals([
+        "passed",
+        "blocked",
+        "repair_limit",
+        "budget_limit",
+        "usage_unknown",
+        "paused",
+      ]),
+      taskIds: Schema.Array(NodeId),
+      repairs: NonNegativeInt,
+    }),
+  ),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
@@ -717,11 +756,30 @@ export const OrchestratorMcpThreadForceStopInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadForceStopInput = typeof OrchestratorMcpThreadForceStopInput.Type;
 
+export const MAX_CAPABILITY_PROVIDER_IDS = 20;
+
 export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   search: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
       description: "Match model ids and labels. Replaces the short list.",
+    }),
+  ),
+  providerIds: Schema.optional(
+    Schema.Array(ProviderInstanceId)
+      .check(Schema.isMaxLength(MAX_CAPABILITY_PROVIDER_IDS))
+      .annotate({
+        description: "Only these provider instances. Others are left out.",
+      }),
+  ),
+  favoritesOnly: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Only the user's favorite models; providers without one are left out.",
+    }),
+  ),
+  compact: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Model ids without their option values, for a smaller list.",
     }),
   ),
 });

@@ -11,6 +11,7 @@ import {
   TurnItemId,
   type OrchestrationV2ForceStopThreadResult,
   type OrchestrationV2Run,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -34,6 +35,7 @@ import {
   type OrchestratorMcpScheduleTaskInput,
   type OrchestratorMcpScheduleTaskResult,
   type OrchestratorMcpTarget,
+  type OrchestratorMcpTaskUsage,
   type OrchestratorMcpTaskCancelInput,
   type OrchestratorMcpTaskCancelResult,
   type OrchestratorMcpUpdateScheduledTaskInput,
@@ -89,6 +91,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import { runDelivery } from "./delegatedDelivery.ts";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -377,9 +380,14 @@ function listCapabilityModels(input: {
   readonly provider: ServerProvider;
   readonly preferences: ModelPreferences;
   readonly isPinned: (model: ServerProviderModel) => boolean;
+  readonly isFavorite: (model: ServerProviderModel) => boolean;
+  readonly favoritesOnly?: boolean;
   readonly searchTerms: ReadonlyArray<string>;
 }) {
-  const visible = visibleModels(input.provider, input.preferences);
+  const favoritesOnly = input.favoritesOnly === true;
+  const visible = visibleModels(input.provider, input.preferences).filter(
+    (model) => !favoritesOnly || input.isFavorite(model),
+  );
   const { instanceId, driver, displayName } = input.provider;
   const providerText = `${instanceId} ${driver} ${displayName ?? ""}`
     .normalize("NFD")
@@ -1243,6 +1251,41 @@ function runExecutedModel(
   return run === undefined
     ? null
     : (latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId)?.model ?? null);
+}
+
+/** Tokens the provider reported per turn, summed for the task. Nothing reported reads as unknown. */
+function taskTokenUsage(
+  turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
+): OrchestratorMcpTaskUsage | undefined {
+  const fields = ["inputTokens", "outputTokens", "cachedInputTokens", "reasoningTokens"] as const;
+  const totals: Partial<Record<(typeof fields)[number], number>> = {};
+  let counted = 0;
+  // Any turn that reported nothing or only part of its usage leaves the total partial.
+  let complete = turns.length > 0;
+  for (const turn of turns) {
+    const usage = turn.turnTokenUsage;
+    if (usage === undefined || usage.usageStatus !== "complete") complete = false;
+    if (usage === undefined) continue;
+    // The provider ledger reports native agents and compaction as a delta from main_agent.
+    if (usage.hasSubagents && usage.otherUsage === undefined) complete = false;
+    let reported = false;
+    for (const field of fields) {
+      const value = usage[field];
+      const extra =
+        field === "inputTokens" || field === "outputTokens" ? usage.otherUsage?.[field] : undefined;
+      if (value == null && extra == null) continue;
+      totals[field] = (totals[field] ?? 0) + (value ?? 0) + (extra ?? 0);
+      reported = true;
+    }
+    if (reported) counted += 1;
+    else complete = false;
+  }
+  if (counted === 0) return undefined;
+  return {
+    ...totals,
+    turns: counted,
+    status: complete ? "complete" : "partial",
+  };
 }
 
 function threadRun(
@@ -2129,6 +2172,7 @@ const make = Effect.gen(function* () {
         task.childThreadId,
         [
           "runs",
+          "attempts",
           "messages",
           "contextTransfers",
           "subagents",
@@ -2261,6 +2305,29 @@ const make = Effect.gen(function* () {
         instanceId: task.providerInstanceId,
         model: task.model,
       };
+    const taskRuns = followupRuns ?? (childRun ? [childRun] : []);
+    const runIds = new Set(taskRuns.map((run) => run.id));
+    const attempts = new Set(taskRuns.map((run) => run.activeAttemptId));
+    for (const attempt of childControls.attempts ?? []) {
+      if (runIds.has(attempt.runId)) attempts.add(attempt.id);
+    }
+    let usage = taskTokenUsage(
+      childControls.providerTurns.filter(
+        (turn) => turn.runAttemptId !== null && attempts.has(turn.runAttemptId),
+      ),
+    );
+    // Only these runs' nested tasks matter. Settled app-owned threads have separate
+    // ledgers and are omitted by the progress query above.
+    if (usage?.status === "complete") {
+      const nested = yield* threadManagement
+        .getThreadRecords(task.childThreadId, ["subagents"], {
+          subagentRunIds: [...runIds],
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
+      if (nested.subagents.some((child) => child.origin === "app_owned")) {
+        usage = { ...usage, status: "partial" };
+      }
+    }
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2276,6 +2343,7 @@ const make = Effect.gen(function* () {
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
       executedModel: runExecutedModel(childControls, executionRun),
+      ...(usage === undefined ? {} : { usage }),
       options: modelSelection.options ?? [],
       summary: derivedResult,
       resultContextTransferId,
@@ -2684,7 +2752,7 @@ const make = Effect.gen(function* () {
     return task;
   });
 
-  return OrchestratorMcpService.of({
+  const service = OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
@@ -3120,6 +3188,62 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const listedProviders =
+        input.providerIds === undefined
+          ? providers
+          : providers.filter((provider) => input.providerIds?.includes(provider.instanceId));
+      const favoritesOnly = input.favoritesOnly === true;
+      const compact = input.compact === true;
+      const capabilities = listedProviders.map((provider) => {
+        // Snapshots list instances any project enables; delegate_task checks the caller's project.
+        const constraints = providerConstraints(
+          enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+          orchestrationCapableInstanceIds.has(provider.instanceId),
+        );
+        const isFavorite = (model: ServerProviderModel) =>
+          (settings.favorites ?? []).some(
+            (favorite) =>
+              favorite.provider === provider.instanceId &&
+              resolveModelFavoriteSlug([provider], favorite) === model.slug,
+          );
+        const { listed, omitted } = listCapabilityModels({
+          provider,
+          preferences: settings.providerModelPreferences?.[provider.instanceId],
+          searchTerms,
+          favoritesOnly,
+          isPinned: (model) =>
+            model.isCustom ||
+            (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
+            isFavorite(model),
+          isFavorite,
+        });
+        return {
+          providerInstanceId: provider.instanceId,
+          driverKind: provider.driver,
+          displayName: provider.displayName ?? null,
+          models: listed.map((model) => {
+            const options = model.capabilities?.optionDescriptors ?? [];
+            return {
+              id: model.slug,
+              ...(model.name.toLowerCase() === model.slug.toLowerCase()
+                ? {}
+                : { label: model.name }),
+              ...(compact || options.length === 0
+                ? {}
+                : { options: options.map(capabilityModelOption) }),
+              ...(isFavorite(model) ? { favorite: true as const } : {}),
+            };
+          }),
+          ...(omitted === 0 ? {} : { omittedModels: omitted }),
+          ...(provider.supportedRuntimeModes === undefined ||
+          provider.supportedRuntimeModes.length === 0
+            ? {}
+            : { runtimeModes: [...provider.supportedRuntimeModes] }),
+          canRunChildTask: constraints.length === 0,
+          canRunCrossProviderChildTask: constraints.length === 0,
+          constraints: [...constraints],
+        };
+      });
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3134,52 +3258,10 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
-        providers: providers.map((provider) => {
-          // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const constraints = providerConstraints(
-            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
-          );
-          const isFavorite = (model: ServerProviderModel) =>
-            (settings.favorites ?? []).some(
-              (favorite) =>
-                favorite.provider === provider.instanceId &&
-                resolveModelFavoriteSlug([provider], favorite) === model.slug,
-            );
-          const { listed, omitted } = listCapabilityModels({
-            provider,
-            preferences: settings.providerModelPreferences?.[provider.instanceId],
-            searchTerms,
-            isPinned: (model) =>
-              model.isCustom ||
-              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
-              isFavorite(model),
-          });
-          return {
-            providerInstanceId: provider.instanceId,
-            driverKind: provider.driver,
-            displayName: provider.displayName ?? null,
-            models: listed.map((model) => {
-              const options = model.capabilities?.optionDescriptors ?? [];
-              return {
-                id: model.slug,
-                ...(model.name.toLowerCase() === model.slug.toLowerCase()
-                  ? {}
-                  : { label: model.name }),
-                ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
-                ...(isFavorite(model) ? { favorite: true as const } : {}),
-              };
-            }),
-            ...(omitted === 0 ? {} : { omittedModels: omitted }),
-            ...(provider.supportedRuntimeModes === undefined ||
-            provider.supportedRuntimeModes.length === 0
-              ? {}
-              : { runtimeModes: [...provider.supportedRuntimeModes] }),
-            canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
-          };
-        }),
+        // A favorites-only list leaves out providers that have none.
+        providers: favoritesOnly
+          ? capabilities.filter((provider) => provider.models.length > 0)
+          : capabilities,
         features: {
           appOwnedSubagents: true,
           asyncPolling: true,
@@ -3239,7 +3321,7 @@ const make = Effect.gen(function* () {
       const commandId = stableCommandId({
         scope,
         requestKey: key,
-        operation: "delegate-task",
+        operation: input.delivery === undefined ? "delegate-task" : "delivery-step",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const target = yield* resolveTargetRechecking({
@@ -4348,6 +4430,15 @@ const make = Effect.gen(function* () {
           ),
         );
     }),
+  });
+  return OrchestratorMcpService.of({
+    ...service,
+    delegateTask: Effect.fn("OrchestratorMcpService.routeDelivery")(
+      (scope: McpInvocationScope, input: OrchestratorMcpDelegateTaskInput) =>
+        input.delivery === undefined
+          ? service.delegateTask(scope, input)
+          : runDelivery(input, (step) => service.delegateTask(scope, step)),
+    ),
   });
 });
 
