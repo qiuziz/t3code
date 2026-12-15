@@ -175,6 +175,8 @@ export struct ThreadView {
   @Prop showBackButton: boolean = false;
   /** Wide split: iOS puts the sidebar toggle in the content header as an icon (useSidebarToggle.ts:7-23). */
   sidebarToggleVisible: boolean = false;
+  /** Width of this pane in vp, for the wide split's centred reading column. */
+  @State paneWidthVp: number = 0;
   sidebarCollapsed: boolean = false;
   onToggleSidebar: () => void = (): void => {};
   /** The project the thread belongs to; shown under the title. */
@@ -2132,6 +2134,22 @@ export struct ThreadView {
     .backgroundColor(IosTheme.SCREEN_BG);
   }
 
+  /**
+   * Feed side padding. Phone: 16. Wide split: at least 20, and centred once the pane is wider than
+   * the 960 reading column (iOS ThreadFeed.tsx:3545-3553, lib/layout.ts:328-346, layout.ts:16;
+   * ThreadDetailScreen.tsx:1363-1367).
+   */
+  private feedHorizontalPadding(): number {
+    if (!this.sidebarToggleVisible) {
+      return 16;
+    }
+    const width: number = this.paneWidthVp;
+    if (width <= 0) {
+      return 20;
+    }
+    return 20 + Math.max(0, (width - 960) / 2);
+  }
+
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Stack({ alignContent: Alignment.TopStart }) {
@@ -2452,8 +2470,14 @@ export struct ThreadView {
               }
               .width('100%')
               .layoutWeight(1)
-              .padding({ left: 16, right: 16 })
+              .padding({ left: this.feedHorizontalPadding(), right: this.feedHorizontalPadding() })
               .contentStartOffset(this.topOverlayHeight + 6)
+              .onAreaChange((_oldArea: Area, newArea: Area): void => {
+                const w: number = Number(newArea.width);
+                if (w > 0 && Math.abs(w - this.paneWidthVp) > 0.5) {
+                  this.paneWidthVp = w;
+                }
+              })
               .contentEndOffset(this.bottomOverlayHeight + 8)
               .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
               .backgroundColor(IosTheme.SCREEN_BG)
@@ -2570,7 +2594,13 @@ export struct ThreadView {
         Row({ space: 8 }) {
           if (this.sidebarToggleVisible) {
             Row() {
-              NativeIcon({ name: NativeIcons.MENU, glyphSize: 18, color: IosTheme.FOREGROUND });
+              // iOS useSidebarToggle.ts:21: expanded with the sidebar shown -> arrow.up.left.and.arrow.down.right;
+              // sidebar hidden -> sidebar.left. Both traced from the macOS SF Symbols.
+              NativeIcon({
+                name: this.sidebarCollapsed ? NativeIcons.SIDEBAR_LEFT : NativeIcons.SIDEBAR_MAXIMIZE,
+                glyphSize: 18,
+                color: IosTheme.FOREGROUND,
+              });
             }
             .width(36)
             .height(36)
@@ -2851,7 +2881,7 @@ export struct ThreadView {
               // Queue resume stays on ComposerActionButton; plan/todo belong in the feed.
             }
             .width('100%')
-            .padding({ left: 16, right: 16, top: 6, bottom: 6 });
+            .padding({ left: this.feedHorizontalPadding(), right: this.feedHorizontalPadding(), top: 6, bottom: 6 });
           }
           .width('100%')
           .constraintSize({ maxHeight: 420 })

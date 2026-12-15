@@ -1,4 +1,6 @@
 import { writeWidgetAgentCount } from '../widget/WidgetSnapshot';
+import { ThreadPullRequestBadgeView, resolveThreadPullRequestBadge, threadPullRequestBadgeOpensList, threadPullRequestLinks, visibleThreadPullRequestLinks } from './components/ThreadPullRequestBadge';
+import { NativeIcon, NativeIcons } from './components/NativeIcons';
 import { WorkspaceCommandPalette } from './components/WorkspaceCommandPalette';
 import { WorkspaceCommand, workspaceCommandById } from './components/WorkspaceCommands';
 import { KeyCode } from '@kit.InputKit';
@@ -55,6 +57,7 @@ import {
   ThreadMessage,
   ThreadStore,
   ThreadSummary,
+  ThreadPullRequestLinkView,
   ThreadTurnItemDetailOutcome,
   TodoStepView,
 } from '../state/ThreadStore';
@@ -526,6 +529,9 @@ struct Index {
   /** A pull request opened in the app from a thread (iOS pushes the PullRequest route). */
   @State linkedPullRequest: PullRequestEntryView | null = null;
   private linkedPullRequestBackHandler: (() => boolean) | null = null;
+  /** Linked pull requests sheet opened from a list badge (iOS ThreadPullRequests sheet). */
+  @State threadPullRequestsSheet: ThreadPullRequestLinkView[] = [];
+  private threadPullRequestsProjectId: string = '';
   @State pushStatusLabel: string = '';
   @StorageLink('t3AppearanceEpoch') appearanceEpoch: number = 0;
   @StorageLink('t3AppearanceDark') appearanceDark: boolean = false;
@@ -670,6 +676,10 @@ struct Index {
    * whole app. The iOS client pops the thread first, so mirror that.
    */
   onBackPress(): boolean {
+    if (this.threadPullRequestsSheet.length > 0) {
+      this.threadPullRequestsSheet = [];
+      return true;
+    }
     if (this.linkedPullRequest !== null) {
       if (this.linkedPullRequestBackHandler?.() !== true) {
         this.linkedPullRequest = null;
@@ -4549,15 +4559,16 @@ struct Index {
    * ThreadFeed.tsx:3823). A link that is not a change request, or that has no project to read it
    * through, keeps the previous behaviour.
    */
-  private openThreadPullRequestInApp(url: string): boolean {
+  private openThreadPullRequestInApp(url: string, preferredProjectId: string = ''): boolean {
     const target: ChangeRequestLinkTarget | null = parseChangeRequestLink(url);
     const projects: PullRequestProjectOption[] = this.pullRequestProjects();
     if (target === null || this.pullRequestsStore === null || projects.length === 0) {
       return false;
     }
     let projectId: string = projects[0].id;
+    const wanted: string = preferredProjectId.length > 0 ? preferredProjectId : this.selectedThreadProjectId;
     for (let i: number = 0; i < projects.length; i++) {
-      if (projects[i].id === this.selectedThreadProjectId) {
+      if (projects[i].id === wanted) {
         projectId = projects[i].id;
       }
     }
@@ -4595,6 +4606,81 @@ struct Index {
   private handleThreadPullRequestUrl(url: string): void {
     if (!this.openThreadPullRequestInApp(url)) {
       void this.openExternalPullRequestUrl(url);
+    }
+  }
+
+  /**
+   * iOS useOpenThreadPullRequests (use-open-thread-pull-requests.ts:18-28): one pull request opens its
+   * in-app page; a stack or several linked ones open the thread's linked pull requests list.
+   */
+  private handleOpenThreadPullRequests(thread: ThreadSummary): void {
+    const links: ThreadPullRequestLinkView[] = visibleThreadPullRequestLinks(threadPullRequestLinks(thread.pullRequestsJson));
+    const badge: ThreadPullRequestBadgeView | null = resolveThreadPullRequestBadge(links);
+    if (badge === null) {
+      return;
+    }
+    if (threadPullRequestBadgeOpensList(badge)) {
+      this.threadPullRequestsProjectId = thread.projectId;
+      this.threadPullRequestsSheet = links;
+      return;
+    }
+    this.openLinkedPullRequestLink(badge.url, badge.projectId.length > 0 ? badge.projectId : thread.projectId);
+  }
+
+  private openLinkedPullRequestLink(url: string, projectId: string): void {
+    this.threadPullRequestsSheet = [];
+    if (this.openThreadPullRequestInApp(url, projectId)) {
+      return;
+    }
+    this.getUIContext().getPromptAction().showToast({ message: 'Could not open pull request' });
+  }
+
+  @Builder
+  private ThreadPullRequestsSheet() {
+    if (this.threadPullRequestsSheet.length > 0) {
+      Column() {
+        Blank().layoutWeight(1).onClick(() => {
+          this.threadPullRequestsSheet = [];
+        });
+        Column({ space: 4 }) {
+          Text('Linked pull requests')
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(IosTheme.FOREGROUND)
+            .padding({ top: 14, bottom: 6 });
+          ForEach(this.threadPullRequestsSheet, (link: ThreadPullRequestLinkView) => {
+            Row({ space: 8 }) {
+              NativeIcon({ name: NativeIcons.PULL_REQUESTS, glyphSize: 14, color: IosTheme.FOREGROUND_MUTED });
+              Column({ space: 2 }) {
+                Text(link.title.length > 0 ? link.title : link.repository)
+                  .fontSize(14)
+                  .fontColor(IosTheme.FOREGROUND)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                Text(`#${link.number} · ${link.repository}${link.state.length > 0 ? ' · ' + (link.isDraft && link.state === 'open' ? 'draft' : link.state) : ''}`)
+                  .fontSize(12)
+                  .fontColor(IosTheme.FOREGROUND_MUTED)
+                  .maxLines(1);
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start);
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .onClick(() => {
+              this.openLinkedPullRequestLink(link.url, link.projectId.length > 0 ? link.projectId : this.threadPullRequestsProjectId);
+            });
+          }, (link: ThreadPullRequestLinkView) => `${link.host}/${link.repository}#${link.number}`);
+        }
+        .width('100%')
+        .padding({ left: 8, right: 8, bottom: 24 })
+        .borderRadius({ topLeft: 18, topRight: 18 })
+        .backgroundColor(IosTheme.SCREEN_BG)
+        .alignItems(HorizontalAlign.Start);
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor('#66000000');
     }
   }
 
@@ -5109,6 +5195,9 @@ struct Index {
               onSelectThread: (threadId: string): void => {
                 this.handleSelectThread(threadId);
               },
+              onOpenThreadPullRequests: (thread: ThreadSummary): void => {
+                this.handleOpenThreadPullRequests(thread);
+              },
               onCreateThread: (): void => {
                 this.handleCreateThread();
               },
@@ -5452,6 +5541,9 @@ struct Index {
               environmentMachineKinds: this.environmentMachineKindsKey(),
                 onSelectThread: (threadId: string): void => {
                   this.handleSelectThread(threadId);
+                },
+                onOpenThreadPullRequests: (thread: ThreadSummary): void => {
+                  this.handleOpenThreadPullRequests(thread);
                 },
                 onCreateThread: (): void => {
                   this.handleCreateThread();
@@ -5862,6 +5954,7 @@ struct Index {
     })
     .backgroundColor(this.appearanceDark || this.appearanceEpoch >= 0 ? IosTheme.SCREEN_BG : IosTheme.SCREEN_BG)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]);
+    this.ThreadPullRequestsSheet();
     this.LinkedPullRequestOverlay();
     if (this.isWideLayout() && this.wideSidebarCollapsed && this.showsWorkspaceTabs()) {
       // Sidebar hidden: iOS draws the same bar over the page at the column's width (WorkspaceTabDock.ios.tsx:28-30, 54-56).

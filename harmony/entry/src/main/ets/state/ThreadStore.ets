@@ -81,6 +81,29 @@ export interface ThreadSummary {
   pendingGuestMessageCount: number;
   interactionMode: string;
   hasActionableProposedPlan: boolean;
+  /** Thread pull request links from the shell (contracts orchestrationV2.ts:592-594), for the list PR badge. */
+  pullRequestsJson?: string;
+}
+
+export interface ThreadPullRequestLinkView {
+  host: string;
+  repository: string;
+  number: number;
+  url: string;
+  source: string;
+  state: string;
+  isDraft: boolean;
+  title: string;
+  projectId: string;
+  hasStack: boolean;
+  /** Native stack id (link.stack.id), '' when none. */
+  stackId: string;
+  headBranch: string;
+  baseBranch: string;
+  linkedAt: string;
+  updatedAt: string;
+  landedAt: string;
+  hasSnapshot: boolean;
 }
 
 export interface ProjectScriptSummary {
@@ -591,6 +614,42 @@ interface RawShellThread {
   pendingGuestMessageCount?: number;
   pendingBackgroundTasks?: BackgroundWorkWire[];
   hasActionableProposedPlan?: boolean;
+  pullRequests?: RawThreadPullRequestLink[];
+  linkedPullRequest?: RawThreadLinkedPullRequest | null;
+  branchPullRequest?: RawThreadLinkedPullRequest | null;
+}
+
+interface RawThreadLinkedPullRequest {
+  projectId?: string;
+  repository?: string;
+  number?: number;
+  url?: string;
+}
+
+interface RawThreadPullRequestSnapshot {
+  state?: string;
+  isDraft?: boolean;
+  title?: string;
+  headBranch?: string;
+  baseBranch?: string;
+  updatedAt?: string;
+  mergedAt?: string | null;
+  closedAt?: string | null;
+}
+
+interface RawThreadPullRequestLink {
+  host?: string;
+  repository?: string;
+  number?: number;
+  url?: string;
+  source?: string;
+  snapshot?: RawThreadPullRequestSnapshot | null;
+  stack?: RawThreadPullRequestStack | null;
+  linkedAt?: string;
+}
+
+interface RawThreadPullRequestStack {
+  id?: string;
 }
 
 interface RawPendingRuntimeRequest {
@@ -1285,6 +1344,74 @@ function backgroundTasksHoldCompletion(tasks: BackgroundWorkWire[] | undefined):
     task.awaited === true || task.kind === 'subagent' || task.kind === 'background_task');
 }
 
+/**
+ * iOS threadPullRequestsOf (source-control-core threadPullRequests.ts:400-418): the links array, or the
+ * legacy single linkedPullRequest. branchPullRequest stands in when no link is visible
+ * (mobile thread-pr-presentation.ts:353-368).
+ */
+function threadPullRequestsJson(raw: RawShellThread): string {
+  const out: ThreadPullRequestLinkView[] = [];
+  const links: RawThreadPullRequestLink[] | undefined = raw.pullRequests;
+  if (links !== undefined) {
+    for (let i: number = 0; i < links.length; i++) {
+      const link: RawThreadPullRequestLink = links[i];
+      const snap: RawThreadPullRequestSnapshot | null | undefined = link.snapshot;
+      out.push({
+        host: safeString(link.host),
+        repository: safeString(link.repository),
+        number: typeof link.number === 'number' ? link.number : 0,
+        url: safeString(link.url),
+        source: safeString(link.source),
+        state: snap !== null && snap !== undefined ? safeString(snap.state) : '',
+        isDraft: snap !== null && snap !== undefined && snap.isDraft === true,
+        title: snap !== null && snap !== undefined ? safeString(snap.title) : '',
+        projectId: '',
+        hasStack: link.stack !== undefined && link.stack !== null,
+        stackId: link.stack !== undefined && link.stack !== null ? safeString(link.stack.id) : '',
+        headBranch: snap !== null && snap !== undefined ? safeString(snap.headBranch) : '',
+        baseBranch: snap !== null && snap !== undefined ? safeString(snap.baseBranch) : '',
+        linkedAt: safeString(link.linkedAt),
+        updatedAt: snap !== null && snap !== undefined ? safeString(snap.updatedAt) : '',
+        landedAt: snap !== null && snap !== undefined
+          ? (safeString(snap.mergedAt).length > 0 ? safeString(snap.mergedAt) : safeString(snap.closedAt)) : '',
+        hasSnapshot: snap !== null && snap !== undefined,
+      });
+    }
+  } else if (raw.linkedPullRequest !== undefined && raw.linkedPullRequest !== null) {
+    const legacy: RawThreadLinkedPullRequest = raw.linkedPullRequest;
+    out.push({
+      host: '', repository: safeString(legacy.repository), number: typeof legacy.number === 'number' ? legacy.number : 0,
+      url: safeString(legacy.url), source: 'manual', state: '', isDraft: false, title: '',
+      projectId: safeString(legacy.projectId), hasStack: false,
+      stackId: '', headBranch: '', baseBranch: '', linkedAt: '', updatedAt: '', landedAt: '', hasSnapshot: false,
+    });
+  }
+  let visible: number = 0;
+  for (let i: number = 0; i < out.length; i++) {
+    if (out[i].source !== 'stack-dismissed') {
+      visible++;
+    }
+  }
+  const branch: RawThreadLinkedPullRequest | null | undefined = raw.branchPullRequest;
+  if (visible === 0 && branch !== undefined && branch !== null) {
+    let dismissed: boolean = false;
+    for (let i: number = 0; i < out.length; i++) {
+      if (out[i].source === 'stack-dismissed' && out[i].url === safeString(branch.url)) {
+        dismissed = true;
+      }
+    }
+    if (!dismissed) {
+      out.push({
+        host: '', repository: safeString(branch.repository), number: typeof branch.number === 'number' ? branch.number : 0,
+        url: safeString(branch.url), source: 'branch', state: '', isDraft: false, title: '',
+        projectId: safeString(branch.projectId), hasStack: false,
+        stackId: '', headBranch: '', baseBranch: '', linkedAt: '', updatedAt: '', landedAt: '', hasSnapshot: false,
+      });
+    }
+  }
+  return out.length > 0 ? JSON.stringify(out) : '';
+}
+
 function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShellProject>): ThreadSummary | null {
   if (typeof raw.id !== 'string' || raw.id.length === 0) {
     return null;
@@ -1338,6 +1465,7 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
     lastErrorClass: safeString(raw.lastErrorClass),
     runtimeStatus: runtimeStatus,
     blockedOnThreadWait: safeBool(raw.blockedOnThreadWait),
+    pullRequestsJson: threadPullRequestsJson(raw),
     backgroundWorkHoldsCompletion: holdsCompletion,
     activeRunId: safeString(raw.activeRunId),
     latestRunId: latestRunId,

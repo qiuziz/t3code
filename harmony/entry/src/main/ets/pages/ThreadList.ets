@@ -165,6 +165,7 @@ export struct ThreadList {
   private compactRestore: CompactShelfAnchor | null = null;
 
   onSelectThread: (threadId: string) => void = (_threadId: string): void => {};
+  onOpenThreadPullRequests: (thread: ThreadSummary) => void = (_thread: ThreadSummary): void => {};
   onCreateThread: () => void = (): void => {};
   onSwitchConnection: () => void = (): void => {};
   onResumeUnsentDraft: (draft: UnsentTaskDraft) => void = (_draft: UnsentTaskDraft): void => {};
@@ -1276,6 +1277,11 @@ export struct ThreadList {
                         this.openFromShelf(entry.thread.id);
                       }
                     },
+                    onOpenPullRequests: (): void => {
+                      if (entry.thread !== null) {
+                        this.onOpenThreadPullRequests(entry.thread);
+                      }
+                    },
                     onPin: (): void => {
                       if (entry.thread !== null) {
                         this.onPinThread(entry.thread.id);
@@ -1357,6 +1363,11 @@ export struct ThreadList {
                         this.openFromShelf(entry.thread.id);
                       }
                     },
+                    onOpenPullRequests: (): void => {
+                      if (entry.thread !== null) {
+                        this.onOpenThreadPullRequests(entry.thread);
+                      }
+                    },
                     onPin: (): void => {
                       if (entry.thread !== null) {
                         this.onPinThread(entry.thread.id);
@@ -1424,6 +1435,8 @@ export struct ThreadList {
         .layoutWeight(1)
         .backgroundColor(this.pane === 'sidebar' ? IosTheme.DRAWER_BG : IosTheme.SCREEN_BG)
         .contentEndOffset(this.pane === 'sidebar' ? this.bottomInset : this.bottomInset)
+        // iOS sidebar list content is inset 8 on each side, top 6 (ThreadNavigationSidebar.tsx:834-837, 929-931).
+        .padding(this.pane === 'sidebar' ? { left: 8, right: 8, top: 6 } : {})
         .onScrollVisibleContentChange((start: VisibleListContentInfo, _end: VisibleListContentInfo) => {
           this.firstVisibleIndex = start.index;
         })

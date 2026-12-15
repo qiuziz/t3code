@@ -18,6 +18,8 @@ export class NativeIcons {
   static readonly CHEVRON_UP: string = 'chevronUp'; // chevron.up
   static readonly CHEVRON_RIGHT: string = 'chevronRight'; // chevron.right
   static readonly MENU: string = 'menu'; // line.3.horizontal
+  static readonly SIDEBAR_MAXIMIZE: string = 'sidebarMaximize'; // arrow.up.left.and.arrow.down.right (iOS useSidebarToggle.ts:21)
+  static readonly SIDEBAR_LEFT: string = 'sidebarLeft'; // sidebar.left (iOS useSidebarToggle.ts:21)
   static readonly MORE: string = 'more'; // ellipsis
 
   static readonly FOLDER: string = 'folder'; // folder
@@ -175,6 +177,12 @@ export struct NativeIcon {
   }
 
   private navSvgResource(): Resource | null {
+    if (this.name === NativeIcons.SIDEBAR_MAXIMIZE) {
+      return $r('app.media.t3_sidebar_maximize');
+    }
+    if (this.name === NativeIcons.SIDEBAR_LEFT) {
+      return $r('app.media.t3_sidebar_left');
+    }
     if (this.name === NativeIcons.TERMINAL) {
       return $r('app.media.t3_nav_terminal');
     }

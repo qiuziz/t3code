@@ -317,11 +317,11 @@ export class IosTheme {
   static STATUS_EMERALD: string = '#047857';
 
   static readonly LIST_HORIZONTAL_PADDING: number = 20;
-  static readonly ROW_VERTICAL_PADDING: number = 9;
+  static readonly ROW_VERTICAL_PADDING: number = 10; // iOS py-2.5 (thread-list-v2-row-appearance.ts:7)
   static readonly SLIM_ROW_MIN_HEIGHT: number = 42;
   static readonly CARD_ROW_MIN_HEIGHT: number = 50;
   static readonly SIDEBAR_ROW_MIN_HEIGHT: number = 48;
-  static readonly PROJECT_ICON_SIZE: number = 22;
+  static readonly PROJECT_ICON_SIZE: number = 20; // iOS titleTypography.body 16 * 1.25 (thread-list-v2-items.tsx:806)
   static readonly PROJECT_ICON_GAP: number = 8;
 
   static SIDEBAR_CARD_RADIUS: number = 12;

@@ -18,6 +18,8 @@ import {
   PullRequestReviewThreadView,
   PullRequestThreadCommentView,
   PullRequestReviewVerdict,
+  PullRequestStackDetailView,
+  PullRequestStackLayerView,
   PullRequestsStore,
   pullRequestLabelColor,
 } from '../state/PullRequestsStore';
@@ -65,6 +67,8 @@ const EMPTY_DETAIL: PullRequestDetailData = {
   autoMergeMethod: '',
   workflowApprovalsRequired: 0,
   visibility: '',
+  stackPosition: 0,
+  stackSize: 0,
   reviewers: [],
   labels: [],
   checks: [],
@@ -81,6 +85,7 @@ const EMPTY_DETAIL: PullRequestDetailData = {
     canRequestReviewers: false,
     canEditDescription: false,
     canSetLabels: false,
+    stacks: false,
   },
   viewerPermissions: {
     actions: [],
@@ -145,6 +150,12 @@ export struct PullRequestDetailView {
   @State reviewError: string = '';
   @State mergeSheetVisible: boolean = false;
   @State mergeMethod: string = '';
+  /** Stack card (iOS PullRequestStackCard.tsx). */
+  @State stackDetail: PullRequestStackDetailView | null = null;
+  @State stackExpanded: boolean = false;
+  /** Layers opened from the stack card; back returns to the layer below (iOS pushes the PullRequest route). */
+  private layerHistory: PullRequestEntryView[] = [];
+  @State layerDepth: number = 0;
 
   aboutToAppear(): void {
     this.registerBackHandler((): boolean => this.handleInnerBack());
@@ -163,6 +174,13 @@ export struct PullRequestDetailView {
     }
     if (this.mergeSheetVisible) {
       this.closeMergeSheet();
+      return true;
+    }
+    if (this.layerHistory.length > 0) {
+      const previous: PullRequestEntryView = this.layerHistory[this.layerHistory.length - 1];
+      this.layerHistory = this.layerHistory.slice(0, this.layerHistory.length - 1);
+      this.layerDepth = this.layerHistory.length;
+      this.showEntry(previous);
       return true;
     }
     return false;
@@ -196,9 +214,210 @@ export struct PullRequestDetailView {
       this.detail = detail;
       this.visibleComments = detail.comments.slice();
       this.loading = false;
+      void this.loadStack(store, entry, detail);
     } catch (caught) {
       this.loading = false;
       this.errorMessage = formatErrorMessage(caught as Object);
+    }
+  }
+
+  /**
+   * iOS usePullRequestStack.ts:20-22 asks `pullRequests.stack` only when the host reports stacks;
+   * otherwise the card falls back to the membership on the detail or the list row.
+   */
+  private async loadStack(
+    store: PullRequestsStore,
+    entry: PullRequestEntryView,
+    detail: PullRequestDetailData,
+  ): Promise<void> {
+    if (!detail.capabilities.stacks) {
+      this.stackDetail = null;
+      return;
+    }
+    const stack: PullRequestStackDetailView | null = await store.loadStack(this.refFor(entry));
+    if (this.entry !== null && this.entry.number === entry.number) {
+      this.stackDetail = stack;
+    }
+  }
+
+  private showEntry(entry: PullRequestEntryView): void {
+    this.entry = entry;
+    this.detail = null;
+    this.stackDetail = null;
+    this.stackExpanded = false;
+    this.section = 'overview';
+    void this.loadDetail();
+  }
+
+  private openStackLayer(layer: PullRequestStackLayerView): void {
+    const current: PullRequestEntryView | null = this.entry;
+    if (current === null || layer.number === current.number) {
+      return;
+    }
+    this.layerHistory = this.layerHistory.concat([current]);
+    this.layerDepth = this.layerHistory.length;
+    const next: PullRequestEntryView = {
+      provider: current.provider,
+      host: current.host,
+      projectId: current.projectId,
+      projectTitle: current.projectTitle,
+      repository: current.repository,
+      number: layer.number,
+      title: layer.title,
+      url: '',
+      author: null,
+      headBranch: layer.headBranch,
+      baseBranch: '',
+      state: layer.state,
+      isDraft: layer.isDraft,
+      mergeability: '',
+      additions: 0,
+      deletions: 0,
+      createdAt: '',
+      updatedAt: '',
+      viewerReviewRequested: false,
+      labels: [],
+      reviewDecision: '',
+      checksState: '',
+      visibility: '',
+      stackPosition: 0,
+      stackSize: 0,
+    };
+    this.showEntry(next);
+  }
+
+  /** "position of total": from the loaded stack, else the detail membership, else the list row. */
+  private stackPositionText(): string {
+    const number: number = this.entryNumber();
+    const stack: PullRequestStackDetailView | null = this.stackDetail;
+    if (stack !== null && stack.layers.length > 0) {
+      for (let i: number = 0; i < stack.layers.length; i++) {
+        if (stack.layers[i].number === number) {
+          return `${i + 1} of ${stack.layers.length}`;
+        }
+      }
+      return '';
+    }
+    const detail: PullRequestDetailData | null = this.detail;
+    if (detail !== null && detail.stackSize > 1) {
+      return `${detail.stackPosition} of ${detail.stackSize}`;
+    }
+    const entry: PullRequestEntryView | null = this.entry;
+    if (detail !== null && entry !== null && entry.number === detail.number && entry.stackSize > 1) {
+      return `${entry.stackPosition} of ${entry.stackSize}`;
+    }
+    return '';
+  }
+
+  private stackCanExpand(): boolean {
+    const stack: PullRequestStackDetailView | null = this.stackDetail;
+    return stack !== null && stack.layers.length > 0;
+  }
+
+  private layerStatusLabel(layer: PullRequestStackLayerView): string {
+    if (layer.isDraft && layer.state === 'open') {
+      return 'Draft';
+    }
+    if (layer.state === 'merged') {
+      return 'Merged';
+    }
+    if (layer.state === 'closed') {
+      return 'Closed';
+    }
+    return 'Open';
+  }
+
+  private layerStatusColor(layer: PullRequestStackLayerView): string {
+    if (layer.isDraft && layer.state === 'open') {
+      return IosTheme.FOREGROUND_MUTED;
+    }
+    if (layer.state === 'merged') {
+      return '#8B5CF6';
+    }
+    if (layer.state === 'closed') {
+      return IosTheme.DANGER_FG;
+    }
+    return IosTheme.EMERALD;
+  }
+
+  /** iOS PullRequestStackCard.tsx:22-96: "Stack" row with "N of M", expandable to the layers. */
+  @Builder
+  private StackCard() {
+    if (this.stackPositionText().length > 0) {
+      Column() {
+        Row({ space: 8 }) {
+          NativeIcon({ name: NativeIcons.PULL_REQUESTS, glyphSize: 14, color: IosTheme.FOREGROUND_MUTED });
+          Text('Stack')
+            .fontSize(14)
+            .fontColor(IosTheme.FOREGROUND)
+            .layoutWeight(1);
+          Text(this.stackPositionText())
+            .fontSize(13)
+            .fontColor(IosTheme.FOREGROUND_MUTED);
+          if (this.stackCanExpand()) {
+            NativeIcon({
+              name: this.stackExpanded ? NativeIcons.CHEVRON_UP : NativeIcons.CHEVRON_DOWN,
+              glyphSize: 12,
+              color: IosTheme.FOREGROUND_MUTED,
+            });
+          }
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          if (this.stackCanExpand()) {
+            this.stackExpanded = !this.stackExpanded;
+          }
+        });
+        if (this.stackExpanded && this.stackDetail !== null) {
+          ForEach(this.stackDetail.layers, (layer: PullRequestStackLayerView, index: number) => {
+            Row({ space: 8 }) {
+              Column()
+                .width(7)
+                .height(7)
+                .borderRadius(3.5)
+                .backgroundColor(this.layerStatusColor(layer));
+              Column({ space: 2 }) {
+                Text(layer.title.length > 0 ? layer.title : layer.headBranch)
+                  .fontSize(14)
+                  .fontColor(IosTheme.FOREGROUND)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                Text(`#${layer.number} · ${index + 1} of ${this.stackDetail !== null ? this.stackDetail.layers.length : 0}`)
+                  .fontSize(12)
+                  .fontColor(IosTheme.FOREGROUND_MUTED);
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start);
+              Text(layer.number === this.entryNumber() ? 'Current' : this.layerStatusLabel(layer))
+                .fontSize(12)
+                .fontColor(layer.number === this.entryNumber() ? IosTheme.FOREGROUND_MUTED : this.layerStatusColor(layer));
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor(layer.number === this.entryNumber() ? IosTheme.ROW_HOVER_BG : Color.Transparent)
+            .border({ width: { top: 0.5 }, color: IosTheme.BORDER })
+            .onClick(() => {
+              this.openStackLayer(layer);
+            });
+          }, (layer: PullRequestStackLayerView) => `layer-${layer.number}`);
+          if (this.stackDetail.base.length > 0) {
+            Text(`Base: ${this.stackDetail.base}. Open a layer to review it or merge the stack through that layer.`)
+              .fontSize(12)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 10, bottom: 10 });
+          }
+        }
+      }
+      .width('100%')
+      .borderRadius(12)
+      .backgroundColor(IosTheme.CARD_BG)
+      .border({ width: 1, color: IosTheme.BORDER })
+      .clip(true)
+      .alignItems(HorizontalAlign.Start);
     }
   }
 
@@ -1137,6 +1356,7 @@ export struct PullRequestDetailView {
   @Builder
   private Overview(detail: PullRequestDetailData) {
     Column({ space: 14 }) {
+      this.StackCard();
       this.Checks(detail);
       if (detail.body.trim().length > 0) {
         Column({ space: 4 }) {

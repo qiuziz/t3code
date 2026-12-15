@@ -1,4 +1,5 @@
 import { ThreadSummary } from '../../state/ThreadStore';
+import { ThreadPullRequestBadgeView, resolveThreadPullRequestBadge, threadPullRequestLinks } from './ThreadPullRequestBadge';
 import { UnsentTaskDraft } from '../../state/UnsentDraftsStore';
 import { IosTheme } from './IosTheme';
 import { ProviderIcon } from './ProviderIcon';
@@ -313,7 +314,7 @@ export struct ThreadListSectionHeader {
     if (this.divider) {
       Row({ space: 10 }) {
         Text(this.label)
-          .fontSize(12)
+          .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_TERTIARY);
         Divider()
@@ -327,13 +328,13 @@ export struct ThreadListSectionHeader {
     } else {
       Row({ space: 8 }) {
         Text(this.label)
-          .fontSize(12)
+          .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .maxLines(1)
           .layoutWeight(1)
           .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_MUTED);
         Text(String(this.count))
-          .fontSize(12)
+          .fontSize(13)
           .fontFeature('"tnum" on')
           .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_MUTED);
         Stack() {
@@ -388,6 +389,53 @@ export struct ThreadListRowCard {
   onRegenerateTitle: () => void = (): void => {};
   onArchive: () => void = (): void => {};
   onRequestDelete: () => void = (): void => {};
+  /** iOS row pull request badge press (thread-list-v2-items.tsx:1859-1862). */
+  onOpenPullRequests: () => void = (): void => {};
+
+  private pullRequestBadge(): ThreadPullRequestBadgeView | null {
+    if (this.metadata === null) {
+      return null;
+    }
+    return resolveThreadPullRequestBadge(threadPullRequestLinks(this.metadata.pullRequestsJson));
+  }
+
+  private pullRequestBadgeLabel(): string {
+    const badge: ThreadPullRequestBadgeView | null = this.pullRequestBadge();
+    return badge !== null ? badge.label : '';
+  }
+
+  private pullRequestBadgeColor(): string {
+    const badge: ThreadPullRequestBadgeView | null = this.pullRequestBadge();
+    if (badge === null || badge.state.length === 0 || badge.isDraft) {
+      return this.mutedColor();
+    }
+    if (badge.state === 'open') {
+      return IosTheme.EMERALD;
+    }
+    if (badge.state === 'closed') {
+      return IosTheme.DANGER_FG;
+    }
+    return '#8B5CF6';
+  }
+
+  /** iOS thread-list-v2-items.tsx:2563-2610: state glyph (12) + mono label, tappable. */
+  @Builder
+  private PullRequestBadge() {
+    if (this.pullRequestBadge() !== null) {
+      Row({ space: 3 }) {
+        NativeIcon({ name: NativeIcons.PULL_REQUESTS, glyphSize: 12, color: this.pullRequestBadgeColor() });
+        Text(this.pullRequestBadgeLabel())
+          .fontSize(13)
+          .fontFamily('monospace')
+          .fontColor(this.pullRequestBadgeColor());
+      }
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 4, right: 2 })
+      .onClick(() => {
+        this.onOpenPullRequests();
+      });
+    }
+  }
 
   private safeTitle(): string {
     return this.thread !== null ? this.thread.title : '';
@@ -499,7 +547,7 @@ export struct ThreadListRowCard {
     Row({ space: 5 }) {
       this.ProviderBadge();
       Text(this.providerLabel())
-        .fontSize(12)
+        .fontSize(13)
         .fontColor(this.mutedColor())
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -529,7 +577,7 @@ export struct ThreadListRowCard {
     Row({ space: 5 }) {
       NativeIcon({ name: NativeIcons.HOST, glyphSize: 12, color: this.mutedColor() });
       Text(this.hostLabel())
-        .fontSize(12)
+        .fontSize(13)
         .fontColor(this.mutedColor())
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -611,7 +659,7 @@ export struct ThreadListRowCard {
         this.StatusGlyph();
         if (this.trailing().timeText.length > 0) {
           Text(this.trailing().timeText)
-            .fontSize(12)
+            .fontSize(13)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.badgeColor());
         }
@@ -646,6 +694,7 @@ export struct ThreadListRowCard {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1);
 
+        this.PullRequestBadge();
         if (this.isSnoozed()) {
           NativeIcon({ name: NativeIcons.ALARM, glyphSize: 12, color: IosTheme.SKY });
         }
@@ -706,7 +755,8 @@ export struct ThreadListRowCard {
   private hasRowSecondLine(): boolean {
     const hasErr: boolean = (this.rawStatusKind() === 'failed' || this.rawStatusKind() === 'limited') &&
       this.lastErrorText().length > 0;
-    return hasErr || (this.showHostLine && this.hostLabel().length > 0) || this.hasProvider();
+    return hasErr || (this.showHostLine && this.hostLabel().length > 0) || this.hasProvider() ||
+      this.pullRequestBadge() !== null;
   }
 
   @Builder
@@ -720,10 +770,10 @@ export struct ThreadListRowCard {
         .justifyContent(FlexAlign.Center);
 
         Text(this.safeTitle())
-          .fontSize(15.5)
+          .fontSize(16)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.rowForegroundColor())
-          .lineHeight(21)
+          .lineHeight(23)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1);
@@ -737,7 +787,7 @@ export struct ThreadListRowCard {
         Row({ space: 8 }) {
           if ((this.rawStatusKind() === 'failed' || this.rawStatusKind() === 'limited') && this.lastErrorText().length > 0) {
             Text(this.lastErrorText())
-              .fontSize(12)
+              .fontSize(13)
               .fontColor(this.rawStatusKind() === 'limited' ? IosTheme.WARNING_FG : IosTheme.DANGER_FG)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -751,11 +801,12 @@ export struct ThreadListRowCard {
             Blank().layoutWeight(1);
           }
 
+          this.PullRequestBadge();
           if (this.hasProvider()) {
             Row({ space: 4 }) {
               ProviderIcon({ driver: this.providerLabel(), iconSize: 13 });
               Text(this.providerLabel())
-                .fontSize(12)
+                .fontSize(13)
                 .fontColor(this.mutedColor())
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -977,7 +1028,7 @@ export struct UnsentDraftRowCard {
           Row({ space: 4 }) {
             NativeIcon({ name: NativeIcons.COMPOSE, glyphSize: 13, color: IosTheme.AMBER });
             Text('Draft')
-              .fontSize(12)
+              .fontSize(13)
               .fontWeight(FontWeight.Bold)
               .fontColor(IosTheme.AMBER);
           }
@@ -997,7 +1048,7 @@ export struct UnsentDraftRowCard {
                   color: this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_TERTIARY,
                 });
                 Text(this.hostLabel())
-                  .fontSize(12)
+                  .fontSize(13)
                   .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_TERTIARY)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1006,7 +1057,7 @@ export struct UnsentDraftRowCard {
               .alignItems(VerticalAlign.Center);
             } else if (this.projectTitle().length > 0) {
               Text(this.projectTitle())
-                .fontSize(12)
+                .fontSize(13)
                 .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_TERTIARY)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
@@ -1014,7 +1065,7 @@ export struct UnsentDraftRowCard {
             Blank();
             if (this.timeText().length > 0) {
               Text(this.timeText())
-                .fontSize(12)
+                .fontSize(13)
                 .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_TERTIARY);
             }
           }

@@ -14,6 +14,7 @@ const METHOD_PULL_REQUESTS_LIST_STATS: string = 'pullRequests.listStats';
 const METHOD_PULL_REQUESTS_INVALIDATE: string = 'pullRequests.invalidate';
 const METHOD_PULL_REQUESTS_DETAIL: string = 'pullRequests.detail';
 const METHOD_PULL_REQUESTS_ACTIVITY: string = 'pullRequests.activity';
+const METHOD_PULL_REQUESTS_STACK: string = 'pullRequests.stack';
 const METHOD_PULL_REQUESTS_COMMENT: string = 'pullRequests.comment';
 const METHOD_PULL_REQUESTS_SUBMIT_REVIEW: string = 'pullRequests.submitReview';
 const METHOD_PULL_REQUESTS_RUN_ACTION: string = 'pullRequests.runAction';
@@ -192,6 +193,8 @@ export interface PullRequestCapabilitiesView {
   canRequestReviewers: boolean;
   canEditDescription: boolean;
   canSetLabels: boolean;
+  /** The host reports stacks (iOS usePullRequestStack.ts:20-22). */
+  stacks: boolean;
 }
 
 /** What this viewer may do; unreported permissions are granted by the server. */
@@ -253,6 +256,9 @@ export interface PullRequestDetailData {
   autoMergeMethod: string;
   workflowApprovalsRequired: number;
   visibility: string;
+  /** Stack membership from the detail (contracts pullRequest.ts:552-553); 0 when not in a stack. */
+  stackPosition: number;
+  stackSize: number;
   reviewers: PullRequestActorView[];
   labels: PullRequestLabelView[];
   checks: PullRequestCheckView[];
@@ -458,6 +464,7 @@ interface RawPullRequestCapabilities {
   reviewers?: RawPullRequestReviewerCapabilities;
   edit?: RawPullRequestEditCapabilities;
   labels?: boolean;
+  stacks?: boolean;
 }
 
 interface RawPullRequestViewerPermissions {
@@ -505,6 +512,7 @@ interface RawPullRequestDetail {
   autoMergeMethod?: string;
   workflowApprovalsRequired?: number;
   visibility?: string;
+  stack?: RawPullRequestStack | null;
   reviewers?: RawPullRequestActor[];
   labels?: RawPullRequestLabel[];
   checks?: RawPullRequestCheck[];
@@ -912,6 +920,7 @@ function parsePullRequestCapabilities(raw: RawPullRequestCapabilities | undefine
     canRequestReviewers: asBoolean(reviewers.request),
     canEditDescription: asBoolean(edit.changeRequest),
     canSetLabels: asBoolean(raw?.labels),
+    stacks: asBoolean(raw?.stacks),
   };
 }
 
@@ -969,6 +978,8 @@ export function parsePullRequestDetail(raw: object): PullRequestDetailData {
     autoMergeMethod: asString(wire.autoMergeMethod),
     workflowApprovalsRequired: asNumber(wire.workflowApprovalsRequired),
     visibility: asString(wire.visibility),
+    stackPosition: wire.stack === undefined || wire.stack === null ? 0 : asNumber(wire.stack.position),
+    stackSize: wire.stack === undefined || wire.stack === null ? 0 : asNumber(wire.stack.size),
     reviewers: actors,
     labels: parsePullRequestLabels(wire.labels),
     checks: parsePullRequestChecks(wire.checks),
@@ -1025,6 +1036,8 @@ export function applyPullRequestActivity(
     autoMergeMethod: detail.autoMergeMethod,
     workflowApprovalsRequired: detail.workflowApprovalsRequired,
     visibility: detail.visibility,
+    stackPosition: detail.stackPosition,
+    stackSize: detail.stackSize,
     reviewers: detail.reviewers,
     labels: detail.labels,
     checks: detail.checks,
@@ -1688,6 +1701,8 @@ function makePrQaFixtureDetail(entry: PullRequestEntryView): PullRequestDetailDa
     autoMergeMethod: '',
     workflowApprovalsRequired: 0,
     visibility: entry.visibility,
+  stackPosition: entry.stackPosition,
+  stackSize: entry.stackSize,
     reviewers: [],
     labels: entry.labels,
     checks: [{ name: 'ci', status: 'success', description: 'fixture', required: true, placeholder: false }],
@@ -1704,6 +1719,7 @@ function makePrQaFixtureDetail(entry: PullRequestEntryView): PullRequestDetailDa
       canRequestReviewers: false,
       canEditDescription: false,
       canSetLabels: false,
+      stacks: false,
     },
     viewerPermissions: {
       actions: ['merge'],
@@ -2238,6 +2254,8 @@ export class PullRequestsStore {
         autoMergeMethod: detail.autoMergeMethod,
         workflowApprovalsRequired: detail.workflowApprovalsRequired,
         visibility: detail.visibility,
+        stackPosition: detail.stackPosition,
+        stackSize: detail.stackSize,
         reviewers: detail.reviewers,
         labels: detail.labels,
         checks: detail.checks,
@@ -2352,6 +2370,35 @@ export class PullRequestsStore {
     await this.client.request(METHOD_PULL_REQUESTS_RUN_ACTION, payload);
   }
 
+  /**
+   * The stack a change request belongs to (`pullRequests.stack`, contracts rpc.ts:1393), or null when
+   * it is in none or the host cannot answer. iOS usePullRequestStack.ts:15-55.
+   */
+  async loadStack(ref: PullRequestRefInput): Promise<PullRequestStackDetailView | null> {
+    try {
+      const raw: object | null = await this.client.request(METHOD_PULL_REQUESTS_STACK, buildPullRequestRefWire(ref));
+      if (raw === null || raw === undefined) {
+        return null;
+      }
+      const wire: RawPullRequestStackDetail = raw as RawPullRequestStackDetail;
+      const layersRaw: RawPullRequestStackLayer[] = Array.isArray(wire.layers) ? wire.layers : [];
+      const layers: PullRequestStackLayerView[] = [];
+      for (let i: number = 0; i < layersRaw.length; i++) {
+        const layer: RawPullRequestStackLayer = layersRaw[i];
+        layers.push({
+          number: asNumber(layer.number),
+          title: asString(layer.title),
+          isDraft: layer.isDraft === true,
+          headBranch: asString(layer.headBranch),
+          state: asString(layer.state),
+        });
+      }
+      return { base: asString(wire.base), layers: layers };
+    } catch (_caught) {
+      return null;
+    }
+  }
+
   private async loadActivity(payload: PullRequestRefWire): Promise<object | null> {
     try {
       return await this.client.request(METHOD_PULL_REQUESTS_ACTIVITY, payload);
@@ -2365,4 +2412,30 @@ export class PullRequestsStore {
     this.requestGeneration++;
     this.changeHandlers = [];
   }
+}
+/** One layer of a pull request stack (contracts pullRequest.ts:562-577). */
+export interface PullRequestStackLayerView {
+  number: number;
+  title: string;
+  isDraft: boolean;
+  headBranch: string;
+  state: string;
+}
+
+export interface PullRequestStackDetailView {
+  base: string;
+  layers: PullRequestStackLayerView[];
+}
+
+interface RawPullRequestStackLayer {
+  number?: number;
+  title?: string;
+  isDraft?: boolean;
+  headBranch?: string;
+  state?: string;
+}
+
+interface RawPullRequestStackDetail {
+  base?: string;
+  layers?: RawPullRequestStackLayer[];
 }

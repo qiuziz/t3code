@@ -48,6 +48,8 @@ export interface ThreadMetadata {
   providerLabel: string;
   /** The initials the provider chip draws. */
   providerBadgeText: string;
+  /** Shell pull request links JSON (ThreadSummary.pullRequestsJson); empty when none. */
+  pullRequestsJson?: string;
   /** The status the row badges on, after the iOS row-status downgrades. */
   status: ThreadListStatusKind;
   /**
@@ -905,6 +907,7 @@ export function extractThreadMetadata(
     providerInstanceId: providerInstanceId,
     providerLabel: providerLabel,
     providerBadgeText: formatProviderBadgeText(providerLabel),
+    pullRequestsJson: thread.pullRequestsJson ?? '',
     status: badgeStatus,
     rawStatus: rawStatus,
     recede: badgeStatus === 'working' || badgeStatus === 'waiting',
