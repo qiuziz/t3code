@@ -88,6 +88,7 @@ import {
   ThreadTimelineItem,
   ThreadTimelineOptions,
   ThreadContextDivider,
+  ThreadNotificationRow,
   ThreadSubagentCard,
   ThreadSubagentGroupCard,
   ViewedImagesGrid,
@@ -2262,6 +2263,22 @@ export struct ThreadView {
                           shimmer: row.shimmer,
                           onToggle: (): void => {
                             this.toggleWorkGroup(row.runKey, row.expanded);
+                          },
+                        });
+                      } else if (row.kind === 'notification') {
+                        ThreadNotificationRow({
+                          label: row.label,
+                          detail: row.detail,
+                          sourceKind: row.message !== null && row.message.notificationSource !== undefined
+                            ? row.message.notificationSource : '',
+                          childThreadId: row.message !== null && row.message.notificationChildThreadId !== undefined
+                            ? row.message.notificationChildThreadId : '',
+                          expanded: this.expandedWorkRowIds.indexOf(row.id) >= 0,
+                          onToggle: (): void => {
+                            this.toggleWorkRow(row.id, this.expandedWorkRowIds.indexOf(row.id) >= 0);
+                          },
+                          onOpenSubagent: (childId: string): void => {
+                            this.openSubagentThread(childId);
                           },
                         });
                       } else if (row.kind === 'work-row') {

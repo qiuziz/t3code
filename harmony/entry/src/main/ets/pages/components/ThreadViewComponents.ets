@@ -1,4 +1,17 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import {
+  AssistantQuote,
+  MessageContextRecord,
+  UserFileQuote,
+  UserInlineContent,
+  UserInlinePiece,
+  buildUserInlineContent,
+  contextSheetFields,
+  fileQuoteLines,
+  findContextRecord,
+  flowPieces,
+  readMessageContextRecords,
+} from './MessageQuotes';
 import { ThreadAttachment, ThreadMessage } from '../../state/ThreadStore';
 import { IosTheme } from './IosTheme';
 import { ComposerTokens } from './ComposerSurface';
@@ -378,6 +391,14 @@ function htmlRenderCardTitle(message: ThreadMessage): string {
     return name;
   }
   return 'HTML preview';
+}
+
+/** User rows and system rows end a response, except subagent rows, which iOS keeps inside the turn. */
+function isResponseBoundary(message: ThreadMessage): boolean {
+  if (message.role === 'user') {
+    return true;
+  }
+  return message.role === 'system' && message.itemType !== 'subagent';
 }
 
 export function isThreadWorkMessage(message: ThreadMessage): boolean {
@@ -885,6 +906,7 @@ function appendRunRows(
   options: ThreadTimelineOptions,
   turnActive: boolean,
   labelSourceGroup: ThreadMessage[],
+  contentOnly: boolean = false,
 ): void {
   // iOS deriveThreadFeedRunFolds: one fold per turn covering reasoning, tools,
   // and intermediate assistant commentary; auto-collapses when the turn settles.
@@ -899,6 +921,7 @@ function appendRunRows(
     }
   }
   const label: string = runFoldLabel(labelSourceGroup.length > 0 ? labelSourceGroup : group, active);
+  if (!contentOnly) {
   rows.push({
     id: `run:${segmentKey}`,
     kind: 'run-fold',
@@ -915,7 +938,8 @@ function appendRunRows(
     shimmer: false,
     showTimestamp: false,
   });
-  if (!expanded) {
+  }
+  if (!expanded && !contentOnly) {
     return;
   }
   // iOS ThreadReasoningGroup: reasoning-only runs render as an independent Thought block;
@@ -1156,91 +1180,414 @@ function pushSubagentGroupRow(
   });
 }
 
+/** One presented unit of a turn: a run of work rows, or one row iOS places on its own. */
+interface SegmentEntry {
+  kind: string;
+  messages: ThreadMessage[];
+  images: string[];
+}
+
+function segmentEntry(kind: string, messages: ThreadMessage[]): SegmentEntry {
+  return { kind: kind, messages: messages, images: [] };
+}
+
+function isHtmlRenderMessage(message: ThreadMessage): boolean {
+  return message.itemType === 'dynamic_tool' && isHtmlRenderToolName(message.text);
+}
+
+/**
+ * Splits a turn into entries the way iOS groups feed rows: adjacent subagents form one
+ * group, notifications and html/MCP cards stand alone, and work, reasoning and
+ * intermediate assistant text share the foldable run between them.
+ */
+function buildSegmentEntries(segment: ThreadMessage[]): SegmentEntry[] {
+  const entries: SegmentEntry[] = [];
+  const viewedImages: string[] = [];
+  const pushWork = (item: ThreadMessage): void => {
+    const last: SegmentEntry | undefined = entries.length > 0 ? entries[entries.length - 1] : undefined;
+    if (last !== undefined && last.kind === 'work') {
+      last.messages.push(item);
+    } else {
+      entries.push(segmentEntry('work', [item]));
+    }
+  };
+  for (let k: number = 0; k < segment.length; k++) {
+    const item: ThreadMessage = segment[k];
+    const itemType: string = item.itemType !== undefined ? item.itemType : '';
+    if (itemType === 'viewed_image') {
+      const path: string = item.text.trim();
+      if (path.length > 0 && viewedImages.indexOf(path) < 0) {
+        viewedImages.push(path);
+      }
+    } else if (itemType === 'subagent') {
+      const last: SegmentEntry | undefined = entries.length > 0 ? entries[entries.length - 1] : undefined;
+      if (last !== undefined && last.kind === 'subagents') {
+        last.messages.push(item);
+      } else {
+        entries.push(segmentEntry('subagents', [item]));
+      }
+    } else if (itemType === 'notification') {
+      entries.push(segmentEntry('notification', [item]));
+    } else if (itemType === 'sent-message') {
+      entries.push(segmentEntry('sent-message', [item]));
+    } else if (isHtmlRenderMessage(item)) {
+      entries.push(segmentEntry('html-render', [item]));
+    } else if (looksLikeMcpAppMessage(item)) {
+      entries.push(segmentEntry('mcp-app', [item]));
+    } else if (item.role === 'assistant') {
+      entries.push(segmentEntry('assistant', [item]));
+    } else {
+      pushWork(item);
+    }
+  }
+  // Viewed images keep their Harmony place: one grid before the turn's final reply.
+  if (viewedImages.length > 0) {
+    const grid: SegmentEntry = segmentEntry('viewed-images', []);
+    grid.images = viewedImages;
+    let at: number = entries.length;
+    for (let e: number = entries.length - 1; e >= 0; e--) {
+      if (entries[e].kind === 'assistant') {
+        at = e;
+      }
+    }
+    entries.splice(at, 0, grid);
+  }
+  return entries;
+}
+
+function entryAssistant(entry: SegmentEntry): ThreadMessage | null {
+  return entry.kind === 'assistant' ? entry.messages[0] : null;
+}
+
+/** iOS isTerminalFeedMessage: the last message entry that is not an async delivery. */
+function isTerminalEntry(entry: SegmentEntry): boolean {
+  const assistant: ThreadMessage | null = entryAssistant(entry);
+  return assistant !== null && assistant.delivery !== 'async';
+}
+
+function isLiveSubagentGroup(entry: SegmentEntry): boolean {
+  for (let i: number = 0; i < entry.messages.length; i++) {
+    const m: ThreadMessage = entry.messages[i];
+    const status: string = m.subagentStatus !== undefined ? m.subagentStatus : (m.status !== undefined ? m.status : '');
+    if (m.pending || isActiveSubagentStatus(status)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** iOS staysOutOfFold, for the entry kinds Harmony presents. */
+function staysOutOfFold(entry: SegmentEntry): boolean {
+  return entry.kind === 'html-render' || entry.kind === 'mcp-app' || entry.kind === 'sent-message' ||
+    entry.kind === 'notification' || (entry.kind === 'subagents' && isLiveSubagentGroup(entry));
+}
+
+function isFoldableTrailingEntry(entry: SegmentEntry): boolean {
+  if (entry.kind !== 'work') {
+    return false;
+  }
+  for (let i: number = 0; i < entry.messages.length; i++) {
+    const m: ThreadMessage = entry.messages[i];
+    if (workItemIsActive(m) || messageIndicatesToolFailure(m)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const RICH_STRUCTURE_RE: RegExp = /(?:^#{1,6}\s+\S|^```|^\|.+\|\s*$)/m;
+const LIST_ITEM_RE: RegExp = /^\s*(?:[-*+]|\d+\.)\s+\S/gm;
+const INTERIM_NARRATION_START_RE: RegExp =
+  /^(?:now )?(?:let me|i(?:['’]ll| will| am|['’]m) (?:now |going to )?(?:check|read|look|inspect|run|search|edit|update|fix|test|verify|start|open|create|write|build|investigate|fetch|pull|push|commit|wait|watch|review|compare|trace|find|grep|scan|query|continue|proceed|try|clean|kill|stop)|i(?:['’]m| am) (?:now |still |currently )?(?:checking|reading|looking|inspecting|running|searching|editing|updating|fixing|testing|verifying|starting|opening|creating|writing|building|investigating|fetching|pulling|pushing|committing|waiting|watching|reviewing|comparing|tracing|finding|grepping|scanning|querying|continuing|proceeding|trying|cleaning|killing|stopping))\b/i;
+const ANSWER_OPENER_RE: RegExp =
+  /^(?:now )?let me\s+(?:just |briefly )?(?:take a (?:moment|second) to )?(?:know|be (?:clear|honest|direct|upfront|explicit)|summari[sz]e|explain|clarify|recap|answer|restate|reiterate)\b/i;
+const HOUSEKEEPING_TOOL_RE: RegExp =
+  /(?:^|[._:/-])(?:watch_pull_request|unwatch_pull_request|link_pull_requests?|link_issue|t3_background_wait|taskstop|manage_task|t3_preview_close|preview_close|device_close|t3_thread_organize)$/i;
+
+function listItemCount(text: string): number {
+  const matches: RegExpMatchArray | null = text.match(LIST_ITEM_RE);
+  return matches === null ? 0 : matches.length;
+}
+
+function isShortInterimNarration(text: string): boolean {
+  return text.length < 320 && text.indexOf('\n\n') < 0 && !RICH_STRUCTURE_RE.test(text) &&
+    listItemCount(text) === 0 && INTERIM_NARRATION_START_RE.test(text.trim()) &&
+    !ANSWER_OPENER_RE.test(text.trim());
+}
+
+function isThinReply(text: string): boolean {
+  return text.length <= 260 && !RICH_STRUCTURE_RE.test(text) && listItemCount(text) < 2;
+}
+
+/**
+ * shared selectRetainedTurnFoldAssistantIds, limited to what Harmony's feed carries:
+ * async replies and the answer a short sign-off followed. Steer and question answers
+ * are segment boundaries or unrendered rows here, so they cannot retain a reply.
+ */
+function retainedAssistantIds(entries: SegmentEntry[]): Set<string> {
+  const retained: Set<string> = new Set<string>();
+  let terminalIndex: number = -1;
+  for (let i: number = 0; i < entries.length; i++) {
+    const assistant: ThreadMessage | null = entryAssistant(entries[i]);
+    if (assistant === null) {
+      continue;
+    }
+    if (assistant.delivery === 'async') {
+      retained.add(assistant.id);
+    } else {
+      terminalIndex = i;
+    }
+    if (assistant.phase === 'final_answer') {
+      retained.add(assistant.id);
+    }
+  }
+  if (terminalIndex < 0) {
+    return retained;
+  }
+  const terminal: ThreadMessage = entries[terminalIndex].messages[0];
+  const terminalText: string = terminal.text.trim();
+  if (!isThinReply(terminalText)) {
+    return retained;
+  }
+  let housekeeping: number = 0;
+  let reply: ThreadMessage | null = null;
+  let blocked: boolean = false;
+  for (let cursor: number = terminalIndex - 1; cursor >= 0; cursor--) {
+    const entry: SegmentEntry = entries[cursor];
+    const assistant: ThreadMessage | null = entryAssistant(entry);
+    if (assistant !== null) {
+      if (assistant.delivery === 'async' || assistant.text.trim().length < 180) {
+        continue;
+      }
+      reply = assistant;
+      break;
+    }
+    if (entry.kind === 'work' && entry.messages.every((m: ThreadMessage): boolean => isReasoningMessage(m))) {
+      continue;
+    }
+    if (entry.kind === 'work' && entry.messages.length === 1 && entry.messages[0].itemType === 'dynamic_tool' &&
+      HOUSEKEEPING_TOOL_RE.test(entry.messages[0].text)) {
+      housekeeping += 1;
+      if (housekeeping <= 4) {
+        continue;
+      }
+    }
+    blocked = true;
+    break;
+  }
+  if (blocked || reply === null || reply.phase !== undefined) {
+    return retained;
+  }
+  const text: string = reply.text.trim();
+  if (text.length >= terminalText.length * 1.5 && !isShortInterimNarration(text)) {
+    retained.add(reply.id);
+  }
+  return retained;
+}
+
+function pushViewedImagesRow(rows: ThreadTimelineItem[], images: string[], runKey: string): void {
+  rows.push({
+    id: `viewed-images:${runKey}`,
+    kind: 'viewed-images',
+    message: null,
+    label: '',
+    detail: '',
+    expanded: false,
+    pending: false,
+    runKey: runKey,
+    revision: images.join('|'),
+    thought: '',
+    hasFailure: false,
+    shimmer: false,
+    showTimestamp: false,
+    viewedImages: images,
+  });
+}
+
+function pushStandaloneRow(rows: ThreadTimelineItem[], entry: SegmentEntry, runKey: string): void {
+  const message: ThreadMessage = entry.messages[0];
+  if (entry.kind === 'notification') {
+    const child: string = message.notificationChildThreadId !== undefined ? message.notificationChildThreadId : '';
+    const detail: string = message.detail !== undefined ? message.detail : '';
+    rows.push({
+      id: `notification:${message.id}`,
+      kind: 'notification',
+      message: message,
+      label: message.text,
+      detail: detail,
+      expanded: false,
+      pending: false,
+      runKey: runKey,
+      revision: `notif|${message.text.length}|${detail.length}|${child}`,
+      thought: '',
+      hasFailure: message.status === 'failed',
+      shimmer: false,
+      showTimestamp: false,
+    });
+    return;
+  }
+  if (entry.kind === 'html-render') {
+    const title: string = htmlRenderCardTitle(message);
+    rows.push({
+      id: `html-render:${message.id}`,
+      kind: 'html-render',
+      message: message,
+      label: title,
+      detail: message.detail !== undefined ? message.detail : '',
+      expanded: false,
+      pending: message.pending,
+      runKey: runKey,
+      revision: `html|${title}|${message.pending ? '1' : '0'}`,
+      thought: '',
+      hasFailure: false,
+      shimmer: false,
+      showTimestamp: false,
+    });
+    return;
+  }
+  const title: string = message.text.length > 0 ? message.text : 'MCP app';
+  rows.push({
+    id: `mcp-app:${message.id}`,
+    kind: 'mcp-app',
+    message: message,
+    label: title,
+    detail: message.detail !== undefined ? message.detail : '',
+    expanded: false,
+    pending: message.pending,
+    runKey: runKey,
+    revision: `mcp|${title}|${message.pending ? '1' : '0'}`,
+    thought: '',
+    hasFailure: false,
+    shimmer: false,
+    showTimestamp: false,
+  });
+}
+
+/**
+ * One turn of a response span, folded the way iOS deriveThreadFeedRunFolds does: the
+ * terminal reply, retained replies, and rows that stay out of the fold stay visible;
+ * everything else hides behind one `Worked for …` row placed at the first hidden row.
+ */
 function appendTurnSegment(
   rows: ThreadTimelineItem[],
   segment: ThreadMessage[],
   runKey: string,
   options: ThreadTimelineOptions,
 ): void {
-  const subagentItems: ThreadMessage[] = [];
-  const viewedImagePaths: string[] = [];
-  const seenImages: Set<string> = new Set<string>();
-  const coreItems: ThreadMessage[] = [];
-  for (let k: number = 0; k < segment.length; k++) {
-    const item: ThreadMessage = segment[k];
-    const itemType: string = item.itemType !== undefined ? item.itemType : '';
-    if (itemType === 'subagent') {
-      subagentItems.push(item);
-    } else if (itemType === 'viewed_image' && item.text.trim().length > 0) {
-      const p: string = item.text.trim();
-      if (!seenImages.has(p)) {
-        seenImages.add(p);
-        viewedImagePaths.push(p);
-      }
-    } else {
-      coreItems.push(item);
-    }
-  }
-  if (coreItems.length === 0) {
-    pushSubagentGroupRow(rows, subagentItems, options);
+  const entries: SegmentEntry[] = buildSegmentEntries(segment);
+  if (entries.length === 0) {
     return;
   }
-  // iOS deriveThreadFeedRunFolds: ONLY the final assistant message of a turn (with no
-  // trailing work/reasoning after it) is the terminal conclusion rendered outside the fold.
-  const lastCore: ThreadMessage = coreItems[coreItems.length - 1];
-  const hasTerminalAssistant: boolean = lastCore.role === 'assistant';
-  const terminalAssistant: ThreadMessage | null = hasTerminalAssistant ? lastCore : null;
-  const processItems: ThreadMessage[] = hasTerminalAssistant
-    ? coreItems.slice(0, coreItems.length - 1)
-    : coreItems;
-  const turnActive: boolean = groupIsActive(coreItems);
-
-  if (processItems.length > 0) {
-    let hasWorkOrReasoning: boolean = false;
-    for (let p: number = 0; p < processItems.length; p++) {
-      if (isThreadWorkMessage(processItems[p])) {
-        hasWorkOrReasoning = true;
-        break;
-      }
+  const turnActive: boolean = groupIsActive(segment);
+  let terminalIndex: number = -1;
+  for (let i: number = entries.length - 1; i >= 0; i--) {
+    if (isTerminalEntry(entries[i])) {
+      terminalIndex = i;
+      break;
     }
-    if (hasWorkOrReasoning) {
-      appendRunRows(rows, processItems, runKey, options, turnActive, coreItems);
-    } else {
-      // Intermediate assistant commentary without work/reasoning: no footer meta.
-      for (let p: number = 0; p < processItems.length; p++) {
-        pushAssistantRow(rows, processItems[p], false);
-      }
+  }
+  const effectiveTerminal: number = terminalIndex >= 0 ? terminalIndex : entries.length;
+  const retained: Set<string> = retainedAssistantIds(entries);
+  const hidden: boolean[] = [];
+  let hiddenCount: number = 0;
+  for (let i: number = 0; i < entries.length; i++) {
+    const entry: SegmentEntry = entries[i];
+    let hide: boolean = false;
+    if (!turnActive && i !== terminalIndex && entry.kind !== 'viewed-images') {
+      const trailingVisible: boolean = i > effectiveTerminal && !isFoldableTrailingEntry(entry);
+      const assistant: ThreadMessage | null = entryAssistant(entry);
+      const isRetained: boolean = assistant !== null && retained.has(assistant.id);
+      hide = !trailingVisible && !isRetained && !staysOutOfFold(entry);
+    }
+    hidden.push(hide);
+    if (hide) {
+      hiddenCount += 1;
     }
   }
 
-  if (viewedImagePaths.length > 0) {
+  const segmentKey: string = `${runKey}#${segment[0].id}`;
+  let expanded: boolean = turnActive;
+  if (!turnActive) {
+    if (containsValue(options.expandedRunKeys, segmentKey)) {
+      expanded = true;
+    } else if (containsValue(options.collapsedRunKeys, segmentKey)) {
+      expanded = false;
+    }
+  }
+  const hasFold: boolean = hiddenCount > 0 ||
+    (turnActive && segment.some((m: ThreadMessage): boolean => isThreadWorkMessage(m) &&
+      m.itemType !== 'notification'));
+  if (hasFold) {
+    const label: string = runFoldLabel(segment, turnActive);
     rows.push({
-      id: `viewed-images:${runKey}`,
-      kind: 'viewed-images',
+      id: `run:${segmentKey}`,
+      kind: 'run-fold',
       message: null,
-      label: '',
-      detail: '',
-      expanded: false,
+      label: label,
+      detail: turnActive ? runFoldStartedAt(segment) : '',
+      expanded: expanded,
       pending: false,
-      runKey: runKey,
-      revision: viewedImagePaths.join('|'),
+      runKey: segmentKey,
+      revision: `${label}|${expanded ? '1' : '0'}|0`,
       thought: '',
       hasFailure: false,
       shimmer: false,
       showTimestamp: false,
-      viewedImages: viewedImagePaths,
     });
   }
 
-  if (subagentItems.length > 0) {
-    pushSubagentGroupRow(rows, subagentItems, options);
-  }
+  let pendingWork: ThreadMessage[] = [];
+  const flushPendingWork = (): void => {
+    if (pendingWork.length === 0) {
+      return;
+    }
+    const chunk: ThreadMessage[] = pendingWork;
+    pendingWork = [];
+    let hasWork: boolean = false;
+    for (let i: number = 0; i < chunk.length; i++) {
+      if (isThreadWorkMessage(chunk[i])) {
+        hasWork = true;
+        break;
+      }
+    }
+    if (!hasWork) {
+      for (let i: number = 0; i < chunk.length; i++) {
+        pushAssistantRow(rows, chunk[i], false);
+      }
+      return;
+    }
+    appendRunRows(rows, chunk, runKey, options, turnActive, segment, true);
+  };
 
-  if (terminalAssistant !== null) {
-    // iOS showAssistantMeta: only the terminal settled assistant message gets Copy/Fork/Time.
-    const showAssistantMeta: boolean = !turnActive && !isMessageStreaming(terminalAssistant);
-    pushAssistantRow(rows, terminalAssistant, showAssistantMeta);
+  for (let i: number = 0; i < entries.length; i++) {
+    const entry: SegmentEntry = entries[i];
+    if (hidden[i] && !expanded) {
+      continue;
+    }
+    if (entry.kind === 'work') {
+      for (let w: number = 0; w < entry.messages.length; w++) {
+        pendingWork.push(entry.messages[w]);
+      }
+      continue;
+    }
+    if (entry.kind === 'assistant' && hidden[i]) {
+      pendingWork.push(entry.messages[0]);
+      continue;
+    }
+    flushPendingWork();
+    if (entry.kind === 'assistant' || entry.kind === 'sent-message') {
+      const message: ThreadMessage = entry.messages[0];
+      const showMeta: boolean = i === terminalIndex && !turnActive && !isMessageStreaming(message);
+      pushAssistantRow(rows, message, showMeta);
+    } else if (entry.kind === 'subagents') {
+      pushSubagentGroupRow(rows, entry.messages, options);
+    } else if (entry.kind === 'viewed-images') {
+      pushViewedImagesRow(rows, entry.images, runKey);
+    } else {
+      pushStandaloneRow(rows, entry, runKey);
+    }
   }
+  flushPendingWork();
 }
 
 /**
@@ -1265,7 +1612,7 @@ export function buildThreadTimeline(
   let i: number = 0;
   while (i < messages.length) {
     const message: ThreadMessage = messages[i];
-    if (message.role === 'user' || message.role === 'system') {
+    if (isResponseBoundary(message)) {
       const updatedAt: string = message.updatedAt !== undefined ? message.updatedAt : '';
       if (message.role === 'user' && message.freshContext === true) {
         rows.push({
@@ -1307,7 +1654,7 @@ export function buildThreadTimeline(
     }
     // Collect the entire response span until the next user/system boundary.
     let spanEnd: number = i + 1;
-    while (spanEnd < messages.length && messages[spanEnd].role !== 'user' && messages[spanEnd].role !== 'system') {
+    while (spanEnd < messages.length && !isResponseBoundary(messages[spanEnd])) {
       spanEnd += 1;
     }
     // Partition the span by runId (preserving first-seen order) so multi-run spans stay separated.
@@ -2114,113 +2461,399 @@ const USER_BUBBLE_HORIZONTAL_PADDING: number = 14;
 @Component
 struct UserBubbleQuotedText {
   @Prop rawText: string = '';
+  @Prop @Watch('onRecordsChanged') recordsKey: string = '';
+  @Prop records: object[] = [];
   @Prop maxWidth: Length = '100%';
   onOpenThreadRef: ((threadId: string) => void) | null = null;
-  @State private expandedQuoteIndex: number = -1;
+  @State private quoteSheetOpen: boolean = false;
+  @State private selectedQuote: AssistantQuote | null = null;
+  @State private selectedContextId: string = '';
+  @State private selectedLabel: string = '';
+  @State private contextSheetOpen: boolean = false;
 
-  private parsed(): ParsedUserQuote {
-    return parseUserQuotedMessage(this.rawText);
+  private onRecordsChanged(): void {}
+
+  private contextRecords(): MessageContextRecord[] {
+    return readMessageContextRecords(this.records);
   }
 
-  private chipIcon(kind: string): Resource {
-    if (kind === 'thread') {
-      return $r('sys.symbol.text_bubble_left_2');
+  private content(): UserInlineContent {
+    return buildUserInlineContent(this.rawText, this.contextRecords(), this.records.length > 0);
+  }
+
+  private flow(): UserInlinePiece[] {
+    return flowPieces(this.content().pieces);
+  }
+
+  /** Leading `> …` lines stay a markdown blockquote, as before. */
+  private leadingQuote(): string {
+    if (!this.rawText.trim().startsWith('>')) {
+      return '';
     }
-    if (kind === 'review-comment') {
-      return $r('sys.symbol.arrow_triangle_merge');
+    const lines: string[] = this.rawText.split(/\r?\n/);
+    const quoted: string[] = [];
+    for (let i: number = 0; i < lines.length; i++) {
+      const trimmed: string = lines[i].trim();
+      if (trimmed.length === 0 && quoted.length === 0) {
+        continue;
+      }
+      if (!trimmed.startsWith('>')) {
+        break;
+      }
+      quoted.push(trimmed.replace(/^>\s?/, ''));
     }
-    return $r('sys.symbol.doc_text');
+    return quoted.join('\n');
+  }
+
+  private afterLeadingQuote(): string {
+    const lines: string[] = this.rawText.split(/?
+/);
+    let i: number = 0;
+    while (i < lines.length && lines[i].trim().length === 0) {
+      i += 1;
+    }
+    while (i < lines.length && lines[i].trim().startsWith('>')) {
+      i += 1;
+    }
+    return lines.slice(i).join('
+').trim();
+  }
+
+  private chipColor(chipKind: string): string {
+    if (chipKind === 'citation' || chipKind === 'review-comment') {
+      return '#8A70DD';
+    }
+    if (chipKind === 'thread') {
+      return '#009C96';
+    }
+    if (chipKind === 'mention') {
+      return '#0096AF';
+    }
+    if (chipKind === 'terminal') {
+      return '#009F6E';
+    }
+    if (chipKind === 'skill') {
+      return '#B261BE';
+    }
+    return IosTheme.USER_BUBBLE_FG;
+  }
+
+  private openPiece(p: UserInlinePiece): void {
+    if (p.kind === 'quote' && p.quote !== null) {
+      this.selectedQuote = p.quote;
+      this.quoteSheetOpen = true;
+      return;
+    }
+    const record: MessageContextRecord | null = findContextRecord(this.contextRecords(), p.contextId);
+    if (record !== null && record.kind === 'thread' && record.threadId.length > 0 && this.onOpenThreadRef !== null) {
+      this.onOpenThreadRef(record.threadId);
+      return;
+    }
+    this.selectedContextId = p.contextId;
+    this.selectedLabel = record !== null ? record.label : p.text;
+    this.contextSheetOpen = true;
+  }
+
+  private selectedRecord(): MessageContextRecord | null {
+    return findContextRecord(this.contextRecords(), this.selectedContextId);
+  }
+
+  private async copyText(text: string): Promise<void> {
+    if (text.length === 0) {
+      return;
+    }
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.getUIContext().getPromptAction().showToast({ message: 'Copied' });
+    } catch (_caught) {
+      // Copy feedback is best-effort.
+    }
+  }
+
+  private quoteContextBefore(): string {
+    const quote: AssistantQuote | null = this.selectedQuote;
+    if (quote === null) {
+      return '';
+    }
+    const flat: string = quote.prefix.replace(/\s+/g, ' ');
+    if (flat.length <= 80) {
+      return flat.trimStart();
+    }
+    const cut: string = flat.substring(flat.length - 80);
+    const space: number = cut.indexOf(' ');
+    return `…${space >= 0 ? cut.substring(space + 1) : cut}`;
+  }
+
+  private quoteContextAfter(): string {
+    const quote: AssistantQuote | null = this.selectedQuote;
+    if (quote === null) {
+      return '';
+    }
+    const flat: string = quote.suffix.replace(/\s+/g, ' ');
+    if (flat.length <= 80) {
+      return flat.trimEnd();
+    }
+    const cut: string = flat.substring(0, 80);
+    const space: number = cut.lastIndexOf(' ');
+    return `${space >= 0 ? cut.substring(0, space) : cut}…`;
+  }
+
+  @Builder
+  QuoteSheetBuilder() {
+    Column({ space: 20 }) {
+      Text('Quote')
+        .fontSize(17)
+        .fontWeight(FontWeight.SemiBold)
+        .fontColor(IosTheme.FOREGROUND)
+        .width('100%')
+        .textAlign(TextAlign.Center)
+        .padding({ top: 16 });
+      Row({ space: 12 }) {
+        Column()
+          .width(4)
+          .borderRadius(2)
+          .backgroundColor(IosTheme.PRIMARY)
+          .height('100%');
+        Text() {
+          Span(this.quoteContextBefore()).fontColor(IosTheme.FOREGROUND_MUTED);
+          Span(this.selectedQuote !== null ? this.selectedQuote.text : '')
+            .fontColor(IosTheme.FOREGROUND)
+            .fontWeight(FontWeight.Medium);
+          Span(this.quoteContextAfter()).fontColor(IosTheme.FOREGROUND_MUTED);
+        }
+        .fontSize(16)
+        .lineHeight(22)
+        .layoutWeight(1)
+        .copyOption(CopyOptions.LocalDevice);
+      }
+      .width('100%')
+      .padding(16)
+      .borderRadius(16)
+      .backgroundColor(IosTheme.CARD_BG)
+      .alignItems(VerticalAlign.Top);
+      if (this.selectedQuote !== null && this.selectedQuote.comment.length > 0) {
+        Column({ space: 6 }) {
+          Text('Comment')
+            .fontSize(13)
+            .fontColor(IosTheme.FOREGROUND_MUTED);
+          Text(this.selectedQuote.comment)
+            .fontSize(16)
+            .fontColor(IosTheme.FOREGROUND)
+            .width('100%')
+            .padding(16)
+            .borderRadius(16)
+            .backgroundColor(IosTheme.CARD_BG)
+            .copyOption(CopyOptions.LocalDevice);
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start);
+      }
+      Column() {
+        if (this.selectedQuote !== null && this.selectedQuote.threadId.length > 0 && this.onOpenThreadRef !== null) {
+          Row() {
+            Text('Go to message')
+              .fontSize(16)
+              .fontColor(IosTheme.FOREGROUND);
+          }
+          .width('100%')
+          .height(48)
+          .padding({ left: 16, right: 16 })
+          .onClick((): void => {
+            const quote: AssistantQuote | null = this.selectedQuote;
+            const open: ((threadId: string) => void) | null = this.onOpenThreadRef;
+            this.quoteSheetOpen = false;
+            if (quote !== null && open !== null) {
+              open(quote.threadId);
+            }
+          });
+          Divider().color(IosTheme.BORDER_SUBTLE);
+        }
+        Row() {
+          Text('Copy quote')
+            .fontSize(16)
+            .fontColor(IosTheme.FOREGROUND);
+        }
+        .width('100%')
+        .height(48)
+        .padding({ left: 16, right: 16 })
+        .onClick((): void => {
+          const quote: AssistantQuote | null = this.selectedQuote;
+          void this.copyText(quote !== null ? quote.text : '');
+        });
+      }
+      .width('100%')
+      .borderRadius(16)
+      .backgroundColor(IosTheme.CARD_BG)
+      .alignItems(HorizontalAlign.Start);
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, bottom: 20 })
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  ContextSheetBuilder() {
+    Column({ space: 16 }) {
+      Text(this.selectedRecord() !== null ? this.selectedLabel : 'Context unavailable')
+        .fontSize(17)
+        .fontWeight(FontWeight.SemiBold)
+        .fontColor(IosTheme.FOREGROUND)
+        .width('100%')
+        .textAlign(TextAlign.Center)
+        .padding({ top: 16 });
+      if (this.selectedRecord() === null) {
+        Text('Context unavailable. The reference was copied without its payload.')
+          .fontSize(16)
+          .fontColor(IosTheme.FOREGROUND);
+      }
+      ForEach(contextSheetFields(this.selectedRecord()), (field: string[], index: number) => {
+        Column({ space: 4 }) {
+          Text(field[0])
+            .fontSize(12)
+            .fontColor(IosTheme.FOREGROUND_MUTED);
+          Text(field[1])
+            .fontSize(field[0] === 'Diff' || field[0] === 'Path' ? 13 : 16)
+            .fontFamily(field[0] === 'Diff' || field[0] === 'Path' ? 'monospace' : undefined)
+            .fontColor(IosTheme.FOREGROUND)
+            .copyOption(CopyOptions.LocalDevice);
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start);
+      }, (field: string[], index: number): string => `ctx:${index}:${field[0]}`);
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, bottom: 20 })
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  InlineChip(p: UserInlinePiece) {
+    Text(p.text)
+      .fontSize(14)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(p.unavailable ? IosTheme.FOREGROUND_MUTED : this.chipColor(p.chipKind))
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .constraintSize({ maxWidth: 240 })
+      .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+      .margin({ right: 3 })
+      .borderRadius(6)
+      .backgroundColor(IosTheme.isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.06)')
+      .onClick((): void => {
+        this.openPiece(p);
+      });
   }
 
   build() {
     Column({ space: 6 }) {
-      if (this.parsed().chips.length > 0) {
+      if (this.leadingQuote().length > 0 && !this.content().hasChips) {
+        Row({ space: 8 }) {
+          Column()
+            .width(2.5)
+            .borderRadius(1.5)
+            .backgroundColor(IosTheme.PRIMARY)
+            .opacity(0.8);
+          Text(this.leadingQuote())
+            .fontSize(13)
+            .lineHeight(18)
+            .fontColor(IosTheme.USER_BUBBLE_FG)
+            .opacity(0.78)
+            .layoutWeight(1);
+        }
+        .alignItems(VerticalAlign.Top);
+        if (this.afterLeadingQuote().length > 0) {
+          Text(this.afterLeadingQuote())
+            .fontSize(16)
+            .lineHeight(22)
+            .fontColor(IosTheme.USER_BUBBLE_FG)
+            .wordBreak(WordBreak.BREAK_WORD)
+            .constraintSize({ maxWidth: this.maxWidth });
+        }
+      } else if (this.content().hasChips) {
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          ForEach(this.parsed().chips, (chip: UserContextChip, index: number) => {
-            Row({ space: 5 }) {
-              SymbolGlyph(this.chipIcon(chip.kind))
-                .fontSize(12)
-                .fontColor([chip.kind === 'thread' ? IosTheme.PRIMARY : IosTheme.FOREGROUND_MUTED]);
-              Text(chip.label)
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(IosTheme.USER_BUBBLE_FG)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: 220 });
-              if (chip.kind === 'thread' && chip.targetThreadId.length > 0) {
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(10)
-                  .fontColor([IosTheme.FOREGROUND_TERTIARY]);
-              }
+          ForEach(this.flow(), (p: UserInlinePiece, index: number) => {
+            if (p.kind === 'break') {
+              Row().width('100%').height(0);
+            } else if (p.kind === 'text') {
+              Text(`${p.text} `)
+                .fontSize(16)
+                .lineHeight(22)
+                .fontColor(IosTheme.USER_BUBBLE_FG);
+            } else {
+              this.InlineChip(p);
             }
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .margin({ right: 6, bottom: 4 })
-            .borderRadius(10)
-            .backgroundColor(IosTheme.isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.06)')
-            .border({ width: 0.5, color: IosTheme.BORDER })
-            .alignItems(VerticalAlign.Center)
-            .onClick((): void => {
-              if (chip.kind === 'thread' && chip.targetThreadId.length > 0 && this.onOpenThreadRef !== null) {
-                this.onOpenThreadRef(chip.targetThreadId);
-              }
-            });
-          }, (chip: UserContextChip, index: number): string => `chip:${index}:${chip.label}`);
+          }, (p: UserInlinePiece, index: number): string => `p:${index}:${p.kind}:${p.text}`);
         }
+        .width('100%')
         .constraintSize({ maxWidth: this.maxWidth });
-      }
-
-      ForEach(this.parsed().quotes, (item: UserQuotedCitation, index: number) => {
-        Column({ space: 6 }) {
-          Row({ space: 8 }) {
-            Column()
-              .width(2.5)
-              .constraintSize({ minHeight: 16 })
-              .borderRadius(1.5)
-              .backgroundColor(IosTheme.PRIMARY)
-              .opacity(0.8);
-            Text(item.quote)
-              .fontSize(13)
-              .lineHeight(18)
-              .fontColor(IosTheme.USER_BUBBLE_FG)
-              .opacity(0.78)
-              .maxLines(this.expandedQuoteIndex === index ? 40 : 3)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .wordBreak(WordBreak.BREAK_WORD)
-              .layoutWeight(1);
-          }
-          .constraintSize({ maxWidth: this.maxWidth })
-          .padding({ left: 8, right: 10, top: 6, bottom: 6 })
-          .borderRadius(10)
-          .backgroundColor(IosTheme.isDark ? '#1AFFFFFF' : '#12000000')
-          .alignItems(VerticalAlign.Center)
-          .onClick((): void => {
-            this.expandedQuoteIndex = this.expandedQuoteIndex === index ? -1 : index;
-          });
-
-          if (item.comment.length > 0) {
-            Text(item.comment)
-              .fontSize(16)
-              .lineHeight(22)
-              .fontColor(IosTheme.USER_BUBBLE_FG)
-              .wordBreak(WordBreak.BREAK_WORD)
-              .constraintSize({ maxWidth: this.maxWidth });
-          }
-        }
-        .alignItems(HorizontalAlign.Start)
-        .constraintSize({ maxWidth: this.maxWidth });
-      }, (item: UserQuotedCitation, index: number): string => `q:${index}:${item.quote.length}:${item.comment.length}`);
-
-      if (this.parsed().body.length > 0 || (this.parsed().quotes.length === 0 && this.parsed().chips.length === 0)) {
-        Text(this.parsed().body.length > 0 ? this.parsed().body : this.rawText)
+      } else {
+        Text(this.rawText)
           .fontSize(16)
           .lineHeight(22)
           .fontColor(IosTheme.USER_BUBBLE_FG)
           .wordBreak(WordBreak.BREAK_WORD)
           .constraintSize({ maxWidth: this.maxWidth });
       }
+
+      ForEach(this.content().fileQuotes, (fq: UserFileQuote, index: number) => {
+        Column({ space: 4 }) {
+          Text(fq.label)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(IosTheme.USER_BUBBLE_FG)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          ForEach(fileQuoteLines(fq.record), (line: string[], lineIndex: number) => {
+            Row({ space: 12 }) {
+              Text(line[0])
+                .fontSize(12)
+                .fontFamily('monospace')
+                .fontColor(IosTheme.USER_BUBBLE_FG)
+                .opacity(0.55);
+              Text(line[1])
+                .fontSize(12)
+                .fontFamily('monospace')
+                .fontColor(IosTheme.USER_BUBBLE_FG)
+                .opacity(0.8)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1);
+            }
+            .width('100%');
+          }, (line: string[], lineIndex: number): string => `fl:${lineIndex}:${line[0]}`);
+        }
+        .alignItems(HorizontalAlign.Start)
+        .constraintSize({ maxWidth: this.maxWidth })
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .borderRadius(8)
+        .backgroundColor(IosTheme.isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.06)')
+        .onClick((): void => {
+          this.selectedContextId = fq.record.contextId;
+          this.selectedLabel = fq.label;
+          this.contextSheetOpen = true;
+        });
+      }, (fq: UserFileQuote, index: number): string => `fq:${index}:${fq.record.contextId}`);
     }
-    .alignItems(HorizontalAlign.Start);
+    .alignItems(HorizontalAlign.Start)
+    .bindSheet($$this.quoteSheetOpen, this.QuoteSheetBuilder(), {
+      height: SheetSize.MEDIUM,
+      showClose: true,
+      dragBar: true,
+      backgroundColor: IosTheme.SCREEN_BG,
+      onDisappear: (): void => {
+        this.quoteSheetOpen = false;
+      },
+    })
+    .bindSheet($$this.contextSheetOpen, this.ContextSheetBuilder(), {
+      height: SheetSize.MEDIUM,
+      showClose: true,
+      dragBar: true,
+      backgroundColor: IosTheme.SCREEN_BG,
+      onDisappear: (): void => {
+        this.contextSheetOpen = false;
+      },
+    });
   }
 }
 
@@ -2246,6 +2879,20 @@ export struct UserMessageBubble {
 
   private presentation(): UserMessagePresentation {
     return resolveUserMessagePresentation(this.message);
+  }
+
+  /** Changes when the message's context records change, so the quoted text rebinds. */
+  private recordsKey(): string {
+    const records: object[] | undefined = this.message !== null ? this.message.contextRecords : undefined;
+    if (records === undefined || records.length === 0) {
+      return '';
+    }
+    const parts: string[] = [];
+    const parsed: MessageContextRecord[] = readMessageContextRecords(records);
+    for (let i: number = 0; i < parsed.length; i++) {
+      parts.push(`${parsed[i].contextId}:${parsed[i].label.length}:${parsed[i].diff.length}`);
+    }
+    return parts.join(',');
   }
 
   private messageText(): string {
@@ -2449,9 +3096,14 @@ export struct UserMessageBubble {
               .width(ATTACHMENT_CARD_WIDTH);
             }
             if (this.messageText().length > 0) {
-              if (this.messageText().indexOf('t3-citation://') >= 0 || this.messageText().indexOf('t3-context://') >= 0 || this.messageText().indexOf('t3://') >= 0 || this.messageText().trim().startsWith('>')) {
+              if (this.messageText().indexOf('t3-citation://') >= 0 || this.messageText().indexOf('t3-context://') >= 0 || this.messageText().indexOf('t3://') >= 0 || this.messageText().trim().startsWith('>') ||
+                (this.message !== null && this.message.contextRecords !== undefined && this.message.contextRecords.length > 0 &&
+                  this.messageText().indexOf('](t3') >= 0)) {
                 UserBubbleQuotedText({
                   rawText: this.messageText(),
+                  recordsKey: this.recordsKey(),
+                  records: this.message !== null && this.message.contextRecords !== undefined
+                    ? this.message.contextRecords : [],
                   maxWidth: this.messageBodyMaxWidth(),
                   onOpenThreadRef: this.onOpenThreadRef,
                 });
@@ -3220,6 +3872,83 @@ export struct ThreadSubagentGroupCard {
     }
     .width('100%')
     .padding({ top: 4, bottom: 4 });
+  }
+}
+
+/** iOS standalone notification activity row: source icon plus the notification summary. */
+@Component
+export struct ThreadNotificationRow {
+  @Prop label: string = '';
+  @Prop detail: string = '';
+  @Prop sourceKind: string = '';
+  @Prop childThreadId: string = '';
+  @Prop expanded: boolean = false;
+  onToggle: () => void = (): void => {};
+  onOpenSubagent: (threadId: string) => void = (_threadId: string): void => {};
+
+  private iconName(): string {
+    if (this.sourceKind === 'subagent' || this.sourceKind === 'delegated_task') {
+      return NativeIcons.WORK_TOOL;
+    }
+    if (this.sourceKind === 'command') {
+      return NativeIcons.TERMINAL;
+    }
+    if (this.sourceKind === 'monitor') {
+      return NativeIcons.WORK_READ;
+    }
+    return NativeIcons.BELL;
+  }
+
+  build() {
+    Column({ space: 4 }) {
+      Row({ space: 6 }) {
+        NativeIcon({
+          name: this.iconName(),
+          glyphSize: 14,
+          color: IosTheme.FOREGROUND_MUTED,
+        });
+        Text(this.label)
+          .fontSize(13)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1);
+        if (this.childThreadId.length > 0) {
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(10)
+            .fontColor([IosTheme.FOREGROUND_TERTIARY]);
+        } else if (this.detail.length > 0) {
+          DisclosureChevron({ expanded: this.expanded, glyphSize: 10 });
+        }
+      }
+      .width('100%')
+      .height(30)
+      .alignItems(VerticalAlign.Center)
+      .onClick((): void => {
+        if (this.childThreadId.length > 0) {
+          this.onOpenSubagent(this.childThreadId);
+          return;
+        }
+        if (this.detail.length > 0) {
+          this.onToggle();
+        }
+      });
+      if (this.expanded && this.childThreadId.length === 0 && this.detail.length > 0) {
+        Text(this.detail)
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor(IosTheme.FOREGROUND_TERTIARY)
+          .copyOption(CopyOptions.LocalDevice)
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .borderWidth({ left: 2 })
+          .borderColor(IosTheme.BORDER)
+          .backgroundColor(IosTheme.SUBTLE_BG);
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: 22, right: 2, top: 1, bottom: 1 });
   }
 }
 

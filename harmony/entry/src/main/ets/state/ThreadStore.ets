@@ -259,6 +259,16 @@ export interface ThreadMessage {
   deletions?: number;
   /** The message's ChatAttachment rows, as the wire sent them; absent on older rows. */
   attachments?: ThreadAttachment[];
+  /** assistant_message phase (`commentary` | `final_answer`), when the wire sent one. */
+  phase?: string;
+  /** assistant_message delivery; `async` marks a mid-turn message that is not the turn's answer. */
+  delivery?: string;
+  /** user_message context.records, as the wire sent them (composer quotes and mentions). */
+  contextRecords?: object[];
+  /** notification.source.kind (`subagent`, `command`, ...). */
+  notificationSource?: string;
+  /** Child thread a subagent notification opens. */
+  notificationChildThreadId?: string;
 }
 
 /** `packages/contracts` ChatAttachment, as the feed needs it. */
@@ -853,6 +863,7 @@ interface RawConversationMessage {
   scheduledTaskId?: string;
   senderThreadId?: string;
   freshContext?: boolean;
+  context?: Object;
 }
 
 /** `packages/contracts` ChatAttachment, as the wire carries it. */
@@ -874,6 +885,12 @@ interface RawTurnItem {
   scheduledTaskId?: string;
   senderThreadId?: string;
   freshContext?: boolean;
+  phase?: string;
+  delivery?: string;
+  context?: Object;
+  summary?: string;
+  detail?: string;
+  source?: Object;
   childThreadId?: string;
   subagentId?: string;
   driver?: string;
@@ -1604,6 +1621,135 @@ function detailErrorOutcome(message: string): ThreadTurnItemDetailOutcome {
   return outcome;
 }
 
+
+/** user_message.context.records, kept only when the wire sent a list. */
+function readContextRecords(context: Object | undefined): object[] {
+  const record: Record<string, Object> | undefined = asRecord(context);
+  if (record === undefined) {
+    return [];
+  }
+  const records: Object | undefined = record['records'];
+  if (records === undefined || !Array.isArray(records)) {
+    return [];
+  }
+  return records as object[];
+}
+
+function asRecord(value: Object | undefined): Record<string, Object> | undefined {
+  if (value === undefined || value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  return value as Record<string, Object>;
+}
+
+/** shared resolveT3McpToolId reduced to one tool, plus OpenCode's execute code mode. */
+function isT3ToolName(toolName: string, tool: string): boolean {
+  if (toolName === 'execute') {
+    return true;
+  }
+  const label: string = toolName.replace(/\s+(?:complete|completed)\s*$/i, '').trim().toLowerCase();
+  if (label === tool) {
+    return true;
+  }
+  const mcp: RegExpMatchArray | null = /^mcp__(.+?)__(.+)$/.exec(label);
+  if (mcp !== null) {
+    const server: string = mcp[1];
+    return (server === 't3-code' || server === 't3_code' || server === 't3code') && mcp[2] === tool;
+  }
+  const ns: RegExpMatchArray | null = /^(?:t3[-_]code[-_]direct|t3-code|t3_code|t3code)(?:[.:/]|\s*·\s*)(.+)$/.exec(label);
+  return ns !== null && ns[1] === tool;
+}
+
+interface ToolResultRead {
+  found: boolean;
+  failed: boolean;
+  data?: Object;
+}
+
+/** Unwraps the MCP result envelope the way shared readResult does. */
+function readToolResultData(value: Object | undefined, depth: number): ToolResultRead {
+  const miss: ToolResultRead = { found: false, failed: false };
+  if (depth > 4 || value === undefined || value === null) {
+    return miss;
+  }
+  if (typeof value === 'string') {
+    try {
+      return readToolResultData(JSON.parse(value) as Object, depth + 1);
+    } catch (_caught) {
+      return miss;
+    }
+  }
+  if (Array.isArray(value)) {
+    let found: boolean = false;
+    let failed: boolean = false;
+    let data: Object | undefined = undefined;
+    const blocks: Object[] = value as Object[];
+    for (let i: number = 0; i < blocks.length; i++) {
+      const block: Record<string, Object> | undefined = asRecord(blocks[i]);
+      let text: Object | undefined = block !== undefined ? block['text'] : undefined;
+      const textRecord: Record<string, Object> | undefined = asRecord(text);
+      if (textRecord !== undefined && textRecord['text'] !== undefined) {
+        text = textRecord['text'];
+      }
+      const nested: ToolResultRead = readToolResultData(text, depth + 1);
+      if (!found && nested.found) {
+        found = true;
+        data = nested.data;
+      }
+      failed = failed || nested.failed;
+    }
+    const result: ToolResultRead = { found: found, failed: failed };
+    if (data !== undefined) {
+      result.data = data;
+    }
+    return result;
+  }
+  const record: Record<string, Object> | undefined = asRecord(value);
+  if (record === undefined) {
+    return miss;
+  }
+  const err: Object | undefined = record['error'];
+  const failed: boolean = record['isError'] === true || record['is_error'] === true ||
+    record['_tag'] === 'OrchestratorMcpFailure' || (err !== undefined && err !== null);
+  let content: Object | undefined = record['structuredContent'];
+  if (content === undefined) {
+    content = record['content'];
+  }
+  if (content === undefined && typeof record['output'] === 'string') {
+    const out: string = record['output'] as string;
+    const marker: number = out.indexOf('\nCommand output:\n');
+    if (marker >= 0) {
+      content = out.substring(marker + '\nCommand output:\n'.length);
+    }
+  }
+  if (content !== undefined) {
+    const nested: ToolResultRead = readToolResultData(content, depth + 1);
+    const result: ToolResultRead = { found: nested.found, failed: failed || nested.failed };
+    if (nested.data !== undefined) {
+      result.data = nested.data;
+    }
+    return result;
+  }
+  return { found: true, failed: failed, data: value };
+}
+
+/** shared sentMessageFromToolItem: the text a completed send_to_user showed the user. */
+function sentMessageFromTool(toolName: string, output: Object | undefined): string {
+  if (!isT3ToolName(toolName, 'send_to_user')) {
+    return '';
+  }
+  const read: ToolResultRead = readToolResultData(output, 0);
+  if (read.failed || !read.found) {
+    return '';
+  }
+  const data: Record<string, Object> | undefined = asRecord(read.data);
+  const sent: Object | undefined = data !== undefined ? data['sentMessage'] : undefined;
+  if (typeof sent !== 'string' || sent.trim().length === 0 || sent.length > 4000) {
+    return '';
+  }
+  return sent;
+}
+
 function createWorkMessage(
   rawItem: RawTurnItem,
   itemType: string,
@@ -1682,6 +1828,10 @@ function extractTurnItemAsMessage(
     if (attachments.length > 0) {
       message.attachments = attachments;
     }
+    const contextRecords: object[] = readContextRecords(rawItem.context);
+    if (contextRecords.length > 0) {
+      message.contextRecords = contextRecords;
+    }
     return message;
   }
   if (itemType === 'assistant_message') {
@@ -1705,6 +1855,12 @@ function extractTurnItemAsMessage(
     // Branch from here forks this row's run, so the run id must survive the projection.
     if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
       message.runId = rawItem.runId;
+    }
+    if (typeof rawItem.phase === 'string' && rawItem.phase.length > 0) {
+      message.phase = rawItem.phase;
+    }
+    if (typeof rawItem.delivery === 'string' && rawItem.delivery.length > 0) {
+      message.delivery = rawItem.delivery;
     }
     return message;
   }
@@ -1915,6 +2071,24 @@ function extractTurnItemAsMessage(
     const toolName: string = typeof rawItem.toolName === 'string' && rawItem.toolName.length > 0
       ? rawItem.toolName
       : (typeof rawItem.title === 'string' ? rawItem.title : '');
+    const sentText: string = rawItem.status === 'completed' ? sentMessageFromTool(toolName, rawItem.output) : '';
+    if (sentText.length > 0) {
+      // iOS renders a completed send_to_user as the agent's own reply (sent-message entry).
+      const sentMsg: ThreadMessage = {
+        id: id,
+        role: 'assistant',
+        text: sentText,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+        pending: false,
+        itemType: 'sent-message',
+      };
+      if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+        sentMsg.runId = rawItem.runId;
+      }
+      attachRunInfo(sentMsg, runMap);
+      return sentMsg;
+    }
     if (toolName === 'view_image' && rawItem.input !== undefined && rawItem.input !== null && typeof rawItem.input === 'object') {
       const inputObj: Record<string, Object> = rawItem.input as Record<string, Object>;
       const imgPath: Object | undefined = inputObj['path'];
@@ -2015,6 +2189,33 @@ function extractTurnItemAsMessage(
       updatedAt,
       formatWebSearchResults(rawItem.results),
     );
+    attachRunInfo(message, runMap);
+    return message;
+  }
+  if (itemType === 'notification') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    const summary: string = typeof rawItem.summary === 'string' ? rawItem.summary.trim() : '';
+    if (id.length === 0 || summary.length === 0) {
+      return null;
+    }
+    const message: ThreadMessage = createWorkMessage(
+      rawItem,
+      'notification',
+      summary,
+      createdAt,
+      updatedAt,
+      typeof rawItem.detail === 'string' ? rawItem.detail.trim() : '',
+    );
+    message.pending = false;
+    const source: Record<string, Object> | undefined = asRecord(rawItem.source);
+    if (source !== undefined && typeof source['kind'] === 'string') {
+      message.notificationSource = source['kind'] as string;
+      const child: Object | undefined = source['childThreadId'];
+      if ((source['kind'] === 'subagent' || source['kind'] === 'delegated_task') &&
+        typeof child === 'string' && child.length > 0) {
+        message.notificationChildThreadId = child;
+      }
+    }
     attachRunInfo(message, runMap);
     return message;
   }
@@ -5798,6 +5999,10 @@ export class ThreadStore {
         if ((existing.text.length === 0) && typeof m.text === 'string' && m.text.length > 0) {
           existing.text = m.text;
         }
+        const mergedRecords: object[] = readContextRecords(m.context);
+        if (existing.contextRecords === undefined && mergedRecords.length > 0) {
+          existing.contextRecords = mergedRecords;
+        }
         this.upsertMessage(existing);
         continue;
       }
@@ -5820,6 +6025,10 @@ export class ThreadStore {
       const attachments: ThreadAttachment[] = toThreadAttachments(m.attachments);
       if (attachments.length > 0) {
         message.attachments = attachments;
+      }
+      const contextRecords: object[] = readContextRecords(m.context);
+      if (contextRecords.length > 0) {
+        message.contextRecords = contextRecords;
       }
       this.upsertMessage(message);
     }
@@ -5938,11 +6147,22 @@ export class ThreadStore {
           eventMessage.attachments = existing.attachments;
         }
       }
-      if (eventMessage.runId === undefined) {
-        const existing: ThreadMessage | undefined = this.messageMap.get(msg.id);
-        if (existing !== undefined && existing.runId !== undefined) {
-          eventMessage.runId = existing.runId;
-        }
+      const previous: ThreadMessage | undefined = this.messageMap.get(msg.id);
+      if (eventMessage.runId === undefined && previous !== undefined && previous.runId !== undefined) {
+        eventMessage.runId = previous.runId;
+      }
+      // A conversation message carries no phase/delivery; keep what the turn item recorded.
+      if (previous !== undefined && previous.phase !== undefined) {
+        eventMessage.phase = previous.phase;
+      }
+      if (previous !== undefined && previous.delivery !== undefined) {
+        eventMessage.delivery = previous.delivery;
+      }
+      const eventRecords: object[] = readContextRecords(msg.context);
+      if (eventRecords.length > 0) {
+        eventMessage.contextRecords = eventRecords;
+      } else if (previous !== undefined && previous.contextRecords !== undefined) {
+        eventMessage.contextRecords = previous.contextRecords;
       }
       this.upsertMessage(eventMessage);
       return true;
