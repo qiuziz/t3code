@@ -2290,6 +2290,7 @@ export struct ThreadView {
                           label: row.label,
                           expanded: row.expanded,
                           active: row.pending,
+                          startedAt: row.kind === 'run-fold' ? row.detail : '',
                           onToggle: (): void => {
                             this.toggleRun(row.runKey, row.expanded);
                           },

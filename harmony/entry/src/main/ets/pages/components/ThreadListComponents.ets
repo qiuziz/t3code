@@ -282,9 +282,12 @@ export struct ThreadListFilterBar {
 @Component
 export struct ThreadListSectionHeader {
   @Prop label: string = '';
+  @Prop count: number = 0;
   @Prop expanded: boolean = true;
-  @Prop isSnoozed: boolean = false;
+  /** iOS ThreadListV2Section: a plain label + rule (Unsent); shelves get ThreadListV2ShelfHeader. */
+  @Prop divider: boolean = false;
   @Prop pane: string = 'screen';
+  @State pressed: boolean = false;
 
   onToggle: () => void = (): void => {};
 
@@ -292,49 +295,63 @@ export struct ThreadListSectionHeader {
     return this.pane === 'sidebar';
   }
 
-  private labelColor(): string {
-    if (this.isSidebarPane()) {
-      return IosTheme.DRAWER_FG_MUTED;
-    }
-    return this.isSnoozed ? IosTheme.FOREGROUND_MUTED : IosTheme.FOREGROUND_TERTIARY;
-  }
-
-  private dividerColor(): string {
-    if (this.isSnoozed) {
-      return '#331B4ED8';
-    }
-    return this.isSidebarPane() ? IosTheme.DRAWER_BORDER : IosTheme.BORDER;
+  private horizontalPadding(): number {
+    return this.isSidebarPane() ? 12 : 20;
   }
 
   build() {
-    Row({ space: 12 }) {
-      Text(this.label)
-        .fontSize(13.5)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.labelColor());
-
-      Divider()
-        .strokeWidth('1px')
-        .color(this.dividerColor())
-        .layoutWeight(1);
-
-      NativeIcon({
-        name: this.expanded ? NativeIcons.CHEVRON_UP : NativeIcons.CHEVRON_RIGHT,
-        glyphSize: 11,
-        color: this.labelColor(),
+    if (this.divider) {
+      Row({ space: 10 }) {
+        Text(this.label)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_TERTIARY);
+        Divider()
+          .strokeWidth('1px')
+          .color(this.isSidebarPane() ? IosTheme.DRAWER_BORDER : IosTheme.BORDER)
+          .layoutWeight(1);
+      }
+      .width('100%')
+      .padding({ left: this.horizontalPadding(), right: this.horizontalPadding(), top: 16, bottom: 6 })
+      .backgroundColor(this.isSidebarPane() ? IosTheme.DRAWER_BG : IosTheme.SCREEN_BG);
+    } else {
+      Row({ space: 8 }) {
+        Text(this.label)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .maxLines(1)
+          .layoutWeight(1)
+          .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_MUTED);
+        Text(String(this.count))
+          .fontSize(12)
+          .fontFeature('"tnum" on')
+          .fontColor(this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_MUTED);
+        Stack() {
+          NativeIcon({
+            name: NativeIcons.CHEVRON_DOWN,
+            glyphSize: 12,
+            color: this.isSidebarPane() ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_MUTED,
+          });
+        }
+        .rotate({ angle: this.expanded ? 0 : -90 });
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 32 })
+      .padding({ left: this.horizontalPadding(), right: this.horizontalPadding() })
+      .alignItems(VerticalAlign.Center)
+      .opacity(this.pressed ? 0.6 : 1)
+      .backgroundColor(this.isSidebarPane() ? IosTheme.DRAWER_BG : IosTheme.SCREEN_BG)
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) {
+          this.pressed = true;
+        } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+          this.pressed = false;
+        }
+      })
+      .onClick(() => {
+        this.onToggle();
       });
     }
-    .width('100%')
-    .padding({
-      left: this.isSidebarPane() ? IosTheme.SIDEBAR_CARD_PADDING_H : IosTheme.LIST_HORIZONTAL_PADDING,
-      right: this.isSidebarPane() ? IosTheme.SIDEBAR_CARD_PADDING_H : IosTheme.LIST_HORIZONTAL_PADDING,
-      top: 14,
-      bottom: 6,
-    })
-    .backgroundColor(this.isSidebarPane() ? IosTheme.DRAWER_BG : IosTheme.SCREEN_BG)
-    .onClick(() => {
-      this.onToggle();
-    });
   }
 }
 
@@ -1018,31 +1035,42 @@ export struct UnsentDraftRowCard {
 export struct ThreadListShowMoreRow {
   @Prop hiddenCount: number = 0;
   @Prop pane: string = 'screen';
+  @State pressed: boolean = false;
 
   onPress: () => void = (): void => {};
 
+  /** iOS ThreadListV2ShowMoreRow: the label names the next page, min(hidden, 25). */
+  private nextPageCount(): number {
+    return Math.min(this.hiddenCount, 25);
+  }
+
   build() {
-    Column() {
-      Row() {
-        Text(`Show more (${this.hiddenCount} settled hidden)`)
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.pane === 'sidebar' ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_MUTED);
-      }
-      .width('100%')
-      .padding({ top: 10, bottom: 10 })
-      .borderRadius(10)
-      .border({
-        width: 1,
-        style: BorderStyle.Dashed,
-        color: IosTheme.BORDER,
-      })
-      .justifyContent(FlexAlign.Center)
-      .onClick(() => {
-        this.onPress();
+    Row({ space: 10 }) {
+      NativeIcon({
+        name: NativeIcons.CHEVRON_DOWN,
+        glyphSize: 14,
+        color: this.pane === 'sidebar' ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_MUTED,
       });
+      Text('Show ' + this.nextPageCount() + ' more')
+        .fontSize(14)
+        .layoutWeight(1)
+        .fontColor(this.pane === 'sidebar' ? IosTheme.DRAWER_FG_MUTED : IosTheme.FOREGROUND_MUTED);
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 8, bottom: 16 });
+    .constraintSize({ minHeight: 36 })
+    .padding({ left: this.pane === 'sidebar' ? 12 : 20, right: this.pane === 'sidebar' ? 12 : 20 })
+    .alignItems(VerticalAlign.Center)
+    .opacity(this.pressed ? 0.6 : 1)
+    .onTouch((event: TouchEvent) => {
+      if (event.type === TouchType.Down) {
+        this.pressed = true;
+      } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+        this.pressed = false;
+      }
+    })
+    .accessibilityText('Show ' + this.nextPageCount() + (this.nextPageCount() === 1 ? ' more settled thread' : ' more settled threads'))
+    .onClick(() => {
+      this.onPress();
+    });
   }
 }

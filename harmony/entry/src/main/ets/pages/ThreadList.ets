@@ -386,7 +386,7 @@ export struct ThreadList {
       pane: this.pane === 'sidebar' ? 'sidebar' : 'screen',
       fallbackHostLabel: this.fallbackHostLabel,
       unsentDrafts: this.unsentDrafts,
-      unsentExpanded: this.unsentExpanded,
+      unsentExpanded: true,
       unloadedSettledCount: this.unloadedSettledInScope(),
     });
     this.totalVisibleThreads = result.totalVisibleThreads;
@@ -1172,8 +1172,9 @@ export struct ThreadList {
                 ListItem() {
                   ThreadListSectionHeader({
                     label: entry.sectionLabel,
+                    count: entry.sectionCount,
                     expanded: entry.sectionExpanded,
-                    isSnoozed: entry.sectionKind === 'snoozed',
+                    divider: entry.sectionKind === 'unsent',
                     pane: entry.pane,
                     onToggle: (): void => {
                       this.toggleSection(entry.sectionKind);

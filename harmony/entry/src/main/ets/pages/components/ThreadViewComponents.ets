@@ -532,6 +532,17 @@ function groupIsActive(group: ThreadMessage[]): boolean {
   return false;
 }
 
+/** The run's start, which the live "Working for …" fold counts from. */
+function runFoldStartedAt(group: ThreadMessage[]): string {
+  for (let i: number = 0; i < group.length; i++) {
+    const startedAt: string | undefined = group[i].runStartedAt;
+    if (startedAt !== undefined && startedAt.length > 0) {
+      return startedAt;
+    }
+  }
+  return '';
+}
+
 function runFoldLabel(group: ThreadMessage[], active: boolean): string {
   let status: string = '';
   let startedAt: string = '';
@@ -892,7 +903,8 @@ function appendRunRows(
     kind: 'run-fold',
     message: null,
     label: label,
-    detail: '',
+    // A run fold has no detail text; it carries the run start for the live Working clock.
+    detail: active ? runFoldStartedAt(labelSourceGroup.length > 0 ? labelSourceGroup : group) : '',
     expanded: expanded,
     pending: active,
     runKey: segmentKey,
@@ -2535,14 +2547,58 @@ export struct DisclosureChevron {
 export struct ThreadRunFoldRow {
   @Prop label: string = 'Worked';
   @Prop expanded: boolean = false;
-  @Prop active: boolean = false;
+  @Prop @Watch('onClockInputsChanged') active: boolean = false;
+  /** Run start; while active the fold reads iOS RunFoldWorking "Working for <duration>". */
+  @Prop @Watch('onClockInputsChanged') startedAt: string = '';
+  @State private nowMs: number = Date.now();
+  private clockTimer: number = -1;
   onToggle: () => void = (): void => {};
 
+  aboutToAppear(): void {
+    this.onClockInputsChanged();
+  }
+
+  aboutToDisappear(): void {
+    this.stopClock();
+  }
+
+  onClockInputsChanged(): void {
+    this.stopClock();
+    if (this.active && this.startedAt.length > 0) {
+      this.nowMs = Date.now();
+      this.clockTimer = setInterval(() => {
+        this.nowMs = Date.now();
+      }, 1000);
+    }
+  }
+
+  private stopClock(): void {
+    if (this.clockTimer >= 0) {
+      clearInterval(this.clockTimer);
+      this.clockTimer = -1;
+    }
+  }
+
+  private displayLabel(): string {
+    if (!this.active || this.startedAt.length === 0) {
+      return this.label;
+    }
+    const startMs: number = Date.parse(this.startedAt);
+    if (Number.isNaN(startMs)) {
+      return this.label;
+    }
+    const seconds: number = Math.max(0, Math.floor((this.nowMs - startMs) / 1000));
+    const duration: string = seconds > 0 ? formatRunDuration(this.startedAt, new Date(startMs + seconds * 1000).toISOString()) : '0s';
+    return 'Working for ' + duration;
+  }
+
   build() {
-    // iOS RunFoldWorking (no chevron while active) vs RunFoldButton ("Worked for Xs >").
+    // iOS RunFoldWorking (medium, tabular, no chevron while active) vs RunFoldButton ("Worked for Xs >").
     Row({ space: 4 }) {
-      Text(this.label)
+      Text(this.displayLabel())
         .fontSize(13)
+        .fontWeight(this.active ? FontWeight.Medium : FontWeight.Normal)
+        .fontFeature(this.active ? '"tnum" on' : '')
         .fontColor(IosTheme.FOREGROUND_MUTED)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2556,7 +2612,7 @@ export struct ThreadRunFoldRow {
     .height(28)
     .padding({ left: 4, right: 4 })
     .alignItems(VerticalAlign.Center)
-    .accessibilityText(this.label)
+    .accessibilityText(this.displayLabel())
     .onClick(() => {
       if (!this.active) {
         this.onToggle();
