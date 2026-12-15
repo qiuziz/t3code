@@ -981,6 +981,8 @@ export struct ThreadView {
       .backgroundColor(this.loadingOlderHistory ? IosTheme.SUBTLE_STRONG_BG : IosTheme.SECONDARY_BG)
       .alignItems(VerticalAlign.Center)
       .justifyContent(FlexAlign.Center)
+      // iOS ThreadFeed.tsx:5289 accessibilityLabel stays 'Load earlier activity' while loading.
+      .accessibilityGroup(true)
       .accessibilityText('Load earlier activity')
       .onClick(() => {
         if (!this.loadingOlderHistory) {

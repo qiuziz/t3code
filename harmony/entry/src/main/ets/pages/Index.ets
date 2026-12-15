@@ -2134,15 +2134,20 @@ struct Index {
   }
 
   /**
-   * iOS native stack (createV5StackNavigator.ios.tsx:165-185, UINavigationController) keeps a
-   * covered screen out of the accessibility tree; the parallaxed list must not expose its
-   * controls (e.g. the search button) while the pushed detail fully covers it.
+   * True once a pushed thread fully covers the list (push or settle finished). iOS's native stack
+   * (createV5StackNavigator.ios.tsx:165-185) shows nothing of the covered screen; the list and its
+   * tab bar stop rendering until a back swipe or pop starts, which clears this first.
    */
-  private listCoveredByDetail(): boolean {
-    return this.selectedThreadId.length > 0 && this.threadStackWidth > 0 && this.detailOffset <= 0;
+  @State listCovered: boolean = false;
+
+  private coverListIfSettled(threadId: string): void {
+    if (this.threadStackWidth > 0 && !this.leavingThread && this.selectedThreadId === threadId &&
+      this.detailOffset === 0) {
+      this.listCovered = true;
+    }
   }
 
-    private pushDimOpacity(): number {
+  private pushDimOpacity(): number {
     if (this.threadStackWidth <= 0) {
       return 0;
     }
@@ -2150,7 +2155,13 @@ struct Index {
   }
 
   private settleDetailBack(): void {
-    this.getUIContext().animateTo({ curve: this.springCurve() }, () => {
+    const threadId: string = this.selectedThreadId;
+    this.getUIContext().animateTo({
+      curve: this.stackSpringCurve(),
+      onFinish: (): void => {
+        this.coverListIfSettled(threadId);
+      },
+    }, () => {
       this.detailOffset = 0;
     });
   }
@@ -2340,6 +2351,13 @@ struct Index {
     return curves.interpolatingSpring(0, 1, 228, 30);
   }
 
+  // Thread push/pop. iOS uses the native stack (createV5StackNavigator.ios.tsx:165-185, no animation override), so
+  // this matches UIKit's default push measured on the 18 Pro Max sim (r21/ios): ~50% at 66 ms, 90% at 163 ms,
+  // 98% at 255 ms. Critically damped, omega 22 rad/s.
+  private stackSpringCurve(): ICurve {
+    return curves.interpolatingSpring(0, 1, 484, 44);
+  }
+
   private setWideSidebarCollapsed(collapsed: boolean): void {
     this.getUIContext().animateTo({ curve: this.springCurve() }, () => {
       this.wideSidebarCollapsed = collapsed;
@@ -2355,6 +2373,7 @@ struct Index {
       return;
     }
     // Phone/folded: slide the detail page off to the right (from wherever a swipe left it), then tear down.
+    this.listCovered = false;
     this.leavingThread = true;
     let finished: boolean = false;
     const finish = (): void => {
@@ -2366,13 +2385,14 @@ struct Index {
       this.finishLeaveThread();
       this.detailOffset = 0;
     };
-    this.getUIContext().animateTo({ curve: this.springCurve(), onFinish: finish }, () => {
+    this.getUIContext().animateTo({ curve: this.stackSpringCurve(), onFinish: finish }, () => {
       this.detailOffset = this.threadStackWidth;
     });
     setTimeout(finish, 900);
   }
 
   private finishLeaveThread(): void {
+    this.listCovered = false;
     this.threadSelectionGeneration += 1;
     this.selectedThreadId = '';
     AppStorage.setOrCreate('t3SelectedThreadId', '');
@@ -2469,9 +2489,15 @@ struct Index {
     this.stopPending = false;
     // Phone/folded: mount the detail off screen right, then push it in over the parallaxing list.
     this.leavingThread = false;
+    this.listCovered = false;
     this.detailOffset = this.threadStackWidth;
     this.selectedThreadId = threadId;
-    this.getUIContext().animateTo({ curve: this.springCurve() }, () => {
+    this.getUIContext().animateTo({
+      curve: this.stackSpringCurve(),
+      onFinish: (): void => {
+        this.coverListIfSettled(threadId);
+      },
+    }, () => {
       this.detailOffset = 0;
     });
     AppStorage.setOrCreate('t3SelectedThreadId', threadId);
@@ -5022,7 +5048,7 @@ struct Index {
                   bottom: this.isImmersiveThreadScreen() ? this.safeAreaBottomVp + this.workspaceTabsHeight : 0,
                 })
                 .translate({ x: this.listParallax() })
-                .accessibilityLevel(this.listCoveredByDetail() ? 'no-hide-descendants' : 'auto');
+                .visibility(this.listCovered ? Visibility.None : Visibility.Visible);
             if (this.isImmersiveThreadScreen()) {
               // iOS: the home tab bar belongs to the list screen, so it is uncovered together with the
               // list during an interactive pop instead of appearing after the pop finishes.
@@ -5041,7 +5067,7 @@ struct Index {
               .height('100%')
               .padding({ bottom: this.safeAreaBottomVp })
               .translate({ x: this.listParallax() })
-              .accessibilityLevel(this.listCoveredByDetail() ? 'no-hide-descendants' : 'auto')
+              .visibility(this.listCovered ? Visibility.None : Visibility.Visible)
               .hitTestBehavior(HitTestMode.Transparent);
             }
             if (this.selectedThreadId.length > 0) {
@@ -5273,6 +5299,9 @@ struct Index {
                 .shadow({ radius: 24, color: 'rgba(0, 0, 0, 0.12)', offsetX: -4, offsetY: 0 })
                 .gesture(
                   PanGesture({ direction: PanDirection.Horizontal, distance: 8 })
+                    .onActionStart((): void => {
+                      this.listCovered = false;
+                    })
                     .onActionUpdate((event: GestureEvent): void => {
                       if (!this.leavingThread) {
                         this.detailOffset = Math.max(0, event.offsetX);
