@@ -254,9 +254,7 @@ export struct ThreadView {
   @Prop threadWorkspaceRoot: string = '';
   @Prop filesVisible: boolean = false;
   @Prop connectionEpoch: number = 0;
-  @Prop isPinned: boolean = false;
   @Prop isSettled: boolean = false;
-  @Prop isSnoozed: boolean = false;
   @Prop @Watch('onInitialDraftTextChanged') initialDraftText: string = '';
   /** Armed by /clear; next send starts a fresh provider session. */
   @Prop freshSessionPending: boolean = false;
@@ -300,7 +298,6 @@ export struct ThreadView {
   @State previewAttachment: ThreadAttachment | null = null;
 
   onBack: () => void = (): void => {};
-  onCreateThread: () => void = (): void => {};
   onOpenFiles: () => void = (): void => {};
   onOpenFilePath: (path: string) => void = (_path: string): void => {};
   onOpenReview: (mode: string) => void = (_mode: string): void => {};
@@ -329,11 +326,8 @@ export struct ThreadView {
   onEditQueuedRun: (runId: string, text: string) => Promise<void> = async (): Promise<void> => {};
   onCancelQueuedRun: (runId: string) => Promise<void> = async (): Promise<void> => {};
   onForkAssistantMessage: (runId: string) => void = (_runId: string): void => {};
-  onPinToggle: () => void = (): void => {};
   onSettleToggle: () => void = (): void => {};
-  onSnoozeAction: () => void = (): void => {};
   onArchiveThread: () => void = (): void => {};
-  onRegenerateTitle: () => void = (): void => {};
   onDraftTextChange: (text: string) => void = (_text: string): void => {};
   onDismissFreshSession: () => void = (): void => {};
   onLoadOlderHistory: () => Promise<void> = async (): Promise<void> => {};
@@ -1869,63 +1863,6 @@ export struct ThreadView {
       return `${this.localError}\n${this.errorMessage}`;
     }
     return this.localError.length > 0 ? this.localError : this.errorMessage;
-  }
-
-  private buildMoreMenu(): MenuElement[] {
-    const items: MenuElement[] = [];
-    items.push({
-      value: 'New thread',
-      action: (): void => {
-        this.onCreateThread();
-      },
-    });
-    if (this.canOpenReview) {
-      items.push({
-        value: 'Review changes',
-        action: (): void => {
-          this.onOpenReview('working-tree');
-        },
-      });
-    }
-    items.push({
-      value: this.isPinned ? 'Unpin thread' : 'Pin thread',
-      action: (): void => {
-        this.onPinToggle();
-      },
-    });
-    items.push({
-      value: this.isSettled ? 'Mark active' : 'Settle thread',
-      action: (): void => {
-        this.onSettleToggle();
-      },
-    });
-    items.push({
-      value: this.isSnoozed ? 'Wake thread' : 'Snooze 1 hour',
-      action: (): void => {
-        this.onSnoozeAction();
-      },
-    });
-    items.push({
-      value: 'Regenerate title',
-      action: (): void => {
-        this.onRegenerateTitle();
-      },
-    });
-    items.push({
-      value: 'Archive thread',
-      action: (): void => {
-        this.onArchiveThread();
-      },
-    });
-    if (this.hasMoreHistory) {
-      items.push({
-        value: 'Load earlier activity',
-        action: (): void => {
-          this.handleLoadOlderHistory();
-        },
-      });
-    }
-    return items;
   }
 
   private forkHandler(message: ThreadMessage | null): (() => void) | null {

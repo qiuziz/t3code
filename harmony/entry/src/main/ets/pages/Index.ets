@@ -2133,7 +2133,16 @@ struct Index {
     return -(this.threadStackWidth - this.detailOffset) * 0.3;
   }
 
-  private pushDimOpacity(): number {
+  /**
+   * iOS native stack (createV5StackNavigator.ios.tsx:165-185, UINavigationController) keeps a
+   * covered screen out of the accessibility tree; the parallaxed list must not expose its
+   * controls (e.g. the search button) while the pushed detail fully covers it.
+   */
+  private listCoveredByDetail(): boolean {
+    return this.selectedThreadId.length > 0 && this.threadStackWidth > 0 && this.detailOffset <= 0;
+  }
+
+    private pushDimOpacity(): number {
     if (this.threadStackWidth <= 0) {
       return 0;
     }
@@ -4747,9 +4756,7 @@ struct Index {
                 threadBranch: this.selectedThreadBranch,
                 threadWorkspaceRoot: this.filesWorkspaceRoot,
                 filesVisible: this.filesVisible,
-                isPinned: this.selectedThreadPinned,
                 isSettled: this.selectedThreadSettled,
-                isSnoozed: this.selectedThreadSnoozed,
                 compactBeforeSendTokens: this.selectedThreadContextTokens >= 100000 ? this.selectedThreadContextTokens : 0,
                 initialDraftText: this.threadInitialDraftText,
                 mcpRpc: (tag: string, payload: object): Promise<object> => this.mcpRpcCall(tag, payload),
@@ -4774,9 +4781,6 @@ struct Index {
                 },
                 onRefreshModelCatalog: (): void => {
                   void this.handleRefreshModelCatalog();
-                },
-                onCreateThread: (): void => {
-                  this.handleCreateThread();
                 },
                 onOpenFiles: (): void => {
                   this.filesInitialPreviewPath = '';
@@ -4889,11 +4893,6 @@ struct Index {
                 onForkAssistantMessage: (runId: string): void => {
                   void this.handleForkThreadAction(runId);
                 },
-                onPinToggle: (): void => {
-                  const targetId: string = this.selectedThreadId;
-                  this.runThreadCommand((store: ThreadStore): Promise<void> =>
-                    this.selectedThreadPinned ? store.unpinThread(targetId) : store.pinThread(targetId));
-                },
                 onSettleToggle: (): void => {
                   const targetId: string = this.selectedThreadId;
                   if (this.selectedThreadSettled) {
@@ -4902,21 +4901,8 @@ struct Index {
                     this.handleSettleThreadWithUndo(targetId);
                   }
                 },
-                onSnoozeAction: (): void => {
-                  const targetId: string = this.selectedThreadId;
-                  if (this.selectedThreadSnoozed) {
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(targetId));
-                  } else {
-                    const untilIso: string = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-                    this.handleSnoozeThreadWithUndo(targetId, untilIso);
-                  }
-                },
                 onArchiveThread: (): void => {
                   this.handleArchiveThreadAction(this.selectedThreadId);
-                },
-                onRegenerateTitle: (): void => {
-                  const targetId: string = this.selectedThreadId;
-                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.regenerateThreadTitle(targetId));
                 },
                 onDraftTextChange: (text: string): void => {
                   this.handleThreadDraftTextChange(text);
@@ -5035,7 +5021,8 @@ struct Index {
                   top: this.isImmersiveThreadScreen() ? this.safeAreaTopVp : 0,
                   bottom: this.isImmersiveThreadScreen() ? this.safeAreaBottomVp + this.workspaceTabsHeight : 0,
                 })
-                .translate({ x: this.listParallax() });
+                .translate({ x: this.listParallax() })
+                .accessibilityLevel(this.listCoveredByDetail() ? 'no-hide-descendants' : 'auto');
             if (this.isImmersiveThreadScreen()) {
               // iOS: the home tab bar belongs to the list screen, so it is uncovered together with the
               // list during an interactive pop instead of appearing after the pop finishes.
@@ -5054,6 +5041,7 @@ struct Index {
               .height('100%')
               .padding({ bottom: this.safeAreaBottomVp })
               .translate({ x: this.listParallax() })
+              .accessibilityLevel(this.listCoveredByDetail() ? 'no-hide-descendants' : 'auto')
               .hitTestBehavior(HitTestMode.Transparent);
             }
             if (this.selectedThreadId.length > 0) {
@@ -5116,9 +5104,7 @@ struct Index {
                 threadBranch: this.selectedThreadBranch,
                 threadWorkspaceRoot: this.filesWorkspaceRoot,
                 filesVisible: this.filesVisible,
-                isPinned: this.selectedThreadPinned,
                 isSettled: this.selectedThreadSettled,
-                isSnoozed: this.selectedThreadSnoozed,
                 compactBeforeSendTokens: this.selectedThreadContextTokens >= 100000 ? this.selectedThreadContextTokens : 0,
                 initialDraftText: this.threadInitialDraftText,
                 mcpRpc: (tag: string, payload: object): Promise<object> => this.mcpRpcCall(tag, payload),
@@ -5143,9 +5129,6 @@ struct Index {
                 },
                 onRefreshModelCatalog: (): void => {
                   void this.handleRefreshModelCatalog();
-                },
-                onCreateThread: (): void => {
-                  this.handleCreateThread();
                 },
                 onOpenFiles: (): void => {
                   this.filesInitialPreviewPath = '';
@@ -5262,11 +5245,6 @@ struct Index {
                 onForkAssistantMessage: (runId: string): void => {
                   void this.handleForkThreadAction(runId);
                 },
-                onPinToggle: (): void => {
-                  const targetId: string = this.selectedThreadId;
-                  this.runThreadCommand((store: ThreadStore): Promise<void> =>
-                    this.selectedThreadPinned ? store.unpinThread(targetId) : store.pinThread(targetId));
-                },
                 onSettleToggle: (): void => {
                   const targetId: string = this.selectedThreadId;
                   if (this.selectedThreadSettled) {
@@ -5275,21 +5253,8 @@ struct Index {
                     this.handleSettleThreadWithUndo(targetId);
                   }
                 },
-                onSnoozeAction: (): void => {
-                  const targetId: string = this.selectedThreadId;
-                  if (this.selectedThreadSnoozed) {
-                    this.runThreadCommand((store: ThreadStore): Promise<void> => store.unsnoozeThread(targetId));
-                  } else {
-                    const untilIso: string = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-                    this.handleSnoozeThreadWithUndo(targetId, untilIso);
-                  }
-                },
                 onArchiveThread: (): void => {
                   this.handleArchiveThreadAction(this.selectedThreadId);
-                },
-                onRegenerateTitle: (): void => {
-                  const targetId: string = this.selectedThreadId;
-                  this.runThreadCommand((store: ThreadStore): Promise<void> => store.regenerateThreadTitle(targetId));
                 },
                 onDraftTextChange: (text: string): void => {
                   this.handleThreadDraftTextChange(text);
