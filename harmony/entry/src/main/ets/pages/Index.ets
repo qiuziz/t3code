@@ -120,8 +120,9 @@ const RECENT_THREAD_LIMIT: number = 16;
 const MAX_RECONNECT_DELAY_MS: number = 30_000;
 /** iOS supervisor BACKOFF_RESET_AFTER_MS: a link that held this long starts the next outage's backoff from zero. */
 const BACKOFF_RESET_AFTER_MS: number = 30_000;
-const PEER_RETRY_BASE_MS: number = 5000;
-const PEER_RETRY_MAX_MS: number = 60_000;
+/** iOS supervisor RETRY_BASE_DELAY_MS / RETRY_MAX_DELAY_MS. */
+const PEER_RETRY_BASE_MS: number = 1_000;
+const PEER_RETRY_MAX_MS: number = 300_000;
 const RECONNECT_LOG_DOMAIN: number = 0x3201;
 const RECONNECT_LOG_TAG: string = 'T3Reconnect';
 const RECENT_THREADS_SAVE_DELAY_MS: number = 1_000;
@@ -603,7 +604,7 @@ struct Index {
   private heldStoreEnvId: string = '';
   private connectedAtMs: number = 0;
   private peerParked: Map<string, ThreadStore> = new Map<string, ThreadStore>();
-  private peerRetryDelayMs: number = PEER_RETRY_BASE_MS;
+  private peerRetryFailures: number = 0;
   private reconnectDelayMs: number = 0;
   private recentSaveTimer: number = -1;
   private recentThreads: RecentThreads | null = null;
@@ -1691,13 +1692,16 @@ struct Index {
     if (this.peerRetryTimer >= 0) {
       return;
     }
+    // iOS supervisor retryDelayMs: jittered exponential backoff.
+    const ceiling: number = Math.min(PEER_RETRY_MAX_MS, PEER_RETRY_BASE_MS * Math.pow(2, this.peerRetryFailures + 1));
+    const delayMs: number = Math.round(ceiling / 2 + (ceiling / 2) * Math.random());
+    this.peerRetryFailures += 1;
     this.peerRetryTimer = setTimeout((): void => {
       this.peerRetryTimer = -1;
       if (this.phase === 'connected') {
         this.syncPeerShells();
       }
-    }, this.peerRetryDelayMs);
-    this.peerRetryDelayMs = Math.min(this.peerRetryDelayMs * 2, PEER_RETRY_MAX_MS);
+    }, delayMs);
   }
 
   private async openPeerShell(environmentId: string): Promise<void> {
@@ -1724,11 +1728,11 @@ struct Index {
         }
         const livedMs: number = Date.now() - current.openedAtMs;
         if (livedMs >= BACKOFF_RESET_AFTER_MS) {
-          this.peerRetryDelayMs = PEER_RETRY_BASE_MS;
+          this.peerRetryFailures = 0;
         }
         hilog.info(RECONNECT_LOG_DOMAIN, RECONNECT_LOG_TAG,
-          'peer ws dropped env=%{public}s livedMs=%{public}d retryInMs=%{public}d',
-          environmentId.substring(0, 8), livedMs, this.peerRetryDelayMs);
+          'peer ws dropped env=%{public}s livedMs=%{public}d failures=%{public}d',
+          environmentId.substring(0, 8), livedMs, this.peerRetryFailures);
         this.closePeerShell(environmentId, true);
         this.schedulePeerRetry();
       });
