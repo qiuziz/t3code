@@ -153,6 +153,9 @@ export struct PullRequestDetailView {
   /** Stack card (iOS PullRequestStackCard.tsx). */
   @State stackDetail: PullRequestStackDetailView | null = null;
   @State stackExpanded: boolean = false;
+  /** Overview disclosures (iOS PullRequestStatusRows.tsx:130, 300). */
+  @State checksExpanded: boolean = false;
+  @State reviewersExpanded: boolean = false;
   /** Layers opened from the stack card; back returns to the layer below (iOS pushes the PullRequest route). */
   private layerHistory: PullRequestEntryView[] = [];
   @State layerDepth: number = 0;
@@ -1138,37 +1141,6 @@ export struct PullRequestDetailView {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
-
-      if (this.mergeabilityLabel(detail).length > 0) {
-        Text(this.mergeabilityLabel(detail))
-          .fontSize(11)
-          .fontColor(detail.mergeability === 'conflicting' ? IosTheme.DANGER_FG : IosTheme.WARNING_FG)
-          .width('100%');
-      }
-
-      if (detail.labels.length > 0) {
-        Row({ space: 6 }) {
-          ForEach(detail.labels, (label: PullRequestLabelView) => {
-            this.LabelChip(label);
-          }, (label: PullRequestLabelView) => label.name);
-        }
-        .width('100%');
-      }
-
-      if (detail.reviewers.length > 0) {
-        Row({ space: 6 }) {
-          Text('Reviewers')
-            .fontSize(11)
-            .fontColor(IosTheme.FOREGROUND_MUTED);
-          ForEach(detail.reviewers, (reviewer: PullRequestActorView) => {
-            Text(reviewer.login)
-              .fontSize(11)
-              .fontColor(IosTheme.FOREGROUND)
-              .maxLines(1);
-          }, (reviewer: PullRequestActorView) => reviewer.login);
-        }
-        .width('100%');
-      }
     }
     .width('100%')
     .padding(14)
@@ -1353,28 +1325,710 @@ export struct PullRequestDetailView {
   }
 
   /** iOS Overview: checks, reviewers, branch, labels, description, then files (PullRequestRouteScreen.tsx:375-416, 790-802). */
+
+  // ---- Overview rows, as iOS groups them (PullRequestRouteScreen.tsx:375-386, PullRequestStatusRows.tsx) ----
+
+  private isFailingCheck(check: PullRequestCheckView): boolean {
+    return check.status === 'failure' || check.status === 'cancelled';
+  }
+
+  /** iOS pullRequestChecksSummary (pullRequestStatus.ts:122-207). */
+  private checksTitle(detail: PullRequestDetailData): string {
+    let failed: number = 0;
+    let required: number = 0;
+    let pending: number = 0;
+    let passed: number = 0;
+    for (let i: number = 0; i < detail.checks.length; i++) {
+      const c: PullRequestCheckView = detail.checks[i];
+      if (this.isFailingCheck(c)) {
+        failed++;
+      } else if (c.status === 'action-required') {
+        required++;
+      } else if (c.status === 'pending') {
+        pending++;
+      } else if (c.status === 'success') {
+        passed++;
+      }
+    }
+    if (failed > 0) {
+      return failed === 1 ? '1 check failing' : `${failed} checks failing`;
+    }
+    if (required > 0) {
+      return 'Checks need attention';
+    }
+    if (pending > 0) {
+      return 'Checks running';
+    }
+    if (passed > 0) {
+      return passed === detail.checks.length ? 'All checks passed' : 'Checks completed';
+    }
+    return detail.checks.length > 0 ? 'Checks completed' : 'No checks reported';
+  }
+
+  private checksCount(detail: PullRequestDetailData): string {
+    const total: number = detail.checks.length;
+    if (total === 0) {
+      return '';
+    }
+    let required: number = 0;
+    let pending: number = 0;
+    let passed: number = 0;
+    for (let i: number = 0; i < detail.checks.length; i++) {
+      const c: PullRequestCheckView = detail.checks[i];
+      if (c.status === 'action-required') {
+        required++;
+      } else if (c.status === 'pending') {
+        pending++;
+      } else if (c.status === 'success') {
+        passed++;
+      }
+    }
+    let failed: number = 0;
+    for (let i: number = 0; i < detail.checks.length; i++) {
+      if (this.isFailingCheck(detail.checks[i])) {
+        failed++;
+      }
+    }
+    if (failed === 0 && required > 0) {
+      return `${required} awaiting action`;
+    }
+    if (failed === 0 && pending > 0) {
+      return `${pending} pending`;
+    }
+    return `${passed} of ${total}`;
+  }
+
+  private checksColor(detail: PullRequestDetailData): string {
+    const title: string = this.checksTitle(detail);
+    if (title.indexOf('failing') >= 0) {
+      return IosTheme.DANGER_FG;
+    }
+    if (title === 'Checks need attention' || title === 'Checks running') {
+      return IosTheme.WARNING_FG;
+    }
+    if (title === 'All checks passed' || title === 'Checks completed') {
+      return IosTheme.EMERALD;
+    }
+    return IosTheme.FOREGROUND_MUTED;
+  }
+
+  private checksIcon(detail: PullRequestDetailData): Resource {
+    const title: string = this.checksTitle(detail);
+    if (title.indexOf('failing') >= 0 || title === 'Checks need attention') {
+      return $r('sys.symbol.exclamationmark_circle');
+    }
+    if (title === 'Checks running') {
+      return $r('sys.symbol.clock');
+    }
+    if (title === 'All checks passed' || title === 'Checks completed') {
+      return $r('sys.symbol.checkmark_circle');
+    }
+    return $r('sys.symbol.minus');
+  }
+
+  private checkPriority(status: string): number {
+    if (status === 'failure') {
+      return 0;
+    }
+    if (status === 'action-required') {
+      return 1;
+    }
+    if (status === 'pending') {
+      return 2;
+    }
+    if (status === 'cancelled') {
+      return 3;
+    }
+    if (status === 'neutral') {
+      return 4;
+    }
+    if (status === 'skipped') {
+      return 5;
+    }
+    return 6;
+  }
+
+  /** iOS sorts checks by CHECK_PRIORITY (PullRequestStatusRows.tsx:44-52, 190-192). */
+  private sortedChecks(detail: PullRequestDetailData): PullRequestCheckView[] {
+    const out: PullRequestCheckView[] = detail.checks.slice();
+    for (let i: number = 1; i < out.length; i++) {
+      const item: PullRequestCheckView = out[i];
+      let j: number = i - 1;
+      while (j >= 0 && this.checkPriority(out[j].status) > this.checkPriority(item.status)) {
+        out[j + 1] = out[j];
+        j--;
+      }
+      out[j + 1] = item;
+    }
+    return out;
+  }
+
+  private normalizedReviewState(state: string): string {
+    return state.toUpperCase().split('-').join('_');
+  }
+
+  private reviewTime(value: string): number {
+    const ms: number = Date.parse(value);
+    return Number.isNaN(ms) ? 0 : ms;
+  }
+
+  /**
+   * Latest review per reviewer from the conversation (iOS pullRequestReviewSummary,
+   * pullRequestStatus.ts:213-240). reviewState holds the normalized state; path is unused here.
+   */
+  private latestReviews(detail: PullRequestDetailData): PullRequestCommentView[] {
+    const latest: Map<string, PullRequestCommentView> = new Map<string, PullRequestCommentView>();
+    const commented: Map<string, PullRequestCommentView> = new Map<string, PullRequestCommentView>();
+    for (let i: number = 0; i < detail.comments.length; i++) {
+      const c: PullRequestCommentView = detail.comments[i];
+      const st: string = this.normalizedReviewState(c.reviewState);
+      if (c.kind !== 'review' || st.length === 0) {
+        continue;
+      }
+      const key: string = c.author !== null ? c.author.login : c.id;
+      const copy: PullRequestCommentView = {
+        id: c.id, kind: c.kind, author: c.author, body: c.body, createdAt: c.createdAt, path: c.path, reviewState: st,
+      };
+      if (st === 'COMMENTED') {
+        const prev: PullRequestCommentView | undefined = commented.get(key);
+        if (prev === undefined || this.reviewTime(c.createdAt) >= this.reviewTime(prev.createdAt)) {
+          commented.set(key, copy);
+        }
+        continue;
+      }
+      if (st !== 'APPROVED' && st !== 'CHANGES_REQUESTED' && st !== 'DISMISSED') {
+        continue;
+      }
+      const prev: PullRequestCommentView | undefined = latest.get(key);
+      if (prev === undefined || this.reviewTime(c.createdAt) >= this.reviewTime(prev.createdAt)) {
+        latest.set(key, copy);
+      }
+    }
+    const out: PullRequestCommentView[] = [];
+    latest.forEach((review: PullRequestCommentView, key: string) => {
+      if (review.reviewState !== 'DISMISSED') {
+        out.push(review);
+      }
+    });
+    commented.forEach((review: PullRequestCommentView, key: string) => {
+      if (!latest.has(key)) {
+        out.push(review);
+      }
+    });
+    return out;
+  }
+
+  private newestCommitTime(detail: PullRequestDetailData): number {
+    let newest: number = 0;
+    for (let i: number = 0; i < detail.commits.length; i++) {
+      newest = Math.max(newest, this.reviewTime(detail.commits[i].committedDate));
+    }
+    return newest;
+  }
+
+  private reviewOutdated(detail: PullRequestDetailData, review: PullRequestCommentView): boolean {
+    return review.reviewState === 'APPROVED' && this.reviewTime(review.createdAt) < this.newestCommitTime(detail);
+  }
+
+  private reviewsWithState(detail: PullRequestDetailData, state: string, freshOnly: boolean): PullRequestCommentView[] {
+    const out: PullRequestCommentView[] = [];
+    const reviews: PullRequestCommentView[] = this.latestReviews(detail);
+    for (let i: number = 0; i < reviews.length; i++) {
+      if (reviews[i].reviewState === state && !(freshOnly && this.reviewOutdated(detail, reviews[i]))) {
+        out.push(reviews[i]);
+      }
+    }
+    return out;
+  }
+
+  private requestedReviewersNotReviewed(detail: PullRequestDetailData): PullRequestActorView[] {
+    const reviews: PullRequestCommentView[] = this.latestReviews(detail);
+    const out: PullRequestActorView[] = [];
+    for (let i: number = 0; i < detail.reviewers.length; i++) {
+      const login: string = detail.reviewers[i].login;
+      let reviewed: boolean = false;
+      for (let j: number = 0; j < reviews.length; j++) {
+        const author: PullRequestActorView | null = reviews[j].author;
+        if (author !== null && author.login === login) {
+          reviewed = true;
+        }
+      }
+      if (!reviewed) {
+        out.push(detail.reviewers[i]);
+      }
+    }
+    return out;
+  }
+
+  /** iOS pullRequestReviewSummary (pullRequestStatus.ts:241-297). */
+  private reviewersTitle(detail: PullRequestDetailData): string {
+    const requested: PullRequestCommentView[] = this.reviewsWithState(detail, 'CHANGES_REQUESTED', false);
+    if (requested.length > 0) {
+      return 'Changes requested';
+    }
+    const approved: PullRequestCommentView[] = this.reviewsWithState(detail, 'APPROVED', true);
+    if (approved.length > 0) {
+      if (approved.length === 1 && approved[0].author !== null) {
+        return `Approved by ${approved[0].author.login}`;
+      }
+      return 'Reviews approved';
+    }
+    const commented: PullRequestCommentView[] = this.reviewsWithState(detail, 'COMMENTED', false);
+    if (commented.length > 0 && detail.reviewers.length === 0) {
+      return 'Reviews';
+    }
+    return detail.reviewers.length > 0 ? 'Awaiting review' : 'Request a review';
+  }
+
+  private reviewersCount(detail: PullRequestDetailData): string {
+    const requested: number = this.reviewsWithState(detail, 'CHANGES_REQUESTED', false).length;
+    if (requested > 0) {
+      return requested === 1 ? '1 reviewer' : `${requested} reviewers`;
+    }
+    const approved: number = this.reviewsWithState(detail, 'APPROVED', true).length;
+    if (approved > 0) {
+      return `${approved} approved`;
+    }
+    const commented: number = this.reviewsWithState(detail, 'COMMENTED', false).length;
+    if (commented > 0 && detail.reviewers.length === 0) {
+      return `${commented} commented`;
+    }
+    if (detail.reviewers.length > 0) {
+      return `${detail.reviewers.length} requested`;
+    }
+    return 'None assigned';
+  }
+
+  private reviewersColor(detail: PullRequestDetailData): string {
+    const title: string = this.reviewersTitle(detail);
+    if (title === 'Changes requested') {
+      return IosTheme.DANGER_FG;
+    }
+    if (title.indexOf('Approved') === 0 || title === 'Reviews approved') {
+      return IosTheme.EMERALD;
+    }
+    return IosTheme.FOREGROUND_MUTED;
+  }
+
+  private reviewersIcon(detail: PullRequestDetailData): Resource {
+    const title: string = this.reviewersTitle(detail);
+    if (title === 'Changes requested') {
+      return $r('sys.symbol.xmark_circle_fill');
+    }
+    if (title.indexOf('Approved') === 0 || title === 'Reviews approved') {
+      return $r('sys.symbol.checkmark_circle');
+    }
+    if (title === 'Reviews') {
+      return $r('sys.symbol.text_bubble_left_2');
+    }
+    return $r('sys.symbol.person_2');
+  }
+
+  private reviewStateLabel(detail: PullRequestDetailData, review: PullRequestCommentView): string {
+    if (review.reviewState === 'APPROVED') {
+      return this.reviewOutdated(detail, review) ? 'Approved before the latest commit' : 'Approved';
+    }
+    if (review.reviewState === 'CHANGES_REQUESTED') {
+      return 'Changes requested';
+    }
+    return 'Commented';
+  }
+
+  private reviewStateColor(review: PullRequestCommentView): string {
+    if (review.reviewState === 'APPROVED') {
+      return IosTheme.EMERALD;
+    }
+    if (review.reviewState === 'CHANGES_REQUESTED') {
+      return IosTheme.DANGER_FG;
+    }
+    return IosTheme.FOREGROUND_MUTED;
+  }
+
+  /** iOS PullRequestBranchRow title (PullRequestStatusRows.tsx:238-243). */
+  private branchTitle(detail: PullRequestDetailData): string {
+    if (detail.mergeability === 'conflicting') {
+      return `Conflicts with ${detail.baseBranch}`;
+    }
+    if (detail.mergeability === 'mergeable') {
+      return `No conflicts with ${detail.baseBranch}`;
+    }
+    return 'Branch';
+  }
+
+  private branchColor(detail: PullRequestDetailData): string {
+    if (detail.mergeability === 'conflicting') {
+      return IosTheme.DANGER_FG;
+    }
+    if (detail.mergeability === 'mergeable') {
+      return IosTheme.EMERALD;
+    }
+    return IosTheme.FOREGROUND_MUTED;
+  }
+
+  private branchIcon(detail: PullRequestDetailData): Resource {
+    if (detail.mergeability === 'conflicting') {
+      return $r('sys.symbol.exclamationmark_triangle');
+    }
+    if (detail.mergeability === 'mergeable') {
+      return $r('sys.symbol.checkmark_circle');
+    }
+    return $r('sys.symbol.arrow_triangle_divide');
+  }
+
+  /** iOS pullRequestBranchSummary (pullRequestStatus.ts:299-315), shown only when the title does not say it. */
+  private branchValue(detail: PullRequestDetailData): string {
+    const conflicting: boolean = detail.mergeability === 'conflicting';
+    const clean: boolean = detail.mergeability === 'mergeable';
+    if (conflicting || (clean && detail.baseComparison !== 'behind')) {
+      return '';
+    }
+    if (detail.baseComparison === 'behind') {
+      if (detail.behindBy <= 0) {
+        return `behind ${detail.baseBranch}`;
+      }
+      return `${detail.behindBy} behind ${detail.baseBranch}`;
+    }
+    if (detail.baseComparison === 'up-to-date') {
+      return 'Up to date';
+    }
+    return clean ? 'No conflicts' : 'Not reported';
+  }
+
+  /**
+   * Read-only view of the iOS merge row (PullRequestMergeControls.tsx). Shows the state the row
+   * names; never a button. Merge itself stays where it already was, in the bottom action bar.
+   */
+  private mergeRowLabel(detail: PullRequestDetailData): string {
+    if (detail.state === 'merged') {
+      return 'Merged';
+    }
+    if (detail.state === 'closed') {
+      return 'Closed';
+    }
+    if (detail.isDraft) {
+      return 'Draft';
+    }
+    if (detail.mergeability === 'conflicting') {
+      return 'Resolve conflicts to merge';
+    }
+    if (detail.autoMergeEnabled === 'true') {
+      return detail.autoMergeMethod.length > 0
+        ? `Auto-merge pending (${this.mergeMethodKindLabel(detail.autoMergeMethod)})` : 'Auto-merge pending';
+    }
+    // Otherwise iOS names the merge method on the button (PullRequestMergeControls.tsx:100-112).
+    const methods: string[] = this.allowedMergeMethods(detail);
+    return methods.length > 0 ? this.mergeMethodLabel(methods[0]) : 'Merge unavailable';
+  }
+
+  private mergeMethodKindLabel(method: string): string {
+    if (method === 'squash' || method === 'rebase' || method === 'merge') {
+      return method;
+    }
+    return method === 'fast-forward' ? 'fast-forward' : method;
+  }
+
+  private mergeRowColor(detail: PullRequestDetailData): string {
+    if (detail.state === 'merged') {
+      return '#8B5CF6';
+    }
+    if (detail.state === 'closed') {
+      return IosTheme.DANGER_FG;
+    }
+    if (detail.isDraft) {
+      return IosTheme.FOREGROUND_MUTED;
+    }
+    if (detail.mergeability === 'conflicting') {
+      return IosTheme.DANGER_FG;
+    }
+    if (detail.autoMergeEnabled === 'true') {
+      return IosTheme.WARNING_FG;
+    }
+    return IosTheme.EMERALD;
+  }
+
   @Builder
-  private Overview(detail: PullRequestDetailData) {
-    Column({ space: 14 }) {
-      this.StackCard();
-      this.Checks(detail);
-      if (detail.body.trim().length > 0) {
-        Column({ space: 4 }) {
-          MarkdownMessageContent({ text: detail.body });
+  private OverviewRowShell(icon: Resource, color: string, title: string, value: string, chevron: string, last: boolean) {
+    Row({ space: 12 }) {
+      SymbolGlyph(icon)
+        .fontSize(18)
+        .fontColor([color]);
+      Text(title)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(IosTheme.FOREGROUND)
+        .layoutWeight(1)
+        .maxLines(2);
+      if (value.length > 0) {
+        Text(value)
+          .fontSize(12)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .maxLines(2)
+          .constraintSize({ maxWidth: '38%' });
+      }
+      if (chevron === 'down' || chevron === 'up') {
+        NativeIcon({
+          name: chevron === 'up' ? NativeIcons.CHEVRON_UP : NativeIcons.CHEVRON_DOWN,
+          glyphSize: 11,
+          color: IosTheme.FOREGROUND_MUTED,
+        });
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+    .alignItems(VerticalAlign.Center)
+    .border({ width: { bottom: last ? 0 : 0.5 }, color: IosTheme.BORDER_SUBTLE });
+  }
+
+  @Builder
+  private ChecksOverviewRow(detail: PullRequestDetailData) {
+    Column() {
+      Row() {
+        this.OverviewRowShell(this.checksIcon(detail), this.checksColor(detail), this.checksTitle(detail),
+          this.checksCount(detail), this.checksExpanded ? 'up' : 'down', false);
+      }
+      .width('100%')
+      .onClick(() => {
+        this.checksExpanded = !this.checksExpanded;
+      });
+      if (this.checksExpanded) {
+        Column() {
+          // Existing approve-workflows entry, kept where it was inside the checks disclosure.
+          if (this.canApproveWorkflows(detail)) {
+            Row({ space: 8 }) {
+              Column({ space: 2 }) {
+                Text('Approve workflows')
+                  .fontSize(13)
+                  .fontColor(IosTheme.FOREGROUND)
+                  .maxLines(1);
+                Text(`${detail.workflowApprovalsRequired} waiting for approval`)
+                  .fontSize(11)
+                  .fontColor(IosTheme.FOREGROUND_MUTED)
+                  .maxLines(1);
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start);
+              Text('Approve')
+                .fontSize(12)
+                .fontColor(IosTheme.PRIMARY)
+                .maxLines(1);
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+            .onClick(() => {
+              const option: PullRequestActionOption = {
+                action: 'approve-workflows',
+                label: 'Approve workflows',
+                destructive: false,
+                confirm: true,
+              };
+              this.confirmAction(option);
+            });
+          }
+          ForEach(this.sortedChecks(detail), (check: PullRequestCheckView) => {
+            Row({ space: 12 }) {
+              Column()
+                .width(8)
+                .height(8)
+                .borderRadius(4)
+                .backgroundColor(this.checkColor(check.status));
+              Column({ space: 2 }) {
+                Text(check.name)
+                  .fontSize(14)
+                  .fontColor(IosTheme.FOREGROUND)
+                  .maxLines(2);
+                if (check.description.length > 0) {
+                  Text(check.description)
+                    .fontSize(12)
+                    .fontColor(IosTheme.FOREGROUND_MUTED)
+                    .maxLines(2);
+                }
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start);
+              Text(this.checkStatusLabel(check.status))
+                .fontSize(12)
+                .fontColor(this.checkColor(check.status));
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .alignItems(VerticalAlign.Center);
+          }, (check: PullRequestCheckView) => `${check.name}:${check.status}`);
+          if (detail.checks.length === 0) {
+            Text('No checks reported.')
+              .fontSize(13)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 10, bottom: 10 });
+          }
         }
         .width('100%')
-        .padding(14)
-        .borderRadius(12)
-        .backgroundColor(IosTheme.CARD_BG)
-        .border({ width: 1, color: IosTheme.BORDER })
-        .alignItems(HorizontalAlign.Start);
-      } else {
-        Text('No description provided.')
-          .fontSize(13)
-          .fontColor(IosTheme.FOREGROUND_MUTED)
-          .width('100%');
+        .padding({ left: 32 })
+        .border({ width: { bottom: 0.5 }, color: IosTheme.BORDER_SUBTLE });
       }
-      this.ChangedFiles(detail);
+    }
+    .width('100%');
+  }
+
+  @Builder
+  private ReviewersOverviewRow(detail: PullRequestDetailData) {
+    Column() {
+      Row() {
+        this.OverviewRowShell(this.reviewersIcon(detail), this.reviewersColor(detail), this.reviewersTitle(detail),
+          this.reviewersCount(detail), this.reviewersExpanded ? 'up' : 'down', false);
+      }
+      .width('100%')
+      .onClick(() => {
+        this.reviewersExpanded = !this.reviewersExpanded;
+      });
+      if (this.reviewersExpanded) {
+        Column() {
+          ForEach(this.latestReviews(detail), (review: PullRequestCommentView) => {
+            Row({ space: 12 }) {
+              this.Avatar(review.author);
+              Text(review.author !== null ? review.author.login : 'Unknown reviewer')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(IosTheme.FOREGROUND)
+                .layoutWeight(1)
+                .maxLines(1);
+              if (this.reviewOutdated(detail, review)) {
+                Text('Outdated')
+                  .fontSize(13)
+                  .fontColor(IosTheme.FOREGROUND_MUTED);
+              }
+              Text(this.reviewStateLabel(detail, review))
+                .fontSize(12)
+                .fontColor(this.reviewStateColor(review));
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .alignItems(VerticalAlign.Center);
+          }, (review: PullRequestCommentView) => `review:${review.id}`);
+          ForEach(this.requestedReviewersNotReviewed(detail), (reviewer: PullRequestActorView) => {
+            Row({ space: 12 }) {
+              NativeIcon({ name: NativeIcons.CLOCK, glyphSize: 16, color: IosTheme.FOREGROUND_MUTED });
+              this.Avatar(reviewer);
+              Text(reviewer.login)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(IosTheme.FOREGROUND)
+                .layoutWeight(1)
+                .maxLines(1);
+              Text('Review requested')
+                .fontSize(12)
+                .fontColor(IosTheme.FOREGROUND_MUTED);
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .alignItems(VerticalAlign.Center);
+          }, (reviewer: PullRequestActorView) => `requested:${reviewer.login}`);
+          if (this.latestReviews(detail).length === 0 && this.requestedReviewersNotReviewed(detail).length === 0) {
+            Text('No reviews yet.')
+              .fontSize(13)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 10, bottom: 10 });
+          }
+        }
+        .width('100%')
+        .padding({ left: 32 })
+        .border({ width: { bottom: 0.5 }, color: IosTheme.BORDER_SUBTLE });
+      }
+    }
+    .width('100%');
+  }
+
+  @Builder
+  private StatusCardGroup(detail: PullRequestDetailData) {
+    Column() {
+      this.ChecksOverviewRow(detail);
+      this.ReviewersOverviewRow(detail);
+      this.OverviewRowShell(this.branchIcon(detail), this.branchColor(detail), this.branchTitle(detail),
+        this.branchValue(detail), '', false);
+      Row({ space: 12 }) {
+        NativeIcon({ name: NativeIcons.PULL_REQUESTS, glyphSize: 18, color: this.mergeRowColor(detail) });
+        Text(this.mergeRowLabel(detail))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.mergeRowColor(detail))
+          .layoutWeight(1);
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 44 })
+      .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+      .alignItems(VerticalAlign.Center);
+    }
+    .width('100%')
+    .borderRadius(22)
+    .backgroundColor(IosTheme.CARD_BG)
+    .border({ width: 1, color: IosTheme.BORDER })
+    .clip(true)
+    .alignItems(HorizontalAlign.Start);
+  }
+
+  @Builder
+  private OverviewLabels(detail: PullRequestDetailData) {
+    if (detail.labels.length > 0) {
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(detail.labels, (label: PullRequestLabelView) => {
+          Row({ space: 6 }) {
+            if (pullRequestLabelColor(label.color).length > 0) {
+              Column()
+                .width(6)
+                .height(6)
+                .borderRadius(3)
+                .backgroundColor(this.labelTextColor(label.color));
+            }
+            Text(label.name)
+              .fontSize(12)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .maxLines(1);
+          }
+          .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+          .borderRadius(16)
+          .backgroundColor(this.labelBackground(label.color))
+          .margin({ right: 8, bottom: 8 })
+          .alignItems(VerticalAlign.Center);
+        }, (label: PullRequestLabelView) => label.name);
+      }
+      .width('100%');
+    }
+  }
+
+  /**
+   * iOS Overview order: stack card, Checks / Reviewers / Branch / merge row group, labels,
+   * description (PullRequestRouteScreen.tsx:375-416); files follow below the divider (:790-802).
+   */
+  @Builder
+  private Overview(detail: PullRequestDetailData) {
+    Column({ space: 20 }) {
+      this.StackCard();
+      this.StatusCardGroup(detail);
+      this.OverviewLabels(detail);
+      Column({ space: 12 }) {
+        Text('Description')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(IosTheme.FOREGROUND);
+        if (detail.body.trim().length > 0) {
+          MarkdownMessageContent({ text: detail.body });
+        } else {
+          Text('No description provided.')
+            .fontSize(13)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .width('100%');
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start);
+      Column() {
+        this.ChangedFiles(detail);
+      }
+      .width('100%')
+      .margin({ top: 12 })
+      .padding({ top: 12 })
+      .border({ width: { top: 0.5 }, color: IosTheme.BORDER_SUBTLE });
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start);
