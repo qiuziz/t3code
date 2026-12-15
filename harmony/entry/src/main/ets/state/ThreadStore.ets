@@ -366,6 +366,7 @@ interface SubscribeShellPayload {
   omitIdleSubagents: boolean;
   omitOlderSettled: boolean;
   afterSequence: number;
+  httpSnapshotFallback?: boolean;
 }
 
 interface SubscribeThreadPayload {
@@ -2812,7 +2813,7 @@ interface ProjectSourceReplyWire {
 }
 
 export class ThreadStore {
-  private readonly client: RpcClient;
+  private client: RpcClient;
   private readonly threadMap: Map<string, ThreadSummary> = new Map<string, ThreadSummary>();
   private readonly messageMap: Map<string, ThreadMessage> = new Map<string, ThreadMessage>();
   /** Official run records by id: the only source for "Worked for …" durations. */
@@ -2924,17 +2925,37 @@ export class ThreadStore {
     this.api = api;
   }
 
+  /**
+   * A dropped socket keeps this store: rows, paged-in older settled threads and counts stay held
+   * (iOS shell.ts keeps its snapshot and resubscribes from snapshotSequence). The next start()
+   * resumes from the held cursor instead of re-seeding.
+   */
+  rebindClient(client: RpcClient, api?: EnvironmentApi): void {
+    if (this.closed) {
+      throw new Error('The thread store is closed');
+    }
+    this.shellSubscription = null;
+    this.threadSubscription = null;
+    this.loadingOlderSettled = false;
+    this.client = client;
+    if (api !== undefined) {
+      this.api = api;
+    }
+  }
+
   async start(): Promise<void> {
     if (this.closed) {
       throw new Error('The thread store is closed');
     }
+    // Held rows from a previous socket resume from their cursor; only a first start or a refused resume seeds over HTTP.
+    const resuming: boolean = this.shellSynchronizedValue && this.threadMap.size > 0;
     if (this.shellSubscription !== null) {
       this.shellSubscription.interrupt();
       this.shellSubscription = null;
     }
     // The WebSocket snapshot for this account is ~6.6 MB and loses parts on device,
     // so the list is seeded over HTTP and the socket only carries deltas.
-    if (this.api !== undefined) {
+    if (this.api !== undefined && !resuming) {
       try {
         const rawSnapshot: object = await this.api.shellSnapshot();
         if (this.closed) {
@@ -2980,12 +3001,28 @@ export class ThreadStore {
     if (this.closed) {
       return;
     }
-    const payload: SubscribeShellPayload = {
+    const payload: SubscribeShellPayload = resuming ? {
+      requestCompletionMarker: true,
+      omitIdleSubagents: true,
+      omitOlderSettled: true,
+      afterSequence: this.shellSnapshotSequenceValue,
+      httpSnapshotFallback: true,
+    } : {
       requestCompletionMarker: true,
       omitIdleSubagents: true,
       omitOlderSettled: true,
       afterSequence: this.shellSnapshotSequenceValue,
     };
+    if (resuming) {
+      hilog.info(
+        SHELL_LOG_DOMAIN,
+        SHELL_LOG_TAG,
+        'shell resume afterSeq=%{public}d held=%{public}d olderRemaining=%{public}d',
+        this.shellSnapshotSequenceValue,
+        this.threadMap.size,
+        this.olderSettledRemaining,
+      );
+    }
     const sub: RpcSubscription<ShellStreamItem> = this.client.subscribe<ShellStreamItem>(
       METHOD_SUBSCRIBE_SHELL,
       payload,
@@ -3030,6 +3067,11 @@ export class ThreadStore {
   /** Rows the trimmed snapshot left out, still reachable through `loadMoreThreads()`. */
   hasMoreThreads(): boolean {
     return this.olderSettledRemaining > 0 && this.olderSettledCursor !== null;
+  }
+
+  /** Where the next older page starts (settledAt), '' when there is none. */
+  olderSettledFrontier(): string {
+    return this.olderSettledCursor !== null ? this.olderSettledCursor.settledAt : '';
   }
 
   /** Count of trimmed older settled rows (drives iOS-style Settled (N) when none are loaded yet). */
@@ -5432,6 +5474,13 @@ export class ThreadStore {
       // If the seed missed the cut (or a bad frame cleared it before this harden), re-pull HTTP.
       void this.refreshOlderSettledFromHttpIfMissing();
       return true;
+    }
+    if (kind === 'snapshot-required') {
+      // The server could not replay from the held cursor: seed over HTTP once, then subscribe from that cursor.
+      hilog.info(SHELL_LOG_DOMAIN, SHELL_LOG_TAG, 'shell resume refused; reseeding over HTTP');
+      this.shellSynchronizedValue = false;
+      this.start().catch((_caught: Object): void => {});
+      return false;
     }
     if (kind === 'snapshot' && raw.snapshot !== undefined) {
       const snapshot: RawShellSnapshot = raw.snapshot;

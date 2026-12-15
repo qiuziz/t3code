@@ -2,6 +2,7 @@ import { writeWidgetAgentCount } from '../widget/WidgetSnapshot';
 import { WorkspaceCommandPalette } from './components/WorkspaceCommandPalette';
 import { WorkspaceCommand, workspaceCommandById } from './components/WorkspaceCommands';
 import { KeyCode } from '@kit.InputKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PENDING_NEW_TASK_SHORTCUT_KEY, newTaskShortcutPending } from '../model/LauncherShortcut';
 import { decodePendingThreadPromptLink, exactPromptLinkTarget, PENDING_THREAD_PROMPT_LINK_KEY,
   ThreadPromptLink } from '../model/ThreadPromptLink';
@@ -117,6 +118,12 @@ import { NewTaskProjectPicker } from './NewTaskProjectPicker';
 
 const RECENT_THREAD_LIMIT: number = 16;
 const MAX_RECONNECT_DELAY_MS: number = 30_000;
+/** iOS supervisor BACKOFF_RESET_AFTER_MS: a link that held this long starts the next outage's backoff from zero. */
+const BACKOFF_RESET_AFTER_MS: number = 30_000;
+const PEER_RETRY_BASE_MS: number = 5000;
+const PEER_RETRY_MAX_MS: number = 60_000;
+const RECONNECT_LOG_DOMAIN: number = 0x3201;
+const RECONNECT_LOG_TAG: string = 'T3Reconnect';
 const RECENT_THREADS_SAVE_DELAY_MS: number = 1_000;
 const ATTACHMENT_URL_CACHE_TTL_MS: number = 15 * 60 * 1000;
 const ATTACHMENT_URL_CACHE_MAX_ENTRIES: number = 128;
@@ -395,6 +402,7 @@ interface PeerShell {
   environmentId: string;
   socket: T3WebSocket;
   store: ThreadStore;
+  openedAtMs: number;
 }
 
 @Entry
@@ -590,6 +598,12 @@ struct Index {
   private pullRequestsStore: PullRequestsStore | null = null;
   private issuesStore: IssuesStore | null = null;
   private reconnectTimer: number = -1;
+  /** The store of a dropped socket: the reconnect resumes it instead of seeding a new one (iOS keeps its shell state). */
+  private parkedStore: ThreadStore | null = null;
+  private heldStoreEnvId: string = '';
+  private connectedAtMs: number = 0;
+  private peerParked: Map<string, ThreadStore> = new Map<string, ThreadStore>();
+  private peerRetryDelayMs: number = PEER_RETRY_BASE_MS;
   private reconnectDelayMs: number = 0;
   private recentSaveTimer: number = -1;
   private recentThreads: RecentThreads | null = null;
@@ -1068,7 +1082,7 @@ struct Index {
       this.reconnectTimer = -1;
       if (this.activeEnv === env && this.phase === 'disconnected' && this.appForeground) {
         this.reconnectDelayMs = Math.min(Math.max(1000, this.reconnectDelayMs * 2), MAX_RECONNECT_DELAY_MS);
-        this.connectWithEnvironment(env);
+        this.connectWithEnvironment(env, true);
       }
     }, this.reconnectDelayMs);
   }
@@ -1382,7 +1396,7 @@ struct Index {
     cache.save(snapshot);
   }
 
-  private async connectWithEnvironment(env: PairedEnvironment): Promise<void> {
+  private async connectWithEnvironment(env: PairedEnvironment, resume: boolean = false): Promise<void> {
     if (!this.isEnvironmentEnabled(env.environmentId)) {
       this.teardownSession();
       this.phase = 'disconnected';
@@ -1394,7 +1408,9 @@ struct Index {
       return;
     }
     const auth: PairingAuth = this.ensureAuthServices();
-    this.teardownSession();
+    const current: ThreadStore | null = this.threadStore ?? this.parkedStore;
+    const held: ThreadStore | null = resume && current !== null && this.heldStoreEnvId === env.environmentId ? current : null;
+    this.teardownSession(held !== null);
     this.phase = 'connecting';
     this.statusMessage = `Connecting to WebSocket (${env.wsBaseUrl})…`;
     this.errorMessage = '';
@@ -1411,7 +1427,16 @@ struct Index {
       if (this.webSocket !== socket) {
         return;
       }
-      this.teardownSession();
+      // A network drop keeps the store; only switching environment, pairing or sign-out rebuilds it.
+      this.teardownSession(true);
+      if (this.connectedAtMs > 0 && Date.now() - this.connectedAtMs >= BACKOFF_RESET_AFTER_MS) {
+        this.reconnectDelayMs = 0;
+      }
+      hilog.info(RECONNECT_LOG_DOMAIN, RECONNECT_LOG_TAG,
+        'active ws dropped env=%{public}s storeKept=%{public}d livedMs=%{public}d nextDelayMs=%{public}d',
+        env.environmentId.substring(0, 8), this.parkedStore !== null ? 1 : 0,
+        this.connectedAtMs > 0 ? Date.now() - this.connectedAtMs : -1, this.reconnectDelayMs);
+      this.connectedAtMs = 0;
       this.phase = 'disconnected';
       this.statusMessage = 'Reconnecting…';
       // The rendered thread body stays untouched; only the title subtitle turns
@@ -1428,7 +1453,15 @@ struct Index {
       const activeHttp: T3HttpClient | null = this.httpClient;
       const api: EnvironmentApi | undefined =
         activeHttp === null ? undefined : new EnvironmentApi(activeHttp, env);
-      const store: ThreadStore = new ThreadStore(socket.client, api, env.environmentId);
+      const store: ThreadStore = held !== null ? held : new ThreadStore(socket.client, api, env.environmentId);
+      if (held !== null) {
+        held.rebindClient(socket.client, api);
+      }
+      hilog.info(RECONNECT_LOG_DOMAIN, RECONNECT_LOG_TAG,
+        'active ws connected env=%{public}s storeReused=%{public}d olderRemaining=%{public}d',
+        env.environmentId.substring(0, 8), held !== null ? 1 : 0, store.olderSettledCount());
+      this.parkedStore = null;
+      this.heldStoreEnvId = env.environmentId;
       this.threadStore = store;
       this.diffStore = new DiffStore(socket.client);
       this.threadHeaderStore = new ThreadHeaderStore(socket.client);
@@ -1451,7 +1484,9 @@ struct Index {
       this.pullRequestsStore = new PullRequestsStore(socket.client, api !== undefined ? api : null);
       this.issuesStore = new IssuesStore(socket.client, api ?? null);
       this.connectionEpoch += 1;
-      this.bindThreadStore(store);
+      if (held === null) {
+        this.bindThreadStore(store);
+      }
 
       // Open the thread before the shell seed so its snapshot can arrive during
       // the (possibly slow) HTTP shell download.
@@ -1467,7 +1502,7 @@ struct Index {
       void store.loadMachineKind().then((): void => {
         this.peerStateEpoch += 1;
       }).catch((_e: Object): void => {});
-      this.reconnectDelayMs = 0;
+      this.connectedAtMs = Date.now();
       this.phase = 'connected';
       this.connectionErrorText = '';
       this.notificationRouteReady = true;
@@ -1484,7 +1519,7 @@ struct Index {
       if (this.webSocket !== socket) {
         return;
       }
-      this.teardownSession();
+      this.teardownSession(true);
       const message: string = formatErrorMessage(caught as Object);
       if (message.startsWith('HTTP 401 ') || message.startsWith('HTTP 403 ')) {
         this.requirePairing();
@@ -1601,6 +1636,15 @@ struct Index {
     for (let i: number = 0; i < stale.length; i++) {
       this.closePeerShell(stale[i], false);
     }
+    const staleParked: string[] = [];
+    this.peerParked.forEach((_parked: ThreadStore, envId: string): void => {
+      if (!wanted.has(envId)) {
+        staleParked.push(envId);
+      }
+    });
+    for (let i: number = 0; i < staleParked.length; i++) {
+      this.closePeerShell(staleParked[i], false);
+    }
     const staleRows: string[] = [];
     this.peerThreadsByEnv.forEach((_rows: ThreadSummary[], envId: string): void => {
       if (!wanted.has(envId)) {
@@ -1618,15 +1662,27 @@ struct Index {
     this.rebuildListThreads();
   }
 
+  /** keepRows: the socket dropped, so the store and its rows stay parked for the retry; otherwise everything goes. */
   private closePeerShell(environmentId: string, keepRows: boolean): void {
     const peer: PeerShell | undefined = this.peerShells.get(environmentId);
     if (peer !== undefined) {
       this.peerShells.delete(environmentId);
-      peer.store.close();
       peer.socket.close();
+      if (keepRows) {
+        this.peerParked.set(environmentId, peer.store);
+      } else {
+        peer.store.close();
+      }
     }
-    if (!keepRows && this.peerThreadsByEnv.delete(environmentId)) {
-      this.rebuildListThreads();
+    if (!keepRows) {
+      const parked: ThreadStore | undefined = this.peerParked.get(environmentId);
+      if (parked !== undefined) {
+        this.peerParked.delete(environmentId);
+        parked.close();
+      }
+      if (this.peerThreadsByEnv.delete(environmentId)) {
+        this.rebuildListThreads();
+      }
     }
     this.peerStateEpoch += 1;
   }
@@ -1640,7 +1696,8 @@ struct Index {
       if (this.phase === 'connected') {
         this.syncPeerShells();
       }
-    }, 5000);
+    }, this.peerRetryDelayMs);
+    this.peerRetryDelayMs = Math.min(this.peerRetryDelayMs * 2, PEER_RETRY_MAX_MS);
   }
 
   private async openPeerShell(environmentId: string): Promise<void> {
@@ -1665,6 +1722,13 @@ struct Index {
         if (current === undefined || current.socket !== peerSocket) {
           return;
         }
+        const livedMs: number = Date.now() - current.openedAtMs;
+        if (livedMs >= BACKOFF_RESET_AFTER_MS) {
+          this.peerRetryDelayMs = PEER_RETRY_BASE_MS;
+        }
+        hilog.info(RECONNECT_LOG_DOMAIN, RECONNECT_LOG_TAG,
+          'peer ws dropped env=%{public}s livedMs=%{public}d retryInMs=%{public}d',
+          environmentId.substring(0, 8), livedMs, this.peerRetryDelayMs);
         this.closePeerShell(environmentId, true);
         this.schedulePeerRetry();
       });
@@ -1675,20 +1739,31 @@ struct Index {
       }
       const http: T3HttpClient | null = this.httpClient;
       const api: EnvironmentApi | undefined = http === null ? undefined : new EnvironmentApi(http, env);
-      const store: ThreadStore = new ThreadStore(peerSocket.client, api, environmentId);
-      const peer: PeerShell = { environmentId: environmentId, socket: peerSocket, store: store };
+      const parked: ThreadStore | undefined = this.peerParked.get(environmentId);
+      const store: ThreadStore = parked !== undefined ? parked : new ThreadStore(peerSocket.client, api, environmentId);
+      if (parked !== undefined) {
+        parked.rebindClient(peerSocket.client, api);
+        this.peerParked.delete(environmentId);
+      }
+      hilog.info(RECONNECT_LOG_DOMAIN, RECONNECT_LOG_TAG,
+        'peer ws connected env=%{public}s storeReused=%{public}d olderRemaining=%{public}d',
+        environmentId.substring(0, 8), parked !== undefined ? 1 : 0, store.olderSettledCount());
+      const peer: PeerShell = { environmentId: environmentId, socket: peerSocket, store: store, openedAtMs: Date.now() };
       this.peerShells.set(environmentId, peer);
-      store.onThreadsChanged(() => {
-        if (this.peerShells.get(environmentId) !== peer) {
-          return;
-        }
-        const rows: ThreadSummary[] = store.threads();
-        if (rows.length === 0 && !store.isShellSynchronized()) {
-          return;
-        }
-        this.peerThreadsByEnv.set(environmentId, rows.slice());
-        this.rebuildListThreads();
-      });
+      if (parked === undefined) {
+        store.onThreadsChanged(() => {
+          const live: PeerShell | undefined = this.peerShells.get(environmentId);
+          if (live === undefined || live.store !== store) {
+            return;
+          }
+          const rows: ThreadSummary[] = store.threads();
+          if (rows.length === 0 && !store.isShellSynchronized()) {
+            return;
+          }
+          this.peerThreadsByEnv.set(environmentId, rows.slice());
+          this.rebuildListThreads();
+        });
+      }
       await store.start();
       if (this.peerShells.get(environmentId) === peer) {
         this.peerThreadsByEnv.set(environmentId, store.threads().slice());
@@ -1983,7 +2058,7 @@ struct Index {
     }
   }
 
-  private teardownSession(): void {
+  private teardownSession(keepStore: boolean = false): void {
     this.cancelReconnect();
     this.diffStore = null;
     if (this.threadHeaderStore !== null) {
@@ -2022,7 +2097,15 @@ struct Index {
     if (this.threadStore !== null) {
       const store: ThreadStore = this.threadStore;
       this.threadStore = null;
-      store.close();
+      if (keepStore) {
+        this.parkedStore = store;
+      } else {
+        store.close();
+      }
+    }
+    if (!keepStore && this.parkedStore !== null) {
+      this.parkedStore.close();
+      this.parkedStore = null;
     }
     if (this.webSocket !== null) {
       const socket: T3WebSocket = this.webSocket;
@@ -2641,14 +2724,49 @@ struct Index {
     }
   }
 
-  private async handleLoadMoreThreads(): Promise<void> {
-    const store: ThreadStore | null = this.threadStore;
-    if (store === null) {
-      return;
+  /**
+   * iOS wantedOlderSettledPages: each environment in scope pages on its own; the next page goes to
+   * the environments whose frontier is the shelf's (the newest cut), so rows merge in settle order.
+   */
+  private async handleLoadMoreThreads(environmentKey: string): Promise<void> {
+    const activeId: string = this.activeEnv?.environmentId ?? '';
+    const candidates: ThreadStore[] = [];
+    const ids: string[] = [];
+    const consider = (id: string, store: ThreadStore | null): void => {
+      if (store === null || !store.hasMoreThreads()) {
+        return;
+      }
+      if (environmentKey.length > 0 && id !== environmentKey) {
+        return;
+      }
+      candidates.push(store);
+      ids.push(id);
+    };
+    consider(activeId, this.threadStore);
+    this.peerShells.forEach((peer: PeerShell, id: string): void => {
+      if (id !== activeId) {
+        consider(id, peer.store);
+      }
+    });
+    let frontier: string = '';
+    for (let i: number = 0; i < candidates.length; i++) {
+      const at: string = candidates[i].olderSettledFrontier();
+      if (at > frontier) {
+        frontier = at;
+      }
+    }
+    const loads: Promise<void>[] = [];
+    for (let i: number = 0; i < candidates.length; i++) {
+      if (candidates[i].olderSettledFrontier() === frontier) {
+        loads.push(candidates[i].loadMoreThreads());
+      }
     }
     try {
-      await store.loadMoreThreads();
-      this.syncThreadsFromStore(store);
+      await Promise.all(loads);
+      if (this.threadStore !== null) {
+        this.syncThreadsFromStore(this.threadStore);
+      }
+      this.peerStateEpoch += 1;
     } catch (caught) {
       this.errorMessage = formatErrorMessage(caught as Object);
     }
@@ -2841,7 +2959,7 @@ struct Index {
     void epoch;
     const lines: string[] = [];
     const add = (environmentId: string, store: ThreadStore | null): void => {
-      if (store === null || environmentId.length === 0) {
+      if (environmentId.length === 0 || store === null) {
         return;
       }
       store.olderSettledCountsByProject().forEach((count: number, projectId: string): void => {
@@ -2851,10 +2969,16 @@ struct Index {
       });
     };
     const activeId: string = this.activeEnv?.environmentId ?? '';
-    add(activeId, this.threadStore);
+    // A dropped socket parks its store; the held counts stay on screen until the resume lands.
+    add(activeId, this.threadStore ?? this.parkedStore);
     this.peerShells.forEach((peer: PeerShell, id: string): void => {
       if (id !== activeId) {
         add(id, peer.store);
+      }
+    });
+    this.peerParked.forEach((parked: ThreadStore, id: string): void => {
+      if (id !== activeId && !this.peerShells.has(id)) {
+        add(id, parked);
       }
     });
     return lines.join('\n');
@@ -4464,12 +4588,11 @@ struct Index {
             .padding({ left: 8, right: 8, top: 4, bottom: 2 })
             .justifyContent(FlexAlign.End);
             ThreadList({
-              hasMore: this.shellHasMore,
                   olderSettledScopes: this.olderSettledScopesKey(),
               pane: 'sidebar',
               sidebarIsFixed: true,
-              onLoadMore: (): void => {
-                this.handleLoadMoreThreads();
+              onLoadMore: (environmentKey: string): void => {
+                this.handleLoadMoreThreads(environmentKey);
               },
               threads: this.listThreads,
               selectedThreadId: this.selectedThreadId,
@@ -4826,14 +4949,13 @@ struct Index {
           GridCol({ span: 12 }) {
             Stack({ alignContent: Alignment.TopStart }) {
               ThreadList({
-                hasMore: this.shellHasMore,
-                  olderSettledScopes: this.olderSettledScopesKey(),
+                    olderSettledScopes: this.olderSettledScopesKey(),
                 pane: 'screen',
                 bottomInset: 12,
                 compactShelfReturn: this.compactShelfReturn,
                 compactWorkspaceKey: this.lastEnvironmentKey,
-                onLoadMore: (): void => {
-                  this.handleLoadMoreThreads();
+                onLoadMore: (environmentKey: string): void => {
+                  this.handleLoadMoreThreads(environmentKey);
                 },
                 threads: this.listThreads,
                 selectedThreadId: this.selectedThreadId,

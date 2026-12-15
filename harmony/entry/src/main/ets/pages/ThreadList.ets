@@ -4,6 +4,7 @@ import {
   canShowThreadSnoozeSwipe, resolveThreadSwipePolicy, threadSwipeRenderKey,
 } from './components/ThreadListSwipePolicy';
 import { LengthMetrics } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   CompactShelfAnchor, CompactShelfFilters, CompactShelfReturnState, CompactShelfTarget, CompactShelfVisit,
   compactShelfScope, resolveCompactShelfTarget,
@@ -92,11 +93,11 @@ struct ThreadSwipeActionTile {
 export struct ThreadList {
   @StorageProp(APP_DISPLAY_LANGUAGE_KEY) appLocale: AppDisplayLanguage = 'en';
   @Prop @Watch('onPropsChanged') threads: ThreadSummary[] = [];
-  @Prop hasMore: boolean = false;
   /** Trimmed older settled count from the shell snapshot (iOS Settled (N)). */
   /** Unloaded older settled counts, one 'environmentId<TAB>projectId<TAB>count' line each (iOS OlderSettled per environment). */
   @Prop @Watch('onPropsChanged') olderSettledScopes: string = '';
-  onLoadMore: () => void = (): void => {};
+  /** Next older settled page for the environments the filter keeps ('' = all). */
+  onLoadMore: (environmentKey: string) => void = (_environmentKey: string): void => {};
   @Prop @Watch('onPropsChanged') selectedThreadId: string = '';
   @Prop isSynchronized: boolean = false;
   @Prop disconnected: boolean = false;
@@ -403,6 +404,7 @@ export struct ThreadList {
         entry.renderKey += this.unsentSwipeActionsEnabled() ? ':swipe:discard' : ':swipe:none';
       }
     }
+    hilog.info(0x3201, 'ThreadListScroll', 'reload entries=%{public}d', result.entries.length);
     this.dataSource.replaceData(result.entries);
   }
 
@@ -420,8 +422,8 @@ export struct ThreadList {
       this.settledExpanded = !this.settledExpanded;
       persistShelfExpanded(SHELF_SETTLED_KEY, this.settledExpanded);
       // Expanding Settled with only trimmed rows must page them in (iOS olderSettledShelf).
-      if (this.settledExpanded && this.hasMore) {
-        this.onLoadMore();
+      if (this.settledExpanded && this.unloadedSettledInScope() > 0) {
+        this.onLoadMore(this.selectedEnvironmentKey);
       }
     }
     this.rebuildListData();
@@ -1188,7 +1190,7 @@ export struct ThreadList {
                       this.rebuildListData();
                       // The trimmed shell snapshot only carries the newest slice,
                       // so the row also asks the store for the next server page.
-                      this.onLoadMore();
+                      this.onLoadMore(this.selectedEnvironmentKey);
                     },
                   });
                 };
