@@ -572,6 +572,8 @@ struct Index {
   @StorageProp('t3SafeAreaTopVp') safeAreaTopVp: number = 38;
   @StorageProp('t3SafeAreaBottomVp') safeAreaBottomVp: number = 28;
   @State currentBreakpoint: string = 'sm';
+  @State workspaceWidthVp: number = 0;
+  @State workspaceHeightVp: number = 0;
   @State isFoldableDevice: boolean = false;
 
   private httpClient: T3HttpClient | null = null;
@@ -1139,13 +1141,26 @@ struct Index {
     }
   }
 
+  /**
+   * iOS split view: expanded only when width >= 720 and height >= 600 (lib/layout.ts:9-11, 126-132);
+   * narrower or shorter windows keep the phone stack. Before the first measure, fall back to breakpoints.
+   */
   private isWideLayout(): boolean {
+    if (this.workspaceWidthVp > 0 && this.workspaceHeightVp > 0) {
+      return this.workspaceWidthVp >= 720 && this.workspaceHeightVp >= 600;
+    }
     return (
       this.currentBreakpoint === 'md' ||
       this.currentBreakpoint === 'lg' ||
       this.currentBreakpoint === 'xl' ||
       this.currentBreakpoint === 'xxl'
     );
+  }
+
+  /** iOS list pane: round(width * 0.32) clamped to 280..380 (lib/layout.ts:13-14, 154-162). */
+  private wideSidebarWidth(): number {
+    const width: number = this.workspaceWidthVp > 0 ? this.workspaceWidthVp : 840;
+    return Math.min(380, Math.max(280, Math.round(width * 0.32)));
   }
 
   private ensureAuthServices(): PairingAuth {
@@ -4636,12 +4651,34 @@ struct Index {
     );
   }
 
+  @Builder
+  private WorkspaceTabs() {
+        WorkspaceTabsBar({
+          selectedPage: this.workspacePage,
+          dark: this.appearanceDark,
+          showCompose: this.workspacePage.length === 0 && !this.isWideLayout(),
+          canCompose: this.phase === 'connected' && !this.creatingThread,
+          onSelect: (page: string): void => {
+            this.workspacePage = page;
+            if (page === 'settings') {
+              void this.refreshSavedEnvironments();
+            }
+          },
+          onCompose: (): void => {
+            void this.handleCreateThread();
+          },
+        })
+        .onAreaChange((_old: Area, next: Area): void => {
+          this.workspaceTabsHeight = Number(next.height);
+        });
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
     Column() {
       GridRow({
         columns: 12,
-        gutter: { x: 16, y: 12 },
+        gutter: { x: 0, y: 12 },
         breakpoints: {
           value: ['320vp', '600vp', '840vp'],
           reference: BreakpointsReference.WindowSize,
@@ -5044,28 +5081,13 @@ struct Index {
         } else if (this.isWideLayout()) {
           if (!this.wideSidebarCollapsed) {
           GridCol({ span: { xs: 12, sm: 12, md: 4, lg: 4 } }) {
+            Stack({ alignContent: Alignment.BottomStart }) {
             Column() {
-            Row() {
-              Blank();
-              Text('Collapse')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(IosTheme.FOREGROUND_MUTED)
-                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                .borderRadius(10)
-                .backgroundColor(IosTheme.ROW_HOVER_BG)
-                .accessibilityText('Collapse sidebar')
-                .onClick((): void => {
-                  this.setWideSidebarCollapsed(true);
-                });
-            }
-            .width('100%')
-            .padding({ left: 8, right: 8, top: 4, bottom: 2 })
-            .justifyContent(FlexAlign.End);
             ThreadList({
                   olderSettledScopes: this.olderSettledScopesKey(),
               pane: 'sidebar',
               sidebarIsFixed: true,
+              bottomInset: this.workspaceTabsHeight > 0 ? this.workspaceTabsHeight + 8 : 72,
               onLoadMore: (environmentKey: string): void => {
                 this.handleLoadMoreThreads(environmentKey);
               },
@@ -5138,30 +5160,22 @@ struct Index {
             }
             .width('100%')
             .height('100%');
-          }
-          .height('100%');
-          }
-
-          GridCol({ span: { xs: 12, sm: 12, md: this.wideSidebarCollapsed ? 12 : 8, lg: this.wideSidebarCollapsed ? 12 : 8 } }) {
             Column() {
-            if (this.wideSidebarCollapsed) {
-              Row() {
-                Text('Sidebar')
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(IosTheme.FOREGROUND_MUTED)
-                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                  .borderRadius(10)
-                  .backgroundColor(IosTheme.ROW_HOVER_BG)
-                  .accessibilityText('Expand sidebar')
-                  .onClick((): void => {
-                    this.setWideSidebarCollapsed(false);
-                  });
-                Blank();
+              if (this.showsWorkspaceTabs()) {
+                // iPad split: the tab bar is the sidebar column's footer (createWorkspaceStackNavigator.ios.tsx:390).
+                this.WorkspaceTabs();
               }
-              .width('100%')
-              .padding({ left: 8, right: 8, top: 4, bottom: 2 });
             }
+            .width('100%');
+            }
+            .width('100%')
+            .height('100%');
+          }
+          .height('100%')
+          .width(this.wideSidebarWidth());
+          }
+          GridCol({ span: 12 }) {
+            Column() {
             if (this.selectedThreadId.length > 0) {
               ThreadView({
                 environmentId: this.activeEnv?.environmentId ?? '',
@@ -5184,6 +5198,11 @@ struct Index {
                 connectionRetryLabel: this.threadConnectionRetryLabel(),
                 errorMessage: this.errorMessage,
                 showBackButton: false,
+                sidebarToggleVisible: true,
+                sidebarCollapsed: this.wideSidebarCollapsed,
+                onToggleSidebar: (): void => {
+                  this.setWideSidebarCollapsed(!this.wideSidebarCollapsed);
+                },
                 modelOptions: this.threadModelOptions,
                 slashItems: this.threadSlashItems,
                 onOpenSlashCatalog: (): void => { void this.refreshThreadSlashCatalog(); },
@@ -5784,6 +5803,10 @@ struct Index {
       .layoutWeight(1)
       .onBreakpointChange((breakpoint: string): void => {
         this.currentBreakpoint = breakpoint;
+      })
+      .onAreaChange((_old: Area, next: Area): void => {
+        this.workspaceWidthVp = Number(next.width);
+        this.workspaceHeightVp = Number(next.height);
       });
       if (this.undoBannerMessage.length > 0) {
         Row({ space: 12 }) {
@@ -5827,25 +5850,8 @@ struct Index {
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 8 });
       }
-      if (this.showsWorkspaceTabs()) {
-        WorkspaceTabsBar({
-          selectedPage: this.workspacePage,
-          dark: this.appearanceDark,
-          showCompose: this.workspacePage.length === 0 && !this.isWideLayout(),
-          canCompose: this.phase === 'connected' && !this.creatingThread,
-          onSelect: (page: string): void => {
-            this.workspacePage = page;
-            if (page === 'settings') {
-              void this.refreshSavedEnvironments();
-            }
-          },
-          onCompose: (): void => {
-            void this.handleCreateThread();
-          },
-        })
-        .onAreaChange((_old: Area, next: Area): void => {
-          this.workspaceTabsHeight = Number(next.height);
-        });
+      if (this.showsWorkspaceTabs() && !this.isWideLayout()) {
+        this.WorkspaceTabs();
       }
     }
     .width('100%')
@@ -5857,8 +5863,20 @@ struct Index {
     .backgroundColor(this.appearanceDark || this.appearanceEpoch >= 0 ? IosTheme.SCREEN_BG : IosTheme.SCREEN_BG)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]);
     this.LinkedPullRequestOverlay();
+    if (this.isWideLayout() && this.wideSidebarCollapsed && this.showsWorkspaceTabs()) {
+      // Sidebar hidden: iOS draws the same bar over the page at the column's width (WorkspaceTabDock.ios.tsx:28-30, 54-56).
+      Column() {
+        this.WorkspaceTabs();
+      }
+      .width(this.wideSidebarWidth())
+      .height('100%')
+      .padding({ bottom: this.safeAreaBottomVp })
+      .justifyContent(FlexAlign.End)
+      .hitTestBehavior(HitTestMode.Transparent);
+    }
     }
     .width('100%')
     .height('100%');
   }
+
 }

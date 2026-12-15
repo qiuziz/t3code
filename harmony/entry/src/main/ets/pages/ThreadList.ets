@@ -1423,7 +1423,7 @@ export struct ThreadList {
         .width('100%')
         .layoutWeight(1)
         .backgroundColor(this.pane === 'sidebar' ? IosTheme.DRAWER_BG : IosTheme.SCREEN_BG)
-        .contentEndOffset(this.pane === 'sidebar' ? 12 : this.bottomInset)
+        .contentEndOffset(this.pane === 'sidebar' ? this.bottomInset : this.bottomInset)
         .onScrollVisibleContentChange((start: VisibleListContentInfo, _end: VisibleListContentInfo) => {
           this.firstVisibleIndex = start.index;
         })

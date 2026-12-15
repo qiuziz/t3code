@@ -173,6 +173,10 @@ export struct ThreadView {
   @Prop connectionRetryLabel: string = '';
   @Prop errorMessage: string = '';
   @Prop showBackButton: boolean = false;
+  /** Wide split: iOS puts the sidebar toggle in the content header as an icon (useSidebarToggle.ts:7-23). */
+  sidebarToggleVisible: boolean = false;
+  sidebarCollapsed: boolean = false;
+  onToggleSidebar: () => void = (): void => {};
   /** The project the thread belongs to; shown under the title. */
   @Prop projectLabel: string = '';
   /** The host the thread runs on; shown under the title. */
@@ -2564,7 +2568,22 @@ export struct ThreadView {
         Column() {
 
         Row({ space: 8 }) {
-          if (this.showBackButton) {
+          if (this.sidebarToggleVisible) {
+            Row() {
+              NativeIcon({ name: NativeIcons.MENU, glyphSize: 18, color: IosTheme.FOREGROUND });
+            }
+            .width(36)
+            .height(36)
+            .borderRadius(18)
+            .backgroundColor(ComposerTokens.GLASS_SURFACE)
+            .border({ width: 0.5, color: IosTheme.isDark ? 'rgba(255, 255, 255, 0.11)' : IosTheme.BORDER_SUBTLE })
+            .accessibilityText(this.sidebarCollapsed ? 'Show sidebar' : 'Maximize content')
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.onToggleSidebar();
+            });
+          } else if (this.showBackButton) {
             Row() {
               this.BackIcon();
             }
