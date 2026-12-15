@@ -142,6 +142,8 @@ export interface PullRequestCheckView {
   required: boolean;
   /** Stands for checks the host could not list; nothing waits on it. */
   placeholder: boolean;
+  /** The check's page on the provider; empty when the host gives none (contracts pullRequest.ts:114-124). */
+  url: string;
 }
 
 export interface PullRequestCommentView {
@@ -393,6 +395,7 @@ interface RawPullRequestCheck {
   name?: string;
   status?: string;
   description?: string | null;
+  url?: string | null;
   required?: boolean;
   placeholder?: boolean;
 }
@@ -792,6 +795,7 @@ function parsePullRequestChecks(raw: RawPullRequestCheck[] | undefined): PullReq
       description: asNullableString(raw[i].description),
       required: asBoolean(raw[i].required),
       placeholder: asBoolean(raw[i].placeholder),
+      url: asNullableString(raw[i].url).trim(),
     });
   }
   return out;
@@ -1705,7 +1709,7 @@ function makePrQaFixtureDetail(entry: PullRequestEntryView): PullRequestDetailDa
   stackSize: entry.stackSize,
     reviewers: [],
     labels: entry.labels,
-    checks: [{ name: 'ci', status: 'success', description: 'fixture', required: true, placeholder: false }],
+    checks: [{ name: 'ci', status: 'success', description: 'fixture', required: true, placeholder: false, url: '' }],
     capabilities: {
       diff: true,
       comment: true,

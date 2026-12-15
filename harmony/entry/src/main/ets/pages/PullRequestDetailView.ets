@@ -1,3 +1,4 @@
+import { common } from '@kit.AbilityKit';
 import { IosTheme } from './components/IosTheme';
 import { formatRelativeTimeLabel } from './components/ThreadListModel';
 import { MarkdownMessageContent } from './components/ThreadViewComponents';
@@ -156,6 +157,11 @@ export struct PullRequestDetailView {
   /** Overview disclosures (iOS PullRequestStatusRows.tsx:130, 300). */
   @State checksExpanded: boolean = false;
   @State reviewersExpanded: boolean = false;
+  /** Description collapse (iOS PullRequestDescription.tsx:23, 64-65; PullRequestRouteScreen.tsx:448). */
+  @State descriptionExpanded: boolean = false;
+  @State descriptionBodyHeight: number = 0;
+  private descriptionTop: number = 0;
+  private contentScroller: Scroller = new Scroller();
   /** Layers opened from the stack card; back returns to the layer below (iOS pushes the PullRequest route). */
   private layerHistory: PullRequestEntryView[] = [];
   @State layerDepth: number = 0;
@@ -1746,6 +1752,77 @@ export struct PullRequestDetailView {
     return IosTheme.EMERALD;
   }
 
+
+  /**
+   * iOS opens provider links with Linking.openURL, the system handler (lib/openExternalUrl.ts:41-47,
+   * called from PullRequestStatusRows.tsx:204, 216-219, 404). Harmony's equivalent is the UIAbility
+   * openLink with appLinkingOnly false, the same call as the detail header's Open in browser
+   * (Index.ets openExternalPullRequestUrl).
+   */
+  private async openProviderUrl(url: string): Promise<void> {
+    const trimmed: string = url.trim();
+    if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) {
+      return;
+    }
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await context.openLink(trimmed, { appLinkingOnly: false });
+    } catch (_error) {
+      this.getUIContext().getPromptAction().showToast({ message: 'Could not open link' });
+    }
+  }
+
+  /**
+   * iOS "Open checks on provider": definition.changeRequestChecksUrl?.(pr.url) ?? pr.url
+   * (PullRequestStatusRows.tsx:216-219). Only GitHub defines it, as the PR url + /checks
+   * (packages/source-control-github/src/shared/definition.ts:141); other hosts open the PR url.
+   */
+  private providerChecksUrl(detail: PullRequestDetailData): string {
+    const url: string = detail.url.trim();
+    if (/\/pull\/\d+\/?$/.test(url)) {
+      return url.replace(/\/+$/u, '') + '/checks';
+    }
+    return url;
+  }
+
+  private screenFadeTransparent(): string {
+    const c: string = IosTheme.SCREEN_BG;
+    if (c.length === 7 && c.startsWith('#')) {
+      return '#00' + c.substring(1);
+    }
+    return '#00000000';
+  }
+
+  private screenFadeOpaque(alpha: number): string {
+    const c: string = IosTheme.SCREEN_BG;
+    if (c.length === 7 && c.startsWith('#')) {
+      return `#${Math.round(alpha * 255).toString(16).padStart(2, '0')}${c.substring(1)}`;
+    }
+    return c;
+  }
+
+  private descriptionCanCollapse(): boolean {
+    return this.descriptionBodyHeight > 240;
+  }
+
+  private descriptionCollapsed(): boolean {
+    return this.descriptionCanCollapse() && !this.descriptionExpanded;
+  }
+
+  /** iOS Show more / Show less (PullRequestDescription.tsx:125-149); Show less also jumps back to the description (:131, PullRequestRouteScreen.tsx:783-785, 893-899). */
+  private toggleDescription(): void {
+    if (this.descriptionExpanded) {
+      this.descriptionExpanded = false;
+      this.contentScroller.scrollTo({
+        xOffset: 0,
+        yOffset: Math.max(0, this.descriptionTop - 12),
+        animation: false,
+      });
+    } else {
+      this.descriptionExpanded = true;
+    }
+  }
+
   @Builder
   private OverviewRowShell(icon: Resource, color: string, title: string, value: string, chevron: string, last: boolean) {
     Row({ space: 12 }) {
@@ -1852,8 +1929,14 @@ export struct PullRequestDetailView {
             }
             .width('100%')
             .padding({ left: 16, right: 16, top: 8, bottom: 8 })
-            .alignItems(VerticalAlign.Center);
-          }, (check: PullRequestCheckView) => `${check.name}:${check.status}`);
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              // iOS: a check with a url opens it, one without is not pressable (PullRequestStatusRows.tsx:195-205).
+              if (check.url.length > 0) {
+                void this.openProviderUrl(check.url);
+              }
+            });
+          }, (check: PullRequestCheckView) => `${check.name}:${check.status}:${check.url}`);
           if (detail.checks.length === 0) {
             Text('No checks reported.')
               .fontSize(13)
@@ -1861,6 +1944,7 @@ export struct PullRequestDetailView {
               .width('100%')
               .padding({ left: 16, right: 16, top: 10, bottom: 10 });
           }
+          this.ProviderLinkRow('Open checks on provider', this.providerChecksUrl(detail));
         }
         .width('100%')
         .padding({ left: 32 })
@@ -1930,6 +2014,8 @@ export struct PullRequestDetailView {
               .width('100%')
               .padding({ left: 16, right: 16, top: 10, bottom: 10 });
           }
+          // iOS shows Request review when allowed, otherwise this (PullRequestStatusRows.tsx:396-406); the write entry is not added.
+          this.ProviderLinkRow('View reviewers on provider', detail.url);
         }
         .width('100%')
         .padding({ left: 32 })
@@ -1996,6 +2082,110 @@ export struct PullRequestDetailView {
     }
   }
 
+  /** Trailing link row of an expanded status row: arrow.up.right + title (iOS PullRequestStatusRows.tsx:213-220, 402-405). */
+  @Builder
+  private ProviderLinkRow(title: string, url: string) {
+    Row({ space: 12 }) {
+      SymbolGlyph($r('sys.symbol.arrow_up_right'))
+        .fontSize(16)
+        .fontColor([IosTheme.FOREGROUND_MUTED]);
+      Text(title)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(IosTheme.FOREGROUND)
+        .layoutWeight(1)
+        .maxLines(1);
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      void this.openProviderUrl(url);
+    });
+  }
+
+  /**
+   * iOS description (PullRequestDescription.tsx:64-150): taller than 240 it is clipped to 240 with an
+   * 80 fade (bottom 44 solid) and a "Show more" + chevron.down overlay; expanded it shows
+   * "Show less" + chevron.up below.
+   */
+  @Builder
+  private DescriptionBody(detail: PullRequestDetailData) {
+    Column() {
+      Stack({ alignContent: Alignment.TopStart }) {
+        Column() {
+          Column() {
+            MarkdownMessageContent({ text: detail.body });
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .onAreaChange((_old: Area, area: Area) => {
+            const h: number = Number(area.height);
+            if (Math.abs(h - this.descriptionBodyHeight) > 0.5) {
+              this.descriptionBodyHeight = h;
+            }
+          });
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .justifyContent(FlexAlign.Start)
+        .height(this.descriptionCollapsed() ? 240 : undefined)
+        .clip(true);
+
+        if (this.descriptionCollapsed()) {
+          Column()
+            .width('100%')
+            .height(80)
+            .align(Alignment.Bottom)
+            .hitTestBehavior(HitTestMode.None)
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: [[this.screenFadeTransparent(), 0], [this.screenFadeOpaque(0.94), 0.5],
+                [IosTheme.SCREEN_BG, 0.72], [IosTheme.SCREEN_BG, 1]],
+            });
+        }
+        if (this.descriptionCollapsed()) {
+          Row({ space: 4 }) {
+            Text('Show more')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(IosTheme.FOREGROUND);
+            NativeIcon({ name: NativeIcons.CHEVRON_DOWN, glyphSize: 10, color: IosTheme.FOREGROUND });
+          }
+          .height(44)
+          .margin({ bottom: 2 })
+          .align(Alignment.Bottom)
+          .justifyContent(FlexAlign.Center)
+          .onClick(() => {
+            this.toggleDescription();
+          });
+        }
+      }
+      .width('100%')
+      .alignContent(Alignment.TopStart);
+
+      if (this.descriptionCanCollapse() && this.descriptionExpanded) {
+        Row({ space: 4 }) {
+          Text('Show less')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(IosTheme.FOREGROUND);
+          NativeIcon({ name: NativeIcons.CHEVRON_UP, glyphSize: 10, color: IosTheme.FOREGROUND });
+        }
+        .width('100%')
+        .constraintSize({ minHeight: 44 })
+        .padding({ top: 8, bottom: 8 })
+        .justifyContent(FlexAlign.Center)
+        .onClick(() => {
+          this.toggleDescription();
+        });
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start);
+  }
+
   /**
    * iOS Overview order: stack card, Checks / Reviewers / Branch / merge row group, labels,
    * description (PullRequestRouteScreen.tsx:375-416); files follow below the divider (:790-802).
@@ -2012,7 +2202,7 @@ export struct PullRequestDetailView {
           .fontWeight(FontWeight.Bold)
           .fontColor(IosTheme.FOREGROUND);
         if (detail.body.trim().length > 0) {
-          MarkdownMessageContent({ text: detail.body });
+          this.DescriptionBody(detail);
         } else {
           Text('No description provided.')
             .fontSize(13)
@@ -2021,7 +2211,10 @@ export struct PullRequestDetailView {
         }
       }
       .width('100%')
-      .alignItems(HorizontalAlign.Start);
+      .alignItems(HorizontalAlign.Start)
+      .onAreaChange((_old: Area, area: Area) => {
+        this.descriptionTop = Number(area.position.y);
+      });
       Column() {
         this.ChangedFiles(detail);
       }
@@ -2670,7 +2863,7 @@ export struct PullRequestDetailView {
   @Builder
   private Content() {
     Column() {
-      Scroll() {
+      Scroll(this.contentScroller) {
         Column({ space: 14 }) {
           this.OverviewCard(this.detailValue());
           this.SectionTabs();
