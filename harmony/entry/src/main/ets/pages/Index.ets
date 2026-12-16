@@ -5261,8 +5261,10 @@ struct Index {
             .height('100%');
           }
           .height('100%')
+          .width(this.wideSidebarWidth());
           }
-          // iOS list+detail: span 4+8. 0.1.90 used span 12 for detail (4+12 wraps; flicker).
+          // iOS list pane: round(w*0.32) clamped 280..380 (layout.ts:154-162) via wideSidebarWidth on this GridCol.
+          // Detail stays span 8 (not 12) so 4+8=12 on one row — 0.1.90 span 12 wrapped and flickered.
           GridCol({ span: { xs: 12, sm: 12, md: this.wideSidebarCollapsed ? 12 : 8, lg: this.wideSidebarCollapsed ? 12 : 8 } }) {
             Column() {
             if (this.selectedThreadId.length > 0) {
