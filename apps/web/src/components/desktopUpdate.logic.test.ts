@@ -3,6 +3,8 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 
 import {
   getDesktopUpdateButtonTooltip,
+  getDesktopUpdateReleaseHistoryUrl,
+  getDesktopUpdateReleaseUrl,
   getDesktopUpdateActionError,
   installDesktopUpdate,
   resolveDesktopUpdateButtonAction,
@@ -26,6 +28,15 @@ const baseState: DesktopUpdateState = {
   errorContext: null,
   canRetry: false,
 };
+
+describe("desktop update release links", () => {
+  it("defaults to the Fork release history", () => {
+    expect(getDesktopUpdateReleaseHistoryUrl("")).toBe("https://github.com/qiuziz/t3code/releases");
+    expect(getDesktopUpdateReleaseUrl("0.1.15-6", "")).toBe(
+      "https://github.com/qiuziz/t3code/releases/tag/v0.1.15-6",
+    );
+  });
+});
 
 describe("desktop update button state", () => {
   it("keeps retry action available after a download error", () => {

@@ -1,8 +1,28 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cliArchiveTarCommand, newestCliReleaseVersion, parseChecksums } from "./cliRelease.ts";
+import {
+  CLI_RELEASES_PAGE_URL,
+  cliArchiveTarCommand,
+  cliReleaseIndexPageUrl,
+  cliReleaseMetadataAssetUrl,
+  newestCliReleaseVersion,
+  parseChecksums,
+} from "./cliRelease.ts";
 
 describe("cliRelease", () => {
+  it("uses the Fork for release discovery and migration metadata", () => {
+    expect(CLI_RELEASES_PAGE_URL).toBe("https://github.com/qiuziz/t3code/releases");
+    expect(cliReleaseIndexPageUrl(1)).toBe(
+      "https://api.github.com/repos/qiuziz/t3code/releases?per_page=100&page=1",
+    );
+    expect(cliReleaseMetadataAssetUrl("latest")).toBe(
+      "https://github.com/qiuziz/t3code/releases/latest/download/t3-release-metadata.json",
+    );
+    expect(cliReleaseMetadataAssetUrl("0.1.15-6")).toBe(
+      "https://github.com/qiuziz/t3code/releases/download/v0.1.15-6/t3-release-metadata.json",
+    );
+  });
+
   it("parses sha256sum output including binary-mode markers", () => {
     const checksums = parseChecksums(
       [
@@ -40,6 +60,9 @@ describe("cliRelease", () => {
     );
     expect(newestCliReleaseVersion(releases, "nightly")).toBe("1.2.4-nightly.20260912.7");
     expect(newestCliReleaseVersion(releases, "stable")).toBe("1.2.3");
+    expect(
+      newestCliReleaseVersion([{ tag_name: "v0.1.15-6" }, { tag_name: "v0.1.15" }], "stable"),
+    ).toBe("0.1.15-6");
     expect(newestCliReleaseVersion([{ tag_name: "v1.2.3" }], "preview")).toBeUndefined();
   });
 });

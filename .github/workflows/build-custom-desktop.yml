@@ -17,6 +17,8 @@ on:
       - "packages/**"
       - "native/**"
       - "scripts/build-desktop-artifact.ts"
+      - "scripts/update-release-package-versions.ts"
+      - "scripts/lib/tagged-source-version.ts"
       - "scripts/adhoc-sign-after-pack.cjs"
       - "scripts/prepare-server-compile-cache.cjs"
       - "package.json"
@@ -125,9 +127,7 @@ jobs:
           tag=""
           while read -r candidate; do
             [[ -z "$candidate" ]] && continue
-            # Only -N tags name a desktop/CLI build. A base tag (v0.1.14) carries the
-            # server runtime for in-app updates and must never be reused here: reusing
-            # it would package a -N app build under the base tag.
+            # Custom desktop and CLI releases share only their full -N version tag.
             [[ "$candidate" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || continue
             sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${candidate}" --jq .sha 2>/dev/null || true)"
             if [[ "$sha" == "$GITHUB_SHA" ]]; then
@@ -150,7 +150,12 @@ jobs:
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "Resolved release tag: ${tag}"
 
+      - name: Set release package versions
+        run: node scripts/update-release-package-versions.ts "${{ steps.version.outputs.version }}"
+
       - name: Build desktop bundle
+        env:
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
         run: vp run build:desktop:bundle
 
       - name: Import macOS signing certificate
@@ -349,6 +354,7 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: ${{ steps.resource_monitor_cache.outputs.cache-hit == 'true' }}
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
         run: vp run dist:desktop:artifact --platform mac --target dmg --arch arm64 --skip-build --build-version "${{ steps.version.outputs.version }}"
 
       - name: Verify packaged macOS app signature
@@ -404,11 +410,30 @@ jobs:
             --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
             --output-dir release-cli
 
+      - name: Write release metadata
+        run: |
+          set -euo pipefail
+          mkdir -p release-cli
+          node - "${{ steps.version.outputs.version }}" <<'NODE'
+          const fs = require("node:fs");
+          const version = process.argv[2];
+          const ids = fs.readdirSync("apps/server/src/persistence/Migrations").flatMap((name) => {
+            const id = /^(\d+)_\w+\.ts$/.exec(name)?.[1];
+            return id === undefined ? [] : [Number(id)];
+          });
+          if (ids.length === 0) throw new Error("No server migration files were found.");
+          fs.writeFileSync(
+            "release-cli/t3-release-metadata.json",
+            `${JSON.stringify({ version, t3code: { databaseMigration: Math.max(...ids) } }, null, 2)}\n`,
+          );
+          NODE
+
       - name: Smoke-test CLI archive
         run: |
           set -euo pipefail
-          base="$(node -p "require('./apps/desktop/package.json').version.split('-')[0]")"
-          node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$base"
+          node scripts/smoke-cli-archive.ts \
+            --archive release-cli/*.tar.gz \
+            --expect-version "${{ steps.version.outputs.version }}"
 
       - name: Stage updater manifests for release
         run: |
@@ -471,7 +496,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=(release/*.dmg release/*.zip release/latest-mac.yml release/latest-mac-*.yml release-cli/*.tar.gz release-cli/SHA256SUMS)
+          files=(release/*.dmg release/*.zip release/latest-mac.yml release/latest-mac-*.yml release-cli/*.tar.gz release-cli/SHA256SUMS release-cli/t3-release-metadata.json)
           if [[ ${#files[@]} -eq 0 ]]; then
             echo "::error::No desktop artifacts were produced."
             exit 1
