@@ -1,3 +1,4 @@
+import { pasteboard } from '@kit.BasicServicesKit';
 import { ThreadSummary } from '../../state/ThreadStore';
 import { ThreadPullRequestBadgeView, resolveThreadPullRequestBadge, threadPullRequestLinks } from './ThreadPullRequestBadge';
 import { UnsentTaskDraft } from '../../state/UnsentDraftsStore';
@@ -837,49 +838,104 @@ export struct ThreadListRowCard {
     return IosTheme.SCREEN_BG;
   }
 
+  // iOS threadRuntimeCanArchive (packages/client-runtime/src/state/models.ts:174-181).
+  private runtimeCanArchive(): boolean {
+    const thread: ThreadSummary | null = this.thread;
+    if (thread === null) {
+      return true;
+    }
+    if (thread.runtimeStatus === 'queued') {
+      return thread.activeRunId.length === 0;
+    }
+    return thread.runtimeStatus !== 'preparing' && thread.runtimeStatus !== 'starting' &&
+      thread.runtimeStatus !== 'running';
+  }
+
+  // iOS secondaryMetaItems: Mark unread only after a completed run (thread-list-v2-items.tsx:1476-1480).
+  private canMarkUnread(): boolean {
+    return this.thread !== null && this.thread.latestRunCompletedAt.length > 0 && this.runtimeCanArchive();
+  }
+
+  private copyThreadId(): void {
+    const id: string = this.thread !== null ? this.thread.id : '';
+    if (id.length === 0) {
+      return;
+    }
+    const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, id);
+    pasteboard.getSystemPasteboard().setData(data).then(() => {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: 'Copied' });
+      } catch (_caught) {
+        // A toast is best-effort feedback.
+      }
+    }).catch(() => {});
+  }
+
+  // iOS "More" submenu (packages/client-runtime/src/state/threadListV2.ts layoutThreadListV2RowMenuActions):
+  // secondary meta, then trailing copy actions and Archive.
   @Builder
-  private RowContextMenu() {
+  private MoreContextMenu() {
     Menu() {
-      MenuItem({ content: this.isPinned() ? 'Unpin' : 'Pin' })
-        .onClick(() => {
-          if (this.isPinned()) {
-            this.onUnpin();
-          } else {
-            this.onPin();
-          }
-        });
-      MenuItem({ content: this.isSettled() ? 'Unsettle' : 'Settle' })
-        .onClick(() => {
-          if (this.isSettled()) {
-            this.onUnsettle();
-          } else {
-            this.onSettle();
-          }
-        });
-      MenuItem({ content: this.isSnoozed() ? 'Wake' : 'Snooze' })
-        .onClick(() => {
-          if (this.isSnoozed()) {
-            this.onUnsnooze();
-          } else {
-            this.onOpenSnooze();
-          }
-        });
-      MenuItem({ content: 'Mark unread' })
-        .onClick(() => {
-          this.onMarkUnread();
-        });
-      MenuItem({ content: 'Rename' })
-        .onClick(() => {
-          this.onOpenRename();
-        });
+      if (this.canMarkUnread()) {
+        MenuItem({ content: 'Mark unread' })
+          .onClick(() => {
+            this.onMarkUnread();
+          });
+      }
       MenuItem({ content: 'Regenerate title' })
         .onClick(() => {
           this.onRegenerateTitle();
+        });
+      MenuItem({ content: 'Copy thread ID' })
+        .onClick(() => {
+          this.copyThreadId();
         });
       MenuItem({ content: 'Archive' })
         .onClick(() => {
           this.onArchive();
         });
+    }
+  }
+
+  // iOS row menu (thread-list-v2-items.tsx:1572-1630): primary state action, Snooze, Pin, Rename, More, Delete.
+  @Builder
+  private RowContextMenu() {
+    Menu() {
+      if (this.isSnoozed()) {
+        MenuItem({ content: 'Wake thread' })
+          .onClick(() => {
+            this.onUnsnooze();
+          });
+      } else if (this.isSettled()) {
+        MenuItem({ content: 'Un-settle' })
+          .onClick(() => {
+            this.onUnsettle();
+          });
+      } else {
+        MenuItem({ content: 'Settle' })
+          .onClick(() => {
+            this.onSettle();
+          });
+        MenuItem({ content: 'Snooze' })
+          .onClick(() => {
+            this.onOpenSnooze();
+          });
+      }
+      if (!this.isSnoozed()) {
+        MenuItem({ content: this.isPinned() ? 'Unpin' : 'Pin' })
+          .onClick(() => {
+            if (this.isPinned()) {
+              this.onUnpin();
+            } else {
+              this.onPin();
+            }
+          });
+      }
+      MenuItem({ content: 'Rename' })
+        .onClick(() => {
+          this.onOpenRename();
+        });
+      MenuItem({ content: 'More', builder: (): void => this.MoreContextMenu() });
       MenuItem({ content: 'Delete' })
         .contentFontColor(IosTheme.DANGER_FG)
         .onClick(() => {
@@ -991,7 +1047,8 @@ export struct UnsentDraftRowCard {
   @Builder
   private DraftContextMenu() {
     Menu() {
-      MenuItem({ content: 'Discard draft' })
+      // iOS DRAFT_TASK_MENU_ACTIONS (thread-list-v2-items.tsx:774-781).
+      MenuItem({ content: 'Discard' })
         .contentFontColor(IosTheme.DANGER_FG)
         .onClick(() => {
           this.onDiscard();

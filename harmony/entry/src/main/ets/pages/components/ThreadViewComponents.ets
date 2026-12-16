@@ -46,6 +46,20 @@ import {
 } from './MarkdownParser';
 import { ProviderIcon } from './ProviderIcon';
 import { requestThreadMessageJump } from '../../model/ThreadMessageJump';
+import { checkedPrompt } from '../../model/ThreadPromptLink';
+
+/** iOS fencedCodeMarkdown (apps/mobile/src/native/codeBlockMarkdown.ts:33-38). */
+function fencedCodeMarkdown(code: string, language: string): string {
+  let longest: number = 0;
+  const runs: RegExpMatchArray | null = code.match(/\x60+/g);
+  if (runs !== null) {
+    for (let i: number = 0; i < runs.length; i++) {
+      longest = Math.max(longest, runs[i].length);
+    }
+  }
+  const fence: string = '\x60'.repeat(Math.max(3, longest + 1));
+  return fence + language + '\n' + code + '\n' + fence;
+}
 
 interface MessageExtraFields {
   updatedAt?: string;
@@ -2425,6 +2439,31 @@ export struct MarkdownMessageContent {
     .width('100%');
   }
 
+  @Builder
+  CodeBlockMenu(code: string, language: string) {
+    Menu() {
+      MenuItem({ content: 'Copy' })
+        .onClick(() => {
+          this.copyCode(code);
+        });
+      MenuItem({ content: 'Copy as Markdown' })
+        .onClick(() => {
+          this.copyCode(fencedCodeMarkdown(code, language));
+        });
+    }
+  }
+
+  private copyCode(text: string): void {
+    const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+    pasteboard.getSystemPasteboard().setData(data).then(() => {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: 'Copied' });
+      } catch (_caught) {
+        // A toast is best-effort feedback.
+      }
+    }).catch(() => {});
+  }
+
   build() {
     Column({ space: 8 }) {
       ForEach(
@@ -2464,12 +2503,14 @@ export struct MarkdownMessageContent {
               }
 
               Scroll() {
+                // A horizontal Scroll centres narrower content; keep short code flush left like iOS.
                 Text(block.text.length > 0 ? block.text : ' ')
                   .fontFamily('monospace')
                   .fontSize(13)
                   .lineHeight(19)
                   .fontColor(IosTheme.FOREGROUND)
-                  .copyOption(CopyOptions.LocalDevice)
+                  .textAlign(TextAlign.Start)
+                  .constraintSize({ minWidth: '100%' })
                   .padding({ left: 12, right: 12, top: 10, bottom: 10 });
               }
               .scrollable(ScrollDirection.Horizontal)
@@ -2481,7 +2522,9 @@ export struct MarkdownMessageContent {
             .backgroundColor(IosTheme.CARD_BG)
             .borderRadius(10)
             .border({ width: 1, color: IosTheme.BORDER })
-            .clip(true);
+            .clip(true)
+            // iOS HighlightedCodeBlock (HighlightedCodeBlock.tsx:35-42, 93-102): long-press Copy / Copy as Markdown.
+            .bindContextMenu(this.CodeBlockMenu(block.text, block.language), ResponseType.LongPress);
           } else if (block.kind === 'heading') {
             this.InlineText(
               block.text,
@@ -3350,6 +3393,45 @@ export struct UserMessageBubble {
     }
   }
 
+  // iOS UserMessageCopyButton (ThreadFeed.tsx:505-547): long-press Copy prompt link, only for linkable prompts.
+  private promptLinkText(): string {
+    const text: string = formatUserMessagePlainText(this.messageText());
+    if (text.length > 8000) {
+      return '';
+    }
+    return checkedPrompt(text) ?? '';
+  }
+
+  // iOS buildNewThreadLink (packages/shared/src/promptLinks.ts:215-229) on DEFAULT_HOSTED_APP_URL.
+  private async copyPromptLink(): Promise<void> {
+    const prompt: string = this.promptLinkText();
+    if (prompt.length === 0) {
+      return;
+    }
+    const encoded: string = encodeURIComponent(prompt)
+      .replace(/%20/g, '+')
+      .replace(/[!'()~]/g, (c: string): string => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, 'https://app.t3.codes/new?prompt=' + encoded);
+      await pasteboard.getSystemPasteboard().setData(data);
+      this.showCopyToast('Copied');
+    } catch (_caught) {
+      this.showCopyToast('Could not copy');
+    }
+  }
+
+  @Builder
+  private UserCopyContextMenu() {
+    if (this.promptLinkText().length > 0) {
+      Menu() {
+        MenuItem({ content: 'Copy prompt link' })
+          .onClick(() => {
+            this.copyPromptLink().catch(() => {});
+          });
+      }
+    }
+  }
+
   private showCopyToast(message: string): void {
     try {
       this.getUIContext().getPromptAction().showToast({ message: message });
@@ -3707,7 +3789,8 @@ export struct UserMessageBubble {
             .accessibilityText('Copy message')
             .onClick((): void => {
               void this.copyMessage();
-            });
+            })
+            .bindContextMenu(this.UserCopyContextMenu, ResponseType.LongPress);
           }
         }
         .width('100%')
