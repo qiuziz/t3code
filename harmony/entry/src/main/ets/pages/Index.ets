@@ -4436,7 +4436,8 @@ struct Index {
       this.diffVisible ||
       this.terminalVisible ||
       this.archiveVisible ||
-      this.draftVisible ||
+      // Split view keeps the sidebar footer tabs beside the draft detail (createWorkspaceStackNavigator.ios.tsx:390).
+      (this.draftVisible && !this.isWideLayout()) ||
       this.projectPickerVisible
     ) {
       return false;
@@ -4798,6 +4799,129 @@ struct Index {
         });
   }
 
+  /**
+   * New-task draft and its pickers. iOS opens the draft as the Thread route (Stack.tsx:680-683, alias new/draft),
+   * so in split view it fills the detail column; the project/environment pickers are workspace overlays
+   * (workspace-overlay-routes.ts:5-41) drawn over the whole window, leaving the draft mounted underneath.
+   */
+  @Builder
+  DraftFlowContent(includeDraft: boolean, includePickers: boolean) {
+              if (includeDraft && this.draftVisible) {
+                NewTaskDraft({
+                  projectTitle: this.draftProjectTitle,
+                  environmentLabel: this.draftEnvironmentLabel(),
+                  // iOS NewTaskDraftScreen.tsx:774-781,905-922: the environment chip always opens the picker.
+                  canChooseEnvironment: this.triageDraftEnvironmentId.length === 0,
+                  onChooseEnvironment: (): void => {
+                    this.environmentPickerVisible = true;
+                  },
+                  modelOptions: this.draftModelOptions,
+                  selectedModel: this.draftSelectionPayload(),
+                  selectedModelLabel: this.draftModelLabel,
+                  slashItems: this.draftSlashItems,
+                  selectedModelProvider: this.draftModelProvider,
+                  runtimeMode: this.draftRuntimeMode,
+                  submitting: this.draftSubmitting,
+                  initialDraftText: this.draftInitialText,
+                  contextChips: toComposerContextChips(this.draftAttachments),
+                  supportsFiles: this.phase === 'connected',
+                  canBrowseWorkspace: this.canBrowseDraftWorkspace(),
+                  usesLargeControls: this.usesLargeControlsPref,
+                  projectRoot: this.draftProjectRoot,
+                  draftId: this.activeUnsentDraftId,
+                  connectionEpoch: this.connectionEpoch,
+                  initialWorkspace: this.draftInitialWorkspace,
+                  defaultWorkspaceMode: this.draftDefaultWorkspaceMode(),
+                  defaultStartFromOrigin: this.draftDefaultStartFromOrigin(),
+                  workspaceLaunchSupported: this.triageDraftEnvironmentId.length === 0,
+                  triageProjectLocked: this.triageDraftEnvironmentId.length > 0,
+                  resolveClient: (): RpcClient | null => this.draftRpcClient(),
+                  onWorkspaceSelectionChange: (selection: DraftWorkspaceSelection): void => {
+                    this.handleDraftWorkspaceSelectionChanged(selection);
+                  },
+                  onBrowseWorkspace: (): void => {
+                    this.openDraftFiles();
+                  },
+                  onSelectProject: (): void => {
+                    if (this.triageDraftEnvironmentId.length === 0) this.projectPickerVisible = true;
+                  },
+                  onSelectModel: (selection: ModelSelectionPayload): void => {
+                    this.handleSelectDraftModel(selection);
+                  },
+                  onToggleFavoriteModel: (option: ModelOptionItem): void => {
+                    void this.handleToggleFavoriteModel(option);
+                  },
+                  onToggleHiddenModel: (option: ModelOptionItem): void => {
+                    void this.handleToggleHiddenModel(option);
+                  },
+                  onRefreshModelCatalog: (): void => {
+                    void this.handleRefreshModelCatalog();
+                  },
+                  onUpdateRuntimeMode: (mode: string): void => {
+                    this.handleDraftRuntimeMode(mode);
+                  },
+                  onDraftTextChange: (text: string): void => {
+                    this.handleDraftTextChanged(text);
+                  },
+                  onPickMedia: (): Promise<void> => this.handlePickAttachments('draft', 'media'),
+                  onPickFiles: (): Promise<void> => this.handlePickAttachments('draft', 'files'),
+                  onRemoveContextChip: (chip: ComposerContextChipItem): void => {
+                    this.handleRemoveAttachment('draft', chip);
+                  },
+                  onSubmit: (text: string): Promise<void> => {
+                    return this.handleSubmitDraft(text, null);
+                  },
+                  onSubmitWithWorkspace: (
+                    text: string,
+                    workspace: DraftLaunchWorkspace | null,
+                  ): Promise<void> => {
+                    return this.handleSubmitDraft(text, workspace);
+                  },
+                  onDismiss: (): void => {
+                    this.dismissDraft();
+                  },
+                });
+              }
+              if (includePickers && this.projectPickerVisible) {
+                NewTaskProjectPicker({
+                  projects: this.projectPickerProjects(),
+                  canAddProject: this.phase === 'connected',
+                  triageAvailable: this.triagePickerAvailable(),
+                  triageReviewKey: this.triageReviewKey(),
+                  triageTargetLabel: this.environmentLabel(),
+                  onPrepareTriage: (mounted: () => boolean): Promise<void> => this.handlePrepareTriage(mounted),
+                  onAddProject: (input: ProjectSourceInput): Promise<ProjectSourceResult> =>
+                    this.handleAddProjectSource(input),
+                  observeClone: (id: string, onUpdate: (update: ProjectCloneUpdate) => void): (() => void) =>
+                    this.observeProjectClone(id, onUpdate),
+                  onSelectProject: (project: ProjectSummary): void => {
+                    this.handleSelectProject(project);
+                  },
+                  onSelectNoProject: (): void => {
+                    this.handleSelectNoProject();
+                  },
+                  onDismiss: (): void => {
+                    this.projectPickerVisible = false;
+                  },
+                });
+              }
+              if (includePickers && this.environmentPickerVisible && this.draftVisible) {
+                NewTaskEnvironmentPicker({
+                  options: this.draftEnvironmentOptions(),
+                  selectedEnvironmentId: this.currentDraftEnvironmentId() ?? '',
+                  onSelectEnvironment: (environmentId: string): void => {
+                    void this.handleChooseDraftEnvironment(environmentId);
+                  },
+                  onTogglePinned: (environmentId: string, pinned: boolean): void => {
+                    this.handleSetEnvironmentPinned(environmentId, pinned);
+                  },
+                  onDismiss: (): void => {
+                    this.environmentPickerVisible = false;
+                  },
+                });
+              }
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
     Column() {
@@ -5081,124 +5205,11 @@ struct Index {
             });
           }
           .height('100%');
-        } else if (this.draftVisible || this.projectPickerVisible) {
+        } else if ((this.draftVisible || this.projectPickerVisible) && !this.isWideLayout()) {
           GridCol({ span: 12 }) {
             Stack({ alignContent: Alignment.TopStart }) {
               // The draft stays mounted under the picker so a typed prompt survives a project switch.
-              if (this.draftVisible) {
-                NewTaskDraft({
-                  projectTitle: this.draftProjectTitle,
-                  environmentLabel: this.draftEnvironmentLabel(),
-                  // iOS NewTaskDraftScreen.tsx:774-781,905-922: the environment chip always opens the picker.
-                  canChooseEnvironment: this.triageDraftEnvironmentId.length === 0,
-                  onChooseEnvironment: (): void => {
-                    this.environmentPickerVisible = true;
-                  },
-                  modelOptions: this.draftModelOptions,
-                  selectedModel: this.draftSelectionPayload(),
-                  selectedModelLabel: this.draftModelLabel,
-                  slashItems: this.draftSlashItems,
-                  selectedModelProvider: this.draftModelProvider,
-                  runtimeMode: this.draftRuntimeMode,
-                  submitting: this.draftSubmitting,
-                  initialDraftText: this.draftInitialText,
-                  contextChips: toComposerContextChips(this.draftAttachments),
-                  supportsFiles: this.phase === 'connected',
-                  canBrowseWorkspace: this.canBrowseDraftWorkspace(),
-                  usesLargeControls: this.usesLargeControlsPref,
-                  projectRoot: this.draftProjectRoot,
-                  draftId: this.activeUnsentDraftId,
-                  connectionEpoch: this.connectionEpoch,
-                  initialWorkspace: this.draftInitialWorkspace,
-                  defaultWorkspaceMode: this.draftDefaultWorkspaceMode(),
-                  defaultStartFromOrigin: this.draftDefaultStartFromOrigin(),
-                  workspaceLaunchSupported: this.triageDraftEnvironmentId.length === 0,
-                  triageProjectLocked: this.triageDraftEnvironmentId.length > 0,
-                  resolveClient: (): RpcClient | null => this.draftRpcClient(),
-                  onWorkspaceSelectionChange: (selection: DraftWorkspaceSelection): void => {
-                    this.handleDraftWorkspaceSelectionChanged(selection);
-                  },
-                  onBrowseWorkspace: (): void => {
-                    this.openDraftFiles();
-                  },
-                  onSelectProject: (): void => {
-                    if (this.triageDraftEnvironmentId.length === 0) this.projectPickerVisible = true;
-                  },
-                  onSelectModel: (selection: ModelSelectionPayload): void => {
-                    this.handleSelectDraftModel(selection);
-                  },
-                  onToggleFavoriteModel: (option: ModelOptionItem): void => {
-                    void this.handleToggleFavoriteModel(option);
-                  },
-                  onToggleHiddenModel: (option: ModelOptionItem): void => {
-                    void this.handleToggleHiddenModel(option);
-                  },
-                  onRefreshModelCatalog: (): void => {
-                    void this.handleRefreshModelCatalog();
-                  },
-                  onUpdateRuntimeMode: (mode: string): void => {
-                    this.handleDraftRuntimeMode(mode);
-                  },
-                  onDraftTextChange: (text: string): void => {
-                    this.handleDraftTextChanged(text);
-                  },
-                  onPickMedia: (): Promise<void> => this.handlePickAttachments('draft', 'media'),
-                  onPickFiles: (): Promise<void> => this.handlePickAttachments('draft', 'files'),
-                  onRemoveContextChip: (chip: ComposerContextChipItem): void => {
-                    this.handleRemoveAttachment('draft', chip);
-                  },
-                  onSubmit: (text: string): Promise<void> => {
-                    return this.handleSubmitDraft(text, null);
-                  },
-                  onSubmitWithWorkspace: (
-                    text: string,
-                    workspace: DraftLaunchWorkspace | null,
-                  ): Promise<void> => {
-                    return this.handleSubmitDraft(text, workspace);
-                  },
-                  onDismiss: (): void => {
-                    this.dismissDraft();
-                  },
-                });
-              }
-              if (this.projectPickerVisible) {
-                NewTaskProjectPicker({
-                  projects: this.projectPickerProjects(),
-                  canAddProject: this.phase === 'connected',
-                  triageAvailable: this.triagePickerAvailable(),
-                  triageReviewKey: this.triageReviewKey(),
-                  triageTargetLabel: this.environmentLabel(),
-                  onPrepareTriage: (mounted: () => boolean): Promise<void> => this.handlePrepareTriage(mounted),
-                  onAddProject: (input: ProjectSourceInput): Promise<ProjectSourceResult> =>
-                    this.handleAddProjectSource(input),
-                  observeClone: (id: string, onUpdate: (update: ProjectCloneUpdate) => void): (() => void) =>
-                    this.observeProjectClone(id, onUpdate),
-                  onSelectProject: (project: ProjectSummary): void => {
-                    this.handleSelectProject(project);
-                  },
-                  onSelectNoProject: (): void => {
-                    this.handleSelectNoProject();
-                  },
-                  onDismiss: (): void => {
-                    this.projectPickerVisible = false;
-                  },
-                });
-              }
-              if (this.environmentPickerVisible && this.draftVisible) {
-                NewTaskEnvironmentPicker({
-                  options: this.draftEnvironmentOptions(),
-                  selectedEnvironmentId: this.currentDraftEnvironmentId() ?? '',
-                  onSelectEnvironment: (environmentId: string): void => {
-                    void this.handleChooseDraftEnvironment(environmentId);
-                  },
-                  onTogglePinned: (environmentId: string, pinned: boolean): void => {
-                    this.handleSetEnvironmentPinned(environmentId, pinned);
-                  },
-                  onDismiss: (): void => {
-                    this.environmentPickerVisible = false;
-                  },
-                });
-              }
+              this.DraftFlowContent(true, true);
             }
             .width('100%')
             .height('100%');
@@ -5307,7 +5318,9 @@ struct Index {
           // Detail stays span 8 (not 12) so 4+8=12 on one row — 0.1.90 span 12 wrapped and flickered.
           GridCol({ span: { xs: 12, sm: 12, md: this.wideSidebarCollapsed ? 12 : 8, lg: this.wideSidebarCollapsed ? 12 : 8 } }) {
             Column() {
-            if (this.selectedThreadId.length > 0) {
+            if (this.draftVisible) {
+              this.DraftFlowContent(true, false);
+            } else if (this.selectedThreadId.length > 0) {
               ThreadView({
                 environmentId: this.activeEnv?.environmentId ?? '',
                 threadId: this.selectedThreadId,
@@ -6011,6 +6024,20 @@ struct Index {
     })
     .backgroundColor(this.appearanceDark || this.appearanceEpoch >= 0 ? IosTheme.SCREEN_BG : IosTheme.SCREEN_BG)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]);
+    if (this.isWideLayout() && (this.projectPickerVisible || (this.environmentPickerVisible && this.draftVisible))) {
+      // Split view: pickers cover the window (iOS workspace overlay routes); the draft column stays mounted below.
+      Column() {
+        Stack({ alignContent: Alignment.TopStart }) {
+          this.DraftFlowContent(false, true);
+        }
+        .width('100%')
+        .height('100%');
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ top: this.safeAreaTopVp, bottom: this.safeAreaBottomVp })
+      .backgroundColor(IosTheme.SCREEN_BG);
+    }
     this.ThreadPullRequestsSheet();
     this.LinkedPullRequestOverlay();
     if (this.isWideLayout() && this.wideSidebarCollapsed && this.showsWorkspaceTabs()) {

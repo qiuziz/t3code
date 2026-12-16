@@ -676,7 +676,7 @@ export struct ThreadListRowCard {
       }
     }
     .constraintSize({ minWidth: this.isSidebarPane() ? 48 : 56, maxWidth: this.isSidebarPane() ? 92 : 112 })
-    .height(22)
+    .height(23)
     .justifyContent(FlexAlign.End)
     .alignItems(VerticalAlign.Center);
   }
@@ -766,22 +766,24 @@ export struct ThreadListRowCard {
         Column() {
           this.ProjectAvatar(false);
         }
-        .height(21)
+        .height(23)
         .justifyContent(FlexAlign.Center);
 
+        // Mobile default row layout is "title:wrap" -> two lines (threadRowLayout.ts:107-108,
+        // thread-list-v2-items.tsx:2459-2463); icon and trailing items stay on the first line.
         Text(this.safeTitle())
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.rowForegroundColor())
           .lineHeight(23)
-          .maxLines(1)
+          .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1);
 
         this.TrailingSlot();
       }
       .width('100%')
-      .alignItems(VerticalAlign.Center);
+      .alignItems(VerticalAlign.Top);
 
       if (this.hasRowSecondLine()) {
         Row({ space: 8 }) {
