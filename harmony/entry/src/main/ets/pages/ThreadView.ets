@@ -2898,7 +2898,12 @@ export struct ThreadView {
                   } else if (request.category === 'user_input') {
                     PendingUserInputCard({
                       request: request,
-                      canRespond: request.responseCapability === 'live' && !this.disconnected,
+                      canRespond: request.responseCapability === 'live',
+                      canOperate: this.canOperateThread,
+                      offline: this.disconnected,
+                      onStop: (): void => {
+                        this.handleStop().catch(() => {});
+                      },
                       onSubmit: (requestId: string, answers: Record<string, Object>): Promise<void> =>
                         this.onRespondUserInput(requestId, answers),
                       onDismiss: (requestId: string): Promise<void> =>
@@ -2907,7 +2912,9 @@ export struct ThreadView {
                   } else {
                     PendingApprovalCard({
                       request: request,
-                      canRespond: request.responseCapability === 'live' && !this.disconnected,
+                      canRespond: request.responseCapability === 'live',
+                      canOperate: this.canOperateThread,
+                      offline: this.disconnected,
                       onRespond: (requestId: string, decision: string, feedback: string): Promise<void> =>
                         this.onRespondApproval(requestId, decision, feedback),
                     });

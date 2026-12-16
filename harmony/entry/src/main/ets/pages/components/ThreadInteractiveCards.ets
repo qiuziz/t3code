@@ -66,7 +66,11 @@ function optionToneForeground(decision: string): string {
 export struct PendingApprovalCard {
   @Prop @Watch('onRequestChanged') request: PendingRuntimeRequestView | null = null;
   @Prop @Watch('onSubmittingChanged') submitting: boolean = false;
+  /** iOS responseCapability === "live" (PendingApprovalCard.tsx:44). */
   @Prop canRespond: boolean = true;
+  /** iOS canOperateThread (PendingApprovalCard.tsx:136, 143-147). */
+  @Prop canOperate: boolean = true;
+  @Prop offline: boolean = false;
   @State feedback: string = '';
   @State localBusy: boolean = false;
   @State lastRequestId: string = '';
@@ -97,7 +101,17 @@ export struct PendingApprovalCard {
   }
 
   private busy(): boolean {
-    return this.submitting || this.localBusy || !this.canRespond;
+    return this.submitting || this.localBusy || !this.canRespond || !this.canOperate || this.offline;
+  }
+
+  private warningText(): string {
+    const options: ApprovalOptionView[] = this.options();
+    for (let i: number = 0; i < options.length; i++) {
+      if (options[i].warning.length > 0) {
+        return options[i].warning;
+      }
+    }
+    return '';
   }
 
   private commandText(): string {
@@ -131,9 +145,10 @@ export struct PendingApprovalCard {
 
   build() {
     Column({ space: 8 }) {
-      Text('Approval needed')
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
+      // iOS PendingApprovalCard.tsx:53-55: font-t3-bold text-2xs uppercase tracking-[1.1px].
+      Text('APPROVAL NEEDED')
+        .fontSize(10)
+        .fontWeight(FontWeight.Bold)
         .letterSpacing(1.1)
         .fontColor(IosTheme.FOREGROUND_MUTED)
         .width('100%');
@@ -179,30 +194,30 @@ export struct PendingApprovalCard {
           .width('100%');
       }
 
-      if (this.supportsFeedback()) {
-        TextInput({ placeholder: 'Add feedback (optional)', text: this.feedback })
-          .width('100%')
-          .height(36)
-          .fontSize(13)
-          .fontColor(IosTheme.FOREGROUND)
-          .placeholderColor(IosTheme.FOREGROUND_MUTED)
-          .backgroundColor(IosTheme.SUBTLE_BG)
-          .borderRadius(9)
-          .border({ width: 1, color: IosTheme.BORDER })
-          .padding({ left: 10, right: 10 })
-          .enabled(!this.busy())
-          .onChange((value: string): void => {
-            this.feedback = value;
-          });
+      if (!this.canRespond) {
+        Text('The provider process for this request is no longer available. Interrupt or restart the run to continue.')
+          .fontSize(14)
+          .lineHeight(20)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .width('100%');
       }
 
-      Row({ space: 8 }) {
+      if (this.warningText().length > 0) {
+        Text(this.warningText())
+          .fontSize(12)
+          .lineHeight(17)
+          .fontColor(IosTheme.WARNING_FG)
+          .width('100%');
+      }
+
+      // iOS PendingApprovalCard.tsx:124-141: one full-width button per option, stacked.
+      Column({ space: 8 }) {
         ForEach(
           this.options(),
           (option: ApprovalOptionView) => {
             Button(option.label.length > 0 ? option.label : option.decision)
-              .layoutWeight(1)
-              .height(38)
+              .width('100%')
+              .height(44)
               .fontSize(13)
               .fontWeight(FontWeight.Medium)
               .borderRadius(10)
@@ -219,8 +234,8 @@ export struct PendingApprovalCard {
       }
       .width('100%');
 
-      if (!this.canRespond) {
-        Text('The provider process for this request is no longer available.')
+      if (!this.canOperate) {
+        Text('This connection cannot respond to approvals.')
           .fontSize(12)
           .fontColor(IosTheme.FOREGROUND_MUTED)
           .width('100%');
@@ -240,7 +255,13 @@ export struct PendingApprovalCard {
 export struct PendingUserInputCard {
   @Prop @Watch('onRequestChanged') request: PendingRuntimeRequestView | null = null;
   @Prop @Watch('onSubmittingChanged') submitting: boolean = false;
+  /** iOS responseCapability === "live". */
   @Prop canRespond: boolean = true;
+  /** iOS canOperateThread (PendingUserInputCard.tsx:184, 393, 407-411). */
+  @Prop canOperate: boolean = true;
+  @Prop offline: boolean = false;
+  /** iOS onStopThread: the Stop pill beside Submit and on the collapsed bar (PendingUserInputCard.tsx:178-187). */
+  onStop: (() => void) | null = null;
   /** Selected option values, encoded `questionId\u0001value`. */
   @State selectedValues: string[] = [];
   /** Custom answers, encoded `questionId\u0001text`. */
@@ -394,7 +415,7 @@ export struct PendingUserInputCard {
 
   private canSubmit(): boolean {
     const request: PendingRuntimeRequestView | null = this.request;
-    if (request === null || this.busy()) {
+    if (request === null || this.busy() || !this.canOperate || this.offline) {
       return false;
     }
     for (let i: number = 0; i < this.questions().length; i++) {
@@ -510,16 +531,15 @@ export struct PendingUserInputCard {
     Row({ space: 10 }) {
       Column({ space: 2 }) {
         Text(option.label)
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .lineHeight(20)
+          .fontSize(16)
+          .lineHeight(22)
           .fontColor(IosTheme.FOREGROUND)
           .wordBreak(WordBreak.BREAK_WORD)
           .width('100%');
         if (option.description.trim().length > 0 && option.description.trim() !== option.label.trim()) {
           Text(option.description.trim())
-            .fontSize(12)
-            .lineHeight(17)
+            .fontSize(13)
+            .lineHeight(18)
             .fontColor(IosTheme.FOREGROUND_MUTED)
             .wordBreak(WordBreak.BREAK_WORD)
             .width('100%');
@@ -528,93 +548,97 @@ export struct PendingUserInputCard {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
 
+      // iOS: a semibold checkmark only on the selected row (PendingUserInputCard.tsx:336-350).
       Stack({ alignContent: Alignment.Center }) {
         if (this.isSelected(question.id, option.value)) {
           SymbolGlyph($r('sys.symbol.checkmark'))
-            .fontSize(11)
-            .fontColor([IosTheme.PRIMARY_FOREGROUND]);
+            .fontSize(18)
+            .fontWeight(FontWeight.Medium)
+            .fontColor([IosTheme.PRIMARY]);
         }
       }
-      .width(20)
-      .height(20)
-      .borderRadius(question.multiSelect ? 6 : 10)
-      .backgroundColor(this.isSelected(question.id, option.value) ? IosTheme.PRIMARY : Color.Transparent)
-      .border({
-        width: this.isSelected(question.id, option.value) ? 0 : 1.5,
-        color: IosTheme.BORDER,
-      });
+      .width(24)
+      .height(24);
     }
     .width('100%')
-    .constraintSize({ minHeight: 44 })
-    .padding({ left: 13, right: 12, top: 10, bottom: 10 })
-    .borderRadius(12)
-    .backgroundColor(this.isSelected(question.id, option.value) ? IosTheme.TAB_SELECTED_BG : IosTheme.SUBTLE_BG)
-    .border({
-      width: 1,
-      color: this.isSelected(question.id, option.value) ? IosTheme.PRIMARY : IosTheme.BORDER,
-    })
+    .constraintSize({ minHeight: 56 })
+    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
     .alignItems(VerticalAlign.Center)
-    .opacity(this.busy() ? 0.6 : 1)
+    .opacity(this.busy() ? 0.45 : 1)
     .onClick(() => {
       this.toggleOption(question, option.value);
     });
   }
 
+  @Builder
+  StopPill(size: number) {
+    // iOS ControlPill icon "stop.fill", variant danger (PendingUserInputCard.tsx:178-187).
+    Button({ type: ButtonType.Circle, stateEffect: true }) {
+      Row()
+        .width(11)
+        .height(11)
+        .borderRadius(2)
+        .backgroundColor(IosTheme.DANGER_FG);
+    }
+    .width(size)
+    .height(size)
+    .backgroundColor(IosTheme.DANGER_BG)
+    .opacity(this.canOperate && !this.offline ? 1 : 0.45)
+    .enabled(this.canOperate && !this.offline)
+    .onClick(() => {
+      const stop: (() => void) | null = this.onStop;
+      if (stop !== null) {
+        stop();
+      }
+    });
+  }
+
   build() {
     if (this.collapsed) {
+      // iOS collapsed bar (PendingUserInputCard.tsx:188-233): label, count, chevron.up, Stop.
       Row({ space: 8 }) {
-        Text(`User input needed · ${this.visibleQuestionCount()} ${this.visibleQuestionCount() === 1 ? 'question' : 'questions'}`)
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(IosTheme.FOREGROUND)
-          .layoutWeight(1)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
-        SymbolGlyph($r('sys.symbol.chevron_up'))
-          .fontSize(13)
-          .fontColor([IosTheme.FOREGROUND_MUTED]);
+        Row({ space: 8 }) {
+          Text('USER INPUT NEEDED')
+            .fontSize(10)
+            .fontWeight(FontWeight.Bold)
+            .letterSpacing(1.1)
+            .fontColor(IosTheme.FOREGROUND_MUTED);
+          Text(`${this.visibleQuestionCount()} ${this.visibleQuestionCount() === 1 ? 'question' : 'questions'}`)
+            .fontSize(12)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          SymbolGlyph($r('sys.symbol.chevron_up'))
+            .fontSize(12)
+            .fontColor([IosTheme.FOREGROUND_MUTED]);
+        }
+        .layoutWeight(1)
+        .height(40)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.collapsed = false;
+        });
+        if (this.onStop !== null) {
+          this.StopPill(36);
+        }
       }
       .width('100%')
-      .padding({ left: 14, right: 14, top: 11, bottom: 11 })
-      .borderRadius(16)
+      .padding({ left: 16, right: 6, top: 6, bottom: 6 })
+      .borderRadius(28)
       .backgroundColor(IosTheme.CARD_BG)
       .border({ width: 1, color: IosTheme.BORDER })
-      .alignItems(VerticalAlign.Center)
-      .onClick(() => {
-        this.collapsed = false;
-      });
+      .alignItems(VerticalAlign.Center);
     } else {
       Column({ space: 10 }) {
-        // Pinned header with collapse toggle (matches iOS PendingUserInputCard).
-        Row({ space: 8 }) {
-          Column({ space: 2 }) {
-            Text('USER INPUT NEEDED')
-              .fontSize(10)
-              .fontWeight(FontWeight.Bold)
-              .letterSpacing(1.0)
-              .fontColor(IosTheme.FOREGROUND_MUTED);
-            Text('Fill in the pending answers')
-              .fontSize(15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(IosTheme.FOREGROUND);
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start);
-
-          Button({ type: ButtonType.Circle, stateEffect: true }) {
-            SymbolGlyph($r('sys.symbol.chevron_down'))
-              .fontSize(13)
-              .fontColor([IosTheme.FOREGROUND_MUTED]);
-          }
-          .width(30)
-          .height(30)
-          .backgroundColor(IosTheme.SUBTLE_BG)
-          .onClick(() => {
-            this.collapsed = true;
-          });
+        // iOS expanded card has no title row; it opens on the questions (PendingUserInputCard.tsx:236-262).
+        if (!this.canRespond) {
+          Text('The provider process for this request is no longer available. Interrupt or restart the run to continue.')
+            .fontSize(14)
+            .lineHeight(20)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .width('100%');
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Center);
 
         if (this.questions().length > 0) {
           Scroll() {
@@ -623,35 +647,47 @@ export struct PendingUserInputCard {
                 this.questions(),
                 (question: UserInputQuestionView, qIdx: number) => {
                   Column({ space: 7 }) {
-                    if (this.displayQuestionHeader(question).length > 0) {
-                      Text(this.displayQuestionHeader(question))
-                        .fontSize(11)
-                        .fontWeight(FontWeight.Bold)
-                        .letterSpacing(0.6)
-                        .fontColor(IosTheme.FOREGROUND_MUTED)
-                        .width('100%');
-                    }
+                    // iOS PendingUserInputCard.tsx:264-286: question, then header footnote, then "Select all that apply".
                     if (this.displayQuestionTitle(question).length > 0) {
                       Text(this.displayQuestionTitle(question))
-                        .fontSize(14)
-                        .fontWeight(FontWeight.Medium)
-                        .lineHeight(20)
+                        .fontSize(15)
+                        .lineHeight(21)
                         .fontColor(IosTheme.FOREGROUND)
                         .wordBreak(WordBreak.BREAK_WORD)
                         .width('100%');
                     }
+                    if (this.displayQuestionHeader(question).length > 0) {
+                      Text(this.displayQuestionHeader(question))
+                        .fontSize(13)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(IosTheme.FOREGROUND_MUTED)
+                        .width('100%');
+                    }
+                    if (question.multiSelect) {
+                      Text('Select all that apply')
+                        .fontSize(13)
+                        .fontColor(IosTheme.FOREGROUND_MUTED)
+                        .width('100%');
+                    }
 
                     if (question.options.length > 0) {
-                      Column({ space: 7 }) {
+                      // iOS ListSection (ListSection.tsx:33-40): one grouped-card block, rows split by border-subtle.
+                      Column() {
                         ForEach(
                           question.options,
-                          (option: UserInputOptionView) => {
+                          (option: UserInputOptionView, index: number) => {
+                            if (index > 0) {
+                              Divider().strokeWidth(1).color(IosTheme.BORDER_SUBTLE);
+                            }
                             this.QuestionOptionRow(question, option);
                           },
                           (option: UserInputOptionView): string => `${question.id}:${option.value}`,
                         );
                       }
-                      .width('100%');
+                      .width('100%')
+                      .borderRadius(24)
+                      .clip(true)
+                      .backgroundColor(IosTheme.SUBTLE_STRONG_BG);
                     }
 
                     if (question.allowCustomAnswer) {
@@ -689,37 +725,58 @@ export struct PendingUserInputCard {
           .scrollBar(BarState.Auto);
         }
 
-        // Pinned footer Submit / Dismiss buttons — always visible without scrolling past questions.
-        Row({ space: 8 }) {
-          Button(this.localBusy ? 'Submitting…' : 'Submit')
+        // iOS footer (PendingUserInputCard.tsx:380-411): collapse pill, Submit answers, Stop; then Dismiss as text.
+        Row({ space: 12 }) {
+          Button({ type: ButtonType.Circle, stateEffect: true }) {
+            SymbolGlyph($r('sys.symbol.chevron_down'))
+              .fontSize(13)
+              .fontColor([IosTheme.FOREGROUND_MUTED]);
+          }
+          .width(40)
+          .height(40)
+          .backgroundColor(IosTheme.SUBTLE_BG)
+          .onClick(() => {
+            this.collapsed = true;
+          });
+          Button(this.localBusy ? 'Submitting…' : 'Submit answers')
             .layoutWeight(1)
-            .height(40)
+            .height(44)
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
             .borderRadius(12)
-            .backgroundColor(IosTheme.PRIMARY)
-            .fontColor(IosTheme.PRIMARY_FOREGROUND)
-            .opacity(this.canSubmit() ? 1 : 0.45)
+            .backgroundColor(this.canSubmit() ? IosTheme.PRIMARY : IosTheme.ROW_HOVER_BG)
+            .fontColor(this.canSubmit() ? IosTheme.PRIMARY_FOREGROUND : IosTheme.FOREGROUND)
+            .opacity(this.canSubmit() ? 1 : 0.6)
             .enabled(this.canSubmit())
             .onClick(() => {
               this.submit().catch(() => {});
             });
-
-          if (this.dismissible()) {
-            Button('Dismiss')
-              .height(40)
-              .fontSize(14)
-              .borderRadius(12)
-              .backgroundColor(IosTheme.ROW_HOVER_BG)
-              .fontColor(IosTheme.FOREGROUND)
-              .opacity(this.busy() ? 0.5 : 1)
-              .enabled(!this.busy())
-              .onClick(() => {
-                this.dismiss().catch(() => {});
-              });
+          if (this.onStop !== null) {
+            this.StopPill(40);
           }
         }
-        .width('100%');
+        .width('100%')
+        .alignItems(VerticalAlign.Center);
+
+        if (this.dismissible()) {
+          Button('Dismiss without answering')
+            .width('100%')
+            .height(36)
+            .fontSize(14)
+            .backgroundColor(Color.Transparent)
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .enabled(!this.localBusy)
+            .onClick(() => {
+              this.dismiss().catch(() => {});
+            });
+        }
+
+        if (!this.canOperate) {
+          Text('This connection cannot submit answers.')
+            .fontSize(12)
+            .fontColor(IosTheme.FOREGROUND_TERTIARY)
+            .width('100%');
+        }
       }
       .width('100%')
       .padding(14)
