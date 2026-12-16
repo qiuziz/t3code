@@ -25,7 +25,7 @@ import {
   readStoredColorScheme,
 } from './components/AppearancePrefs';
 import { installShelfPreferencePersistence } from './components/ShelfPrefs';
-import { curves, display, KeyboardAvoidMode } from '@kit.ArkUI';
+import { curves, display, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { EnvironmentApi } from '../net/EnvironmentApi';
 import { randomUuidV4 } from '../net/Crypto';
 import { common } from '@kit.AbilityKit';
@@ -580,6 +580,13 @@ struct Index {
   @State currentBreakpoint: string = 'sm';
   @State workspaceWidthVp: number = 0;
   @State workspaceHeightVp: number = 0;
+  // Whole-window size, the input iOS feeds deriveLayout (Stack.tsx:966-968 useWindowDimensions).
+  @State windowWidthVp: number = 0;
+  @State windowHeightVp: number = 0;
+  private mainWindow: window.Window | null = null;
+  private readonly onWindowSizeChange = (size: window.Size): void => {
+    this.applyWindowSize(size.width, size.height);
+  };
   @State isFoldableDevice: boolean = false;
 
   private httpClient: T3HttpClient | null = null;
@@ -766,6 +773,7 @@ struct Index {
 
   aboutToAppear(): void {
     registerIncomingShareTarget(() => this.captureIncomingShareTarget());
+    this.watchWindowSize();
     // Idempotent with EntryAbility; keeps prefs wired if Index remounts alone.
     try {
       const ability: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
@@ -1052,6 +1060,11 @@ struct Index {
 
   aboutToDisappear(): void {
     registerIncomingShareTarget(null);
+    try {
+      this.mainWindow?.off('windowSizeChange', this.onWindowSizeChange);
+    } catch (_e) {
+    }
+    this.mainWindow = null;
     this.pendingIncomingSharePresentation = null;
     this.threadPromptReview = null;
     this.pendingThreadPromptLink = '';
@@ -1155,7 +1168,33 @@ struct Index {
    * iOS split view: expanded only when width >= 720 and height >= 600 (lib/layout.ts:9-11, 126-132);
    * narrower or shorter windows keep the phone stack. Before the first measure, fall back to breakpoints.
    */
+  private watchWindowSize(): void {
+    window.getLastWindow(getContext(this)).then((win: window.Window): void => {
+      this.mainWindow = win;
+      const rect: window.Rect = win.getWindowProperties().windowRect;
+      this.applyWindowSize(rect.width, rect.height);
+      win.on('windowSizeChange', this.onWindowSizeChange);
+    }).catch((_e: Error): void => {
+    });
+  }
+
+  private applyWindowSize(widthPx: number, heightPx: number): void {
+    const ui: UIContext = this.getUIContext();
+    const w: number = Math.round(ui.px2vp(widthPx));
+    const h: number = Math.round(ui.px2vp(heightPx));
+    if (w !== this.windowWidthVp) {
+      this.windowWidthVp = w;
+    }
+    if (h !== this.windowHeightVp) {
+      this.windowHeightVp = h;
+    }
+  }
+
   private isWideLayout(): boolean {
+    // iOS decides split from the window, not the inset content area (Stack.tsx:966-968, layout.ts:126-132).
+    if (this.windowWidthVp > 0 && this.windowHeightVp > 0) {
+      return this.windowWidthVp >= 720 && this.windowHeightVp >= 600;
+    }
     if (this.workspaceWidthVp > 0 && this.workspaceHeightVp > 0) {
       return this.workspaceWidthVp >= 720 && this.workspaceHeightVp >= 600;
     }
@@ -5050,7 +5089,8 @@ struct Index {
                 NewTaskDraft({
                   projectTitle: this.draftProjectTitle,
                   environmentLabel: this.draftEnvironmentLabel(),
-                  canChooseEnvironment: this.draftEnvironmentOptions().length > 1 && this.triageDraftEnvironmentId.length === 0,
+                  // iOS NewTaskDraftScreen.tsx:774-781,905-922: the environment chip always opens the picker.
+                  canChooseEnvironment: this.triageDraftEnvironmentId.length === 0,
                   onChooseEnvironment: (): void => {
                     this.environmentPickerVisible = true;
                   },
@@ -5492,20 +5532,28 @@ struct Index {
                   Promise<ThreadTurnItemDetailOutcome> => this.loadTurnItemDetail(displayId, ownerId, itemId, revision),
               });
             } else {
-              Column({ space: 8 }) {
+              // iOS WorkspaceEmptyDetail.tsx:49-71: sidebar.left 34pt, bold title, muted body, max 360 wide, gap 12.
+              Column() {
+              Column({ space: 12 }) {
+                NativeIcon({ name: NativeIcons.SIDEBAR_LEFT, glyphSize: 34, color: IosTheme.FOREGROUND_MUTED });
                 Text(appText(this.appLocale, 'Select a thread'))
                   .fontSize(18)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(IosTheme.FOREGROUND);
-                Text(appText(this.appLocale, 'Pick one from the list, or compose a new task.'))
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(IosTheme.FOREGROUND)
+                  .textAlign(TextAlign.Center);
+                Text(appText(this.appLocale, 'Choose a thread from the sidebar or start a new task.'))
                   .fontSize(14)
                   .fontColor(IosTheme.FOREGROUND_MUTED)
-                  .textAlign(TextAlign.Center)
-                  .padding({ left: 24, right: 24 });
+                  .textAlign(TextAlign.Center);
+              }
+              .constraintSize({ maxWidth: 360 })
+              .padding({ left: 24, right: 24 })
+              .alignItems(HorizontalAlign.Center);
               }
               .width('100%')
               .height('100%')
               .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center)
               .backgroundColor(IosTheme.SUBTLE_BG)
               .borderRadius(12);
             }
