@@ -9,8 +9,6 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import * as NpmRelease from "./npmRelease.ts";
 
 const version = "0.1.5-nightly.20261030.1";
-const metadata = (releaseVersion: string) =>
-  JSON.stringify({ version: releaseVersion, t3code: { databaseMigration: 42 } });
 
 const makeService = Effect.fnUntraced(function* (http: HttpClient.HttpClient) {
   return yield* NpmRelease.make().pipe(Effect.provideService(HttpClient.HttpClient, http));

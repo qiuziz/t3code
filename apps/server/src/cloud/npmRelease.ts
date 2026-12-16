@@ -47,6 +47,7 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
       Effect.timeout(RELEASE_LOOKUP_TIMEOUT),
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; the transport failure is not relayed to clients
           new ServerNpmReleaseError({ reason: "Could not reach the Fork GitHub release source." }),
       ),
     );
@@ -59,11 +60,14 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
     return yield* response.text.pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; the response body may quote private data
           new ServerNpmReleaseError({ reason: "Could not read the Fork GitHub release response." }),
       ),
       Effect.timeout(RELEASE_LOOKUP_TIMEOUT),
       Effect.mapError(
-        () => new ServerNpmReleaseError({ reason: "The Fork GitHub release lookup timed out." }),
+        () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; the timeout carries no detail worth relaying
+          new ServerNpmReleaseError({ reason: "The Fork GitHub release lookup timed out." }),
       ),
     );
   });
