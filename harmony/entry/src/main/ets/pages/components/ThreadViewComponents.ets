@@ -45,6 +45,7 @@ import {
   parseMarkdownBlocks,
 } from './MarkdownParser';
 import { ProviderIcon } from './ProviderIcon';
+import { requestThreadMessageJump } from '../../model/ThreadMessageJump';
 
 interface MessageExtraFields {
   updatedAt?: string;
@@ -3016,6 +3017,10 @@ struct UserBubbleQuotedText {
             const open: ((threadId: string) => void) | null = this.onOpenThreadRef;
             this.quoteSheetOpen = false;
             if (quote !== null && open !== null) {
+              // iOS AssistantCitationSheet.tsx:104-113: request the jump, then open the linked thread.
+              if (quote.messageId.length > 0) {
+                requestThreadMessageJump(quote.threadId, quote.messageId);
+              }
               open(quote.threadId);
             }
           });
@@ -3098,6 +3103,8 @@ struct UserBubbleQuotedText {
   }
 
   build() {
+    // One bindSheet per node: ArkUI keeps only the last sheet bound on a component, which left the quote sheet dead.
+    Column() {
     Column({ space: 6 }) {
       if (this.leadingQuote().length > 0 && !this.content().hasChips) {
         Row({ space: 8 }) {
@@ -3196,7 +3203,9 @@ struct UserBubbleQuotedText {
       onDisappear: (): void => {
         this.quoteSheetOpen = false;
       },
-    })
+    });
+    }
+    .alignItems(HorizontalAlign.Start)
     .bindSheet($$this.contextSheetOpen, this.ContextSheetBuilder(), {
       height: SheetSize.MEDIUM,
       showClose: true,

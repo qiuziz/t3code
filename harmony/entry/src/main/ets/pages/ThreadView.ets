@@ -103,6 +103,7 @@ import {
 import { ThreadHtmlWebPreview } from './components/ThreadHtmlWebPreview';
 import { ThreadFileImagePreview } from './components/ThreadFileImagePreview';
 import { ThreadSettingsSheet } from './components/ThreadSettingsSheet';
+import { finishThreadMessageJump, pendingThreadMessageJump, subscribeThreadMessageJump } from '../model/ThreadMessageJump';
 import { ThreadTunnelPreviewModal, extractPreviewUrlsFromText } from './components/ThreadTunnelPreviewModal';
 import {
   ThreadScrollAnchor,
@@ -333,6 +334,7 @@ export struct ThreadView {
 
   private readonly scroller: Scroller = new Scroller();
   private readonly timelineDataSource: ThreadTimelineDataSource = new ThreadTimelineDataSource();
+  private unsubscribeMessageJump: (() => void) | null = null;
   private readonly detailState: ThreadDetailFetchState = new ThreadDetailFetchState();
   private readonly draftController: TextAreaController = new TextAreaController();
   // -1 until the editor reports a caret; dictation then appends instead of replacing the start.
@@ -466,6 +468,7 @@ export struct ThreadView {
       : null;
     this.timelineThreadId = this.threadId;
     this.timelineDataSource.replaceData(rows);
+    this.applyPendingMessageJump();
     if (splicedAnchor !== null) {
       this.scheduleReloadAnchor(splicedAnchor);
     }
@@ -622,10 +625,16 @@ export struct ThreadView {
     this.refreshTimeline();
     this.ensureDetailFetches();
     this.resumeScrollRestore();
+    this.unsubscribeMessageJump = subscribeThreadMessageJump((): void => this.applyPendingMessageJump());
+    this.applyPendingMessageJump();
   }
 
   aboutToDisappear(): void {
     this.registerBackHandler(null);
+    if (this.unsubscribeMessageJump !== null) {
+      this.unsubscribeMessageJump();
+      this.unsubscribeMessageJump = null;
+    }
     this.persistScrollAnchor();
     this.cancelScrollTimers();
   }
@@ -874,6 +883,37 @@ export struct ThreadView {
     } catch (_caught) {
       // Not laid out yet; the pass timer or the deadline ends the window.
     }
+  }
+
+  /**
+   * iOS threadMessageJump: open at the requested message once its row is in the feed; finish when it is not there.
+   */
+  private applyPendingMessageJump(): void {
+    const messageId: string | null = pendingThreadMessageJump(this.threadId);
+    const count: number = this.timelineDataSource.totalCount();
+    if (messageId === null || count === 0) {
+      return;
+    }
+    const rowId: string = 'message:' + messageId;
+    let index: number = -1;
+    for (let i: number = 0; i < count; i++) {
+      const row: ThreadTimelineItem = this.timelineDataSource.getData(i);
+      if (row.id === rowId || (row.message !== null && row.message.id === messageId)) {
+        index = i;
+        break;
+      }
+    }
+    finishThreadMessageJump(this.threadId);
+    if (index < 0) {
+      return;
+    }
+    if (this.restorePending || this.scrollRestoring) {
+      this.finishScrollRestore();
+    }
+    const target: ThreadScrollTarget = { index: index, offsetWithinRow: 0, atEnd: false };
+    this.applyScrollTarget(target);
+    // LazyForEach measures rows over frames; settle once more like the restore passes.
+    setTimeout((): void => this.scrollToTarget(target), 60);
   }
 
   private finishScrollRestore(): void {
