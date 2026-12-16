@@ -103,46 +103,66 @@ export struct NewTaskEnvironmentPicker {
   }
 
   build() {
+    // iOS NewTaskEnvironmentPickerRouteScreen (NewTaskContextPickerScreens.tsx:222-261):
+    // AppBar + back, list in rounded grouped card (PickerSurface). Wide: keep card readable
+    // width (ScreenScrollView maxWidth 720) instead of stretching two rows across the fold.
     Column() {
-      Row({ space: 12 }) {
+      Row({ space: 8 }) {
+        Row() {
+          NativeIcon({ name: NativeIcons.BACK, glyphSize: 18, color: IosTheme.FOREGROUND });
+        }
+        .width(40)
+        .height(40)
+        .borderRadius(20)
+        .backgroundColor(IosTheme.ROW_HOVER_BG)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .onClick((): void => {
+          this.onDismiss();
+        });
+
         Text('Environment')
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
-          .fontColor(IosTheme.FOREGROUND);
-        Blank();
-        Button('Cancel')
-          .onClick((): void => {
-            this.onDismiss();
-          });
+          .fontColor(IosTheme.FOREGROUND)
+          .layoutWeight(1)
+          .maxLines(1);
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 12, bottom: 8 });
+      .padding({ left: 12, right: 16, top: 8, bottom: 8 })
+      .alignItems(VerticalAlign.Center);
 
       Scroll() {
-        Column({ space: 20 }) {
-          if (this.pinnedOptions().length > 0) {
-            Column() {
-              this.SectionTitle('PINNED');
-              this.Section(this.pinnedOptions());
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start);
-          }
-          if (this.otherOptions().length > 0) {
-            Column() {
-              if (this.pinnedOptions().length > 0) {
-                this.SectionTitle("OTHER ENVIRONMENTS");
+        Row() {
+          Column({ space: 20 }) {
+            if (this.pinnedOptions().length > 0) {
+              Column() {
+                this.SectionTitle('PINNED');
+                this.Section(this.pinnedOptions());
               }
-              this.Section(this.otherOptions());
+              .width('100%')
+              .alignItems(HorizontalAlign.Start);
             }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start);
+            if (this.otherOptions().length > 0) {
+              Column() {
+                if (this.pinnedOptions().length > 0) {
+                  this.SectionTitle("OTHER ENVIRONMENTS");
+                }
+                this.Section(this.otherOptions());
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start);
+            }
           }
+          .width('100%')
+          .constraintSize({ maxWidth: 560 })
+          .padding(16);
         }
         .width('100%')
-        .padding(16);
+        .justifyContent(FlexAlign.Center);
       }
       .layoutWeight(1)
+      .width('100%')
       .align(Alignment.TopStart);
     }
     .width('100%')

@@ -5261,9 +5261,9 @@ struct Index {
             .height('100%');
           }
           .height('100%')
-          .width(this.wideSidebarWidth());
           }
-          GridCol({ span: 12 }) {
+          // iOS list+detail: span 4+8. 0.1.90 used span 12 for detail (4+12 wraps; flicker).
+          GridCol({ span: { xs: 12, sm: 12, md: this.wideSidebarCollapsed ? 12 : 8, lg: this.wideSidebarCollapsed ? 12 : 8 } }) {
             Column() {
             if (this.selectedThreadId.length > 0) {
               ThreadView({
@@ -5897,8 +5897,15 @@ struct Index {
         this.currentBreakpoint = breakpoint;
       })
       .onAreaChange((_old: Area, next: Area): void => {
-        this.workspaceWidthVp = Number(next.width);
-        this.workspaceHeightVp = Number(next.height);
+        const nextWidth: number = Number(next.width);
+        const nextHeight: number = Number(next.height);
+        // Ignore sub-vp noise so isWideLayout does not flap around the 720x600 threshold.
+        if (Math.abs(nextWidth - this.workspaceWidthVp) >= 1) {
+          this.workspaceWidthVp = nextWidth;
+        }
+        if (Math.abs(nextHeight - this.workspaceHeightVp) >= 1) {
+          this.workspaceHeightVp = nextHeight;
+        }
       });
       if (this.undoBannerMessage.length > 0) {
         Row({ space: 12 }) {
