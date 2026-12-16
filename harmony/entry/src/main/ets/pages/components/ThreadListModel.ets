@@ -1069,8 +1069,15 @@ function buildThreadRenderKey(
   isSelected: boolean,
   isLastInSection: boolean,
 ): string {
+  // A shell event bumps updatedAt/activityAt on every streamed delta. Keying on them remounted
+  // the row about once a second while a thread worked (rows flashed and shifted). Key on what
+  // the row draws instead: the metadata minus activityAt (its label is timeKey).
+  const activityAt: string = meta.activityAt;
+  meta.activityAt = '';
+  const drawn: string = JSON.stringify(meta);
+  meta.activityAt = activityAt;
   return (
-    `${prefix}:${sectionKind}:${variant}:${pane}:${t.id}:${t.title}:${t.status}:${t.updatedAt}:` +
+    `${prefix}:${sectionKind}:${variant}:${pane}:${t.id}:${t.title}:${t.status}:${drawn}:` +
     `${t.pinnedAt}:${t.settledOverride}:${t.snoozedUntil}:${t.snoozedAt}:${t.lastVisitedAt}:` +
     `${t.latestRunCompletedAt}:${t.archivedAt}:${t.providerInstanceId}:${t.lastError}:` +
     `${meta.environmentLabel}:${timeKey}:${meta.status}:${isSelected ? '1' : '0'}:${isLastInSection ? '0' : '1'}`
