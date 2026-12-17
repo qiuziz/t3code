@@ -64,11 +64,13 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
           new ServerNpmReleaseError({ reason: "Could not read the Fork GitHub release response." }),
       ),
       Effect.timeout(RELEASE_LOOKUP_TIMEOUT),
-      Effect.mapError(
-        () =>
-          // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; the timeout carries no detail worth relaying
-          new ServerNpmReleaseError({ reason: "The Fork GitHub release lookup timed out." }),
-      ),
+      Effect.catchTags({
+        TimeoutError: () =>
+          Effect.fail(
+            // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; the timeout carries no detail worth relaying
+            new ServerNpmReleaseError({ reason: "The Fork GitHub release lookup timed out." }),
+          ),
+      }),
     );
   });
   const releaseFromMetadata = Effect.fn("NpmRelease.releaseFromMetadata")(function* (input: {
