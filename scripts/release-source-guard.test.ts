@@ -57,7 +57,11 @@ describe("fork release source", () => {
   });
 
   it("resolves server releases from the fork instead of the npm registry", async () => {
-    const [[, content]] = await readRepoFiles([SERVER_RELEASE_SOURCE_FILE]);
+    const [serverSource] = await readRepoFiles([SERVER_RELEASE_SOURCE_FILE]);
+    if (serverSource === undefined) {
+      throw new Error(`missing server release source file: ${SERVER_RELEASE_SOURCE_FILE}`);
+    }
+    const [, content] = serverSource;
     expect(content.includes(UPSTREAM_RELEASE_REPOSITORY)).toBe(false);
     expect(content.includes("registry.npmjs.org")).toBe(false);
     expect(content.includes("cliReleaseMetadataAssetUrl")).toBe(true);
