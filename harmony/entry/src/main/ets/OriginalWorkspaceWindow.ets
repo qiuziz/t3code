@@ -1,6 +1,7 @@
+import { materializeOriginalRnohAssets } from './originalExpoVisualAssets/OriginalRnohAssetPaths';
 import {
   RNApp, RNInstance, RNInstancesCoordinator, RNPackageContext, RNOHCoreContext,
-  RNOHPackage, ResourceJSBundleProvider, StandardRNOHLogger,
+  RNOHPackage, ResourceJSBundleProvider, AssetRoot, StandardRNOHLogger,
 } from '@rnoh/react-native-openharmony';
 import { common } from '@kit.AbilityKit';
 import { UIUtils, window } from '@kit.ArkUI';
@@ -195,9 +196,11 @@ export class OriginalWorkspaceWindow {
       throw new Error('original-workspace-framework-context-not-installed');
     }
     this.enterBootStage('embedded-resource-provider');
-    const bundle = new ResourceJSBundleProvider(this.ability.resourceManager, RESOURCE, [APP_KEY], {
-      type: 'rawfile', path: 't3-original/assets',
-    });
+    const materializedAssetRoot: string | null = materializeOriginalRnohAssets(this.ability);
+    const assetRoot: AssetRoot = materializedAssetRoot !== null
+      ? { type: 'file', path: materializedAssetRoot }
+      : { type: 'rawfile', path: 't3-original/assets' };
+    const bundle = new ResourceJSBundleProvider(this.ability.resourceManager, RESOURCE, [APP_KEY], assetRoot);
     this.enterBootStage('native-page-initial-safe-area');
     const seed = await this.ownedInitialSafeArea();
     if (seed === null || !this.current()) throw new Error('original-measured-page-safe-area-unavailable');
