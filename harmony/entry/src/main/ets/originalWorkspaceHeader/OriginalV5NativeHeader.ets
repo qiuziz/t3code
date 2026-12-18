@@ -61,6 +61,14 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
   return undefined;
 }
 
+function estimateTextButtonWidth(title: string): number {
+  let units = 0;
+  for (let i = 0; i < title.length; i++) {
+    units += title.charCodeAt(i) > 0x7f ? 1.85 : 1.0;
+  }
+  return Math.min(180, Math.max(CONTROL_VP, Math.ceil(units * 9 + 32)));
+}
+
 class HeaderSlot {
   public tag: number;
   public mode: string;
@@ -281,13 +289,16 @@ export struct OriginalV5NativeHeader {
           content = this.ctx.getContentForTag(tag);
           if (content === undefined) { pending = true; continue; }
         }
-        const width = mode === 'react' ? input.actualWidth :
-          (mode === 'fixed' ? Math.min(128, input.spacerWidth) : (mode === 'flexible' ? 0 : CONTROL_VP));
         let iconName = '';
         if (child.type === RNSStackHeaderItemIOS.NAME) {
           const itemDesc = reg.getDescriptor<RNSStackHeaderItemIOS.Descriptor>(tag);
           iconName = extractIconName(itemDesc.rawProps.icon as Object | undefined);
         }
+        const isTextOnlyButton = mode === 'button' && headerButtonSymbol(iconName, input.title) === undefined;
+        const width = mode === 'react' ? input.actualWidth :
+          (mode === 'fixed' ? Math.min(128, input.spacerWidth) :
+            (mode === 'flexible' ? 0 :
+              (isTextOnlyButton ? estimateTextButtonWidth(input.title) : CONTROL_VP)));
         const slot = new HeaderSlot(input, mode, width, content, iconName);
         switch (input.placement) {
           case 'leading': shape.leading.push(slot); break;
@@ -316,8 +327,10 @@ export struct OriginalV5NativeHeader {
   }
 
   private replan(): void {
-    const left = this.header.leading.reduce((n: number, s: HeaderSlot): number => n + s.width, 0);
-    const right = this.header.trailing.reduce((n: number, s: HeaderSlot): number => n + s.width, 0);
+    const leftGap = this.header.leading.length > 1 ? (this.header.leading.length - 1) * 6 : 0;
+    const rightGap = this.header.trailing.length > 1 ? (this.header.trailing.length - 1) * 6 : 0;
+    const left = this.header.leading.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + leftGap;
+    const right = this.header.trailing.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + rightGap;
     const hasCenter = this.header.title !== '' || this.header.subtitle !== '' ||
       this.header.customTitle !== undefined || this.header.customSubtitle !== undefined;
     const plan = layoutHeaderRow(this.localWidth, left, right, this.header.showBack, hasCenter);
@@ -408,10 +421,16 @@ export struct OriginalV5NativeHeader {
                   .onClick((): void => { this.press(slot.tag); })
                 }.width(slot.width).height(CONTROL_VP)
               } else {
-                Button(slot.title, { type: ButtonType.Capsule, stateEffect: true })
-                  .height(36).fontSize(15).fontWeight(FontWeight.Medium)
+                Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                  Text(slot.title)
+                    .fontSize(15).fontWeight(FontWeight.Medium)
+                    .fontColor(this.header.tint)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                  .height(36)
+                  .constraintSize({ minWidth: slot.width })
                   .padding({ left: 14, right: 14 })
-                  .fontColor(this.header.tint)
                   .backgroundColor(this.headerPillBg())
                   .border({ width: 1, color: this.headerPillBorder() })
                   .shadow({ radius: 10, color: this.headerPillShadow(), offsetX: 0, offsetY: 2 })
