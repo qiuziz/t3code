@@ -431,7 +431,7 @@ struct OriginalWorkspaceTabsHost {
   private itemArgb(selected: boolean): number {
     if (selected) {
       if (this.hasTintArgb) return this.tintArgb;
-      return this.isDarkScheme ? 0xFFF5F5F7 : 0xFF171717;
+      return 0xFFD9468F;
     }
     return this.isDarkScheme ? 0xFF8E8E93 : 0xFF737373;
   }
@@ -472,8 +472,11 @@ struct OriginalWorkspaceTabsHost {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
     }
-    .width('100%')
-    .height('100%')
+    .width('90%')
+    .height('84%')
+    .borderRadius(16)
+    .backgroundColor(this.selectedKey === slot.id.screenKey ? (this.isDarkScheme ? '#20FFFFFF' : '#12000000') : Color.Transparent)
+    .animation({ duration: 200, curve: Curve.EaseOut })
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
     .padding({ top: 4, bottom: 4 })
@@ -491,6 +494,7 @@ struct OriginalWorkspaceTabsHost {
         .height('100%')
         .enabled(this.selectedKey === slot.id.screenKey)
         .hitTestBehavior(this.selectedKey === slot.id.screenKey ? HitTestMode.Default : HitTestMode.None)
+        .accessibilityLevel(this.selectedKey === slot.id.screenKey ? 'auto' : 'no-hide-descendants')
         .zIndex(this.selectedKey === slot.id.screenKey ? 1 : 0)
         .onVisibleAreaChange([0.0, 1.0], (visible: boolean, ratio: number): void => {
           this.onTabVisibleArea(slot, visible, ratio);
@@ -509,7 +513,8 @@ struct OriginalWorkspaceTabsHost {
       }
         // The property applies to the genuine ArkUI TabBar, not TabContent.
         .barHeight(originalBarHeight(this.barHidden))
-        .barBackgroundColor(this.isDarkScheme ? '#F21C1C1E' : '#F7FFFFFF')
+        .barBackgroundColor(this.isDarkScheme ? '#CC1C1C1E' : '#CCF8F8FA')
+        .barBackgroundBlurStyle(BlurStyle.Thin)
         .divider({ strokeWidth: 0.5, color: this.isDarkScheme ? '#26FFFFFF' : '#1A000000' })
         .scrollable(false)
         .animationDuration(200)
