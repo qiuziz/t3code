@@ -29,6 +29,9 @@ import { createOriginalExpoDocumentPickerModule } from './originalRuntime/Origin
 import { createOriginalExpoFileSystemModule } from './originalRuntime/OriginalExpoFileSystemModule';
 import { createOriginalExpoNotificationsModule } from './originalRuntime/OriginalExpoNotificationsModule';
 import { createOriginalExpoHapticsModule } from './originalRuntime/OriginalExpoHapticsModule';
+import { createOriginalExpoSecureStoreModule } from './originalRuntime/OriginalExpoSecureStoreModule';
+import { createOriginalExpoSharingModule } from './originalRuntime/OriginalExpoSharingModule';
+import { createOriginalExpoNetworkModule } from './originalRuntime/OriginalExpoNetworkModule';
 
 class OriginalOwnedRuntimePackage extends RNOHPackage {
   getUITurboModuleFactoryByNameMap(): Map<string, (context: UITurboModuleContext) => UITurboModule | null> {
@@ -45,6 +48,9 @@ class OriginalOwnedRuntimePackage extends RNOHPackage {
       ['ExpoFileSystem', createOriginalExpoFileSystemModule],
       ['ExpoNotifications', createOriginalExpoNotificationsModule],
       ['ExpoHaptics', createOriginalExpoHapticsModule],
+      ['ExpoSecureStore', createOriginalExpoSecureStoreModule],
+      ['ExpoSharing', createOriginalExpoSharingModule],
+      ['ExpoNetwork', createOriginalExpoNetworkModule],
     ]);
   }
 }

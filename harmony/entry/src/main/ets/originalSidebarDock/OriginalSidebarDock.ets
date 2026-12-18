@@ -140,7 +140,8 @@ struct OriginalHarmonySidebarDock {
       this.dock.showsCompose, this.dock.compact);
     if (this.bottomOverlap !== overlay) this.bottomOverlap = overlay;
     if (next?.tabsWidth !== this.plan?.tabsWidth || next?.eachWidth !== this.plan?.eachWidth ||
-      next?.composeSlot !== this.plan?.composeSlot || next?.scrolls !== this.plan?.scrolls) this.plan = next;
+      next?.composeSlot !== this.plan?.composeSlot || next?.scrolls !== this.plan?.scrolls ||
+      next?.vertical !== this.plan?.vertical) this.plan = next;
   }
 
   private canEmit(): NativeSidebar.Descriptor | undefined {
@@ -261,39 +262,46 @@ struct OriginalHarmonySidebarDock {
               .accessibilityText('New chat')
               .onClick((): void => { this.onNativeCompose(); })
             }
-            Column({ space: 4 }) {
-              ForEach(this.dock.tabs, (tab: string): void => {
-                Button({ type: ButtonType.Normal, stateEffect: true }) {
-                  Stack({ alignContent: Alignment.Center }) {
-                    if (tab === 'pullRequests') {
-                      Image($r('app.media.t3_sidebar_dock_pull_request'))
-                        .width(22).height(22).objectFit(ImageFit.Contain)
-                        .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
-                        .accessibilityLevel('no')
-                    } else if (tab === 'issues') {
-                      Image($r('app.media.t3_sidebar_dock_issue'))
-                        .width(22).height(22).objectFit(ImageFit.Contain)
-                        .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
-                        .accessibilityLevel('no')
-                    } else {
-                      SymbolGlyph(harmonySymbol(tab, this.dock.selectedTab === tab))
-                        .fontSize(22).fontColor([colorText(this.tabColor(tab))]).accessibilityLevel('no')
+            Scroll() {
+              Column({ space: 4 }) {
+                ForEach(this.dock.tabs, (tab: string): void => {
+                  Button({ type: ButtonType.Normal, stateEffect: true }) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      if (tab === 'pullRequests') {
+                        Image($r('app.media.t3_sidebar_dock_pull_request'))
+                          .width(22).height(22).objectFit(ImageFit.Contain)
+                          .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
+                          .accessibilityLevel('no')
+                      } else if (tab === 'issues') {
+                        Image($r('app.media.t3_sidebar_dock_issue'))
+                          .width(22).height(22).objectFit(ImageFit.Contain)
+                          .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
+                          .accessibilityLevel('no')
+                      } else {
+                        SymbolGlyph(harmonySymbol(tab, this.dock.selectedTab === tab))
+                          .fontSize(22).fontColor([colorText(this.tabColor(tab))]).accessibilityLevel('no')
+                      }
                     }
+                    .width(DOCK_ROW_VP - 8).height(DOCK_TARGET_VP)
+                    .borderRadius((DOCK_ROW_VP - 8) / 2)
+                    .backgroundColor(this.dock.selectedTab === tab ? this.activeTabBg() : Color.Transparent)
+                    .animation({ duration: 200, curve: Curve.EaseOut })
                   }
-                  .width(DOCK_ROW_VP - 8).height(DOCK_TARGET_VP)
-                  .borderRadius((DOCK_ROW_VP - 8) / 2)
-                  .backgroundColor(this.dock.selectedTab === tab ? this.activeTabBg() : Color.Transparent)
-                  .animation({ duration: 200, curve: Curve.EaseOut })
-                }
-                .id('workspace-tab-' + tab)
-                .width(DOCK_ROW_VP).height(DOCK_TARGET_VP + 4)
-                .backgroundColor(Color.Transparent)
-                .accessibilityText(dockLabel(tab)).accessibilitySelected(this.dock.selectedTab === tab)
-                .onClick((): void => { this.onNativeTab(tab); })
-              }, (tab: string): string => tab)
+                  .id('workspace-tab-' + tab)
+                  .width(DOCK_ROW_VP).height(DOCK_TARGET_VP + 4)
+                  .backgroundColor(Color.Transparent)
+                  .accessibilityText(dockLabel(tab)).accessibilitySelected(this.dock.selectedTab === tab)
+                  .onClick((): void => { this.onNativeTab(tab); })
+                }, (tab: string): string => tab)
+              }
+              .width(DOCK_ROW_VP)
+              .padding({ top: 4, bottom: 4 })
             }
             .width(DOCK_ROW_VP)
-            .padding({ top: 4, bottom: 4 })
+            .constraintSize({ maxHeight: Math.max(DOCK_ROW_VP, this.boxHeight - this.floatingLift() - (this.plan.composeSlot > 0 ? DOCK_ROW_VP + 10 : 0) - 8) })
+            .scrollable(this.plan.scrolls ? ScrollDirection.Vertical : ScrollDirection.None)
+            .scrollBar(BarState.Off)
+            .clip(true)
             .borderRadius(DOCK_ROW_VP / 2)
             .backgroundColor(this.pillBg())
             .backgroundBlurStyle(BlurStyle.Thin)

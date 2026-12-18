@@ -1,0 +1,490 @@
+import {
+  ComponentBuilderContext,
+  Descriptor,
+  RNComponentContext,
+  RNViewBase,
+} from '@rnoh/react-native-openharmony';
+
+export const ENRICHED_MARKDOWN_TEXT_NAME: string = 'EnrichedMarkdownText';
+export const ENRICHED_MARKDOWN_NAME: string = 'EnrichedMarkdown';
+
+interface MdBlockStyle {
+  fontSize?: number;
+  lineHeight?: number;
+  color?: number | string;
+  backgroundColor?: number | string;
+  borderColor?: number | string;
+  borderRadius?: number;
+  padding?: number;
+  marginTop?: number;
+  marginBottom?: number;
+}
+
+interface MdStyleProp {
+  paragraph?: MdBlockStyle;
+  h1?: MdBlockStyle;
+  h2?: MdBlockStyle;
+  h3?: MdBlockStyle;
+  h4?: MdBlockStyle;
+  codeBlock?: MdBlockStyle;
+  code?: MdBlockStyle;
+  link?: MdBlockStyle;
+  blockquote?: MdBlockStyle;
+  list?: MdBlockStyle;
+}
+
+interface EnrichedMarkdownRawProps {
+  markdown?: string;
+  markdownStyle?: MdStyleProp;
+  selectable?: boolean;
+  numberOfLines?: number;
+}
+
+interface MdInlineRun {
+  kind: 'text' | 'bold' | 'italic' | 'code' | 'link';
+  text: string;
+  url: string;
+}
+
+interface LinkPressPayload { url: string; }
+
+interface MdBlock {
+  kind: 'paragraph' | 'heading' | 'code' | 'quote' | 'list' | 'hr';
+  level: number;
+  lang: string;
+  marker: string;
+  rawText: string;
+  runs: MdInlineRun[];
+}
+
+function rnColorToHex(value: number | string | undefined, fallback: string): string {
+  if (typeof value === 'string' && value.length > 0) {
+    return value;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const u = value >>> 0;
+    const hex = u.toString(16).padStart(8, '0');
+    return '#' + hex;
+  }
+  return fallback;
+}
+
+function isDarkTextColor(hex: string): boolean {
+  const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+  const rgb = clean.length === 8 ? clean.slice(2) : clean;
+  if (rgb.length !== 6) return false;
+  const r = Number.parseInt(rgb.slice(0, 2), 16);
+  const g = Number.parseInt(rgb.slice(2, 4), 16);
+  const b = Number.parseInt(rgb.slice(4, 6), 16);
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return false;
+  return (r * 299 + g * 587 + b * 114) / 1000 > 140;
+}
+
+function parseInlineRuns(input: string): MdInlineRun[] {
+  const runs: MdInlineRun[] = [];
+  let i = 0;
+  const n = input.length;
+  let buf = '';
+  const flush = (): void => {
+    if (buf.length > 0) {
+      runs.push({ kind: 'text', text: buf, url: '' });
+      buf = '';
+    }
+  };
+  while (i < n) {
+    if (input[i] === '`') {
+      const end = input.indexOf('`', i + 1);
+      if (end > i + 1) {
+        flush();
+        runs.push({ kind: 'code', text: input.slice(i + 1, end), url: '' });
+        i = end + 1;
+        continue;
+      }
+    }
+    if (input[i] === '*' && i + 1 < n && input[i + 1] === '*') {
+      const end = input.indexOf('**', i + 2);
+      if (end > i + 2) {
+        flush();
+        runs.push({ kind: 'bold', text: input.slice(i + 2, end), url: '' });
+        i = end + 2;
+        continue;
+      }
+    }
+    if (input[i] === '[' ) {
+      const closeBracket = input.indexOf(']', i + 1);
+      if (closeBracket > i + 1 && closeBracket + 1 < n && input[closeBracket + 1] === '(') {
+        const closeParen = input.indexOf(')', closeBracket + 2);
+        if (closeParen > closeBracket + 2) {
+          flush();
+          runs.push({
+            kind: 'link',
+            text: input.slice(i + 1, closeBracket),
+            url: input.slice(closeBracket + 2, closeParen),
+          });
+          i = closeParen + 1;
+          continue;
+        }
+      }
+    }
+    if (input[i] === '*' && (i + 1 >= n || input[i + 1] !== '*')) {
+      const end = input.indexOf('*', i + 1);
+      if (end > i + 1) {
+        flush();
+        runs.push({ kind: 'italic', text: input.slice(i + 1, end), url: '' });
+        i = end + 1;
+        continue;
+      }
+    }
+    buf += input[i];
+    i += 1;
+  }
+  flush();
+  if (runs.length === 0) {
+    runs.push({ kind: 'text', text: '', url: '' });
+  }
+  return runs;
+}
+
+function parseMarkdownBlocks(markdown: string): MdBlock[] {
+  const blocks: MdBlock[] = [];
+  if (!markdown || markdown.length === 0) {
+    return blocks;
+  }
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  let i = 0;
+  let paraLines: string[] = [];
+  const flushPara = (): void => {
+    if (paraLines.length > 0) {
+      const joined = paraLines.join('\n').trim();
+      if (joined.length > 0) {
+        blocks.push({
+          kind: 'paragraph',
+          level: 0,
+          lang: '',
+          marker: '',
+          rawText: joined,
+          runs: parseInlineRuns(joined),
+        });
+      }
+      paraLines = [];
+    }
+  };
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (trimmed.startsWith('```')) {
+      flushPara();
+      const lang = trimmed.slice(3).trim();
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) {
+        i += 1;
+      }
+      blocks.push({
+        kind: 'code',
+        level: 0,
+        lang,
+        marker: '',
+        rawText: codeLines.join('\n'),
+        runs: [],
+      });
+      continue;
+    }
+
+    if (trimmed.length === 0) {
+      flushPara();
+      i += 1;
+      continue;
+    }
+
+    if (/^([-*_]){3,}$/.test(trimmed)) {
+      flushPara();
+      blocks.push({ kind: 'hr', level: 0, lang: '', marker: '', rawText: '', runs: [] });
+      i += 1;
+      continue;
+    }
+
+    const headingMatch = /^(#{1,6})\s+(.*)$/.exec(trimmed);
+    if (headingMatch !== null) {
+      flushPara();
+      const level = headingMatch[1].length;
+      const text = headingMatch[2];
+      blocks.push({
+        kind: 'heading',
+        level,
+        lang: '',
+        marker: '',
+        rawText: text,
+        runs: parseInlineRuns(text),
+      });
+      i += 1;
+      continue;
+    }
+
+    if (trimmed.startsWith('> ')) {
+      flushPara();
+      const qLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        qLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        i += 1;
+      }
+      const qText = qLines.join('\n');
+      blocks.push({
+        kind: 'quote',
+        level: 0,
+        lang: '',
+        marker: '',
+        rawText: qText,
+        runs: parseInlineRuns(qText),
+      });
+      continue;
+    }
+
+    const ulMatch = /^[-*+]\s+(.*)$/.exec(trimmed);
+    if (ulMatch !== null) {
+      flushPara();
+      const text = ulMatch[1];
+      blocks.push({
+        kind: 'list',
+        level: 0,
+        lang: '',
+        marker: '•',
+        rawText: text,
+        runs: parseInlineRuns(text),
+      });
+      i += 1;
+      continue;
+    }
+
+    const olMatch = /^(\d+\.)\s+(.*)$/.exec(trimmed);
+    if (olMatch !== null) {
+      flushPara();
+      const text = olMatch[2];
+      blocks.push({
+        kind: 'list',
+        level: 0,
+        lang: '',
+        marker: olMatch[1],
+        rawText: text,
+        runs: parseInlineRuns(text),
+      });
+      i += 1;
+      continue;
+    }
+
+    paraLines.push(line);
+    i += 1;
+  }
+  flushPara();
+  return blocks;
+}
+
+@Component
+export struct OriginalEnrichedMarkdownView {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  @State private blocks: MdBlock[] = [];
+  @State private textColor: string = '#E5E7EB';
+  @State private mutedColor: string = '#9CA3AF';
+  @State private linkColor: string = '#60A5FA';
+  @State private codeBg: string = '#1E1F24';
+  @State private codeBorder: string = '#2E313A';
+  @State private codeTextColor: string = '#E5E7EB';
+  @State private inlineCodeBg: string = '#2A2D36';
+  @State private quoteBorder: string = '#4B5563';
+  @State private baseFontSize: number = 15;
+  @State private baseLineHeight: number = 22;
+  @State private codeFontSize: number = 13;
+  @State private maxLines: number = 0;
+  @State private selectable: boolean = true;
+  private lastMarkdown: string = '';
+  private unregisterDescriptor?: () => void;
+
+  private applyDescriptor(desc: Descriptor | undefined): void {
+    if (!desc || !desc.rawProps) {
+      return;
+    }
+    const raw: EnrichedMarkdownRawProps = desc.rawProps as EnrichedMarkdownRawProps;
+    const md: string = typeof raw.markdown === 'string' ? raw.markdown : '';
+    if (md !== this.lastMarkdown || (this.blocks.length === 0 && md.length > 0)) {
+      this.lastMarkdown = md;
+      this.blocks = parseMarkdownBlocks(md);
+    }
+    this.selectable = raw.selectable !== false;
+    this.maxLines = typeof raw.numberOfLines === 'number' && raw.numberOfLines > 0 ? raw.numberOfLines : 0;
+
+    const style = raw.markdownStyle;
+    if (style) {
+      const p = style.paragraph;
+      if (p) {
+        if (typeof p.fontSize === 'number' && p.fontSize > 0) this.baseFontSize = p.fontSize;
+        if (typeof p.lineHeight === 'number' && p.lineHeight > 0) this.baseLineHeight = p.lineHeight;
+        this.textColor = rnColorToHex(p.color, this.textColor);
+      }
+      const dark = isDarkTextColor(this.textColor);
+      this.mutedColor = dark ? '#9CA3AF' : '#6B7280';
+      this.linkColor = rnColorToHex(style.link?.color, dark ? '#60A5FA' : '#2563EB');
+      this.codeBg = rnColorToHex(style.codeBlock?.backgroundColor, dark ? '#1C1D22' : '#F3F4F6');
+      this.codeBorder = rnColorToHex(style.codeBlock?.borderColor, dark ? '#2D3039' : '#E5E7EB');
+      this.codeTextColor = rnColorToHex(style.codeBlock?.color, this.textColor);
+      if (typeof style.codeBlock?.fontSize === 'number' && style.codeBlock.fontSize > 0) {
+        this.codeFontSize = style.codeBlock.fontSize;
+      }
+      this.inlineCodeBg = rnColorToHex(style.code?.backgroundColor, dark ? '#2A2D36' : '#E5E7EB');
+      this.quoteBorder = rnColorToHex(style.blockquote?.borderColor, dark ? '#4B5563' : '#D1D5DB');
+    }
+  }
+
+  aboutToAppear(): void {
+    this.applyDescriptor(this.ctx.descriptorRegistry.getDescriptor(this.tag));
+    this.unregisterDescriptor = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(
+      this.tag,
+      (desc: Descriptor) => {
+        this.applyDescriptor(desc);
+      },
+    );
+  }
+
+  aboutToDisappear(): void {
+    if (this.unregisterDescriptor) {
+      this.unregisterDescriptor();
+      this.unregisterDescriptor = undefined;
+    }
+  }
+
+  private emitLinkPress(url: string): void {
+    if (!url || url.length === 0) return;
+    const payload: LinkPressPayload = { url };
+    this.ctx.rnInstance.emitComponentEvent(this.tag, 'linkPress', payload);
+  }
+
+  private headingFontSize(level: number): number {
+    if (level <= 1) return this.baseFontSize + 7;
+    if (level === 2) return this.baseFontSize + 5;
+    if (level === 3) return this.baseFontSize + 3;
+    return this.baseFontSize + 1;
+  }
+
+  @Builder
+  private renderRuns(runs: MdInlineRun[], fontSize: number, bold: boolean): void {
+    Text() {
+      ForEach(runs, (run: MdInlineRun) => {
+        if (run.kind === 'bold') {
+          Span(run.text)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.textColor)
+            .fontSize(fontSize)
+        } else if (run.kind === 'italic') {
+          Span(run.text)
+            .fontStyle(FontStyle.Italic)
+            .fontColor(this.textColor)
+            .fontSize(fontSize)
+        } else if (run.kind === 'code') {
+          Span(' ' + run.text + ' ')
+            .fontFamily('monospace')
+            .fontSize(Math.max(11, fontSize - 1))
+            .fontColor(this.codeTextColor)
+            .textBackgroundStyle({ color: this.inlineCodeBg, radius: 4 })
+        } else if (run.kind === 'link') {
+          Span(run.text)
+            .fontColor(this.linkColor)
+            .fontSize(fontSize)
+            .decoration({ type: TextDecorationType.Underline, color: this.linkColor })
+            .onClick(() => {
+              this.emitLinkPress(run.url);
+            })
+        } else {
+          Span(run.text)
+            .fontWeight(bold ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(this.textColor)
+            .fontSize(fontSize)
+        }
+      })
+    }
+    .lineHeight(bold ? fontSize * 1.35 : this.baseLineHeight)
+    .maxLines(this.maxLines > 0 ? this.maxLines : 10000)
+    .textOverflow({ overflow: this.maxLines > 0 ? TextOverflow.Ellipsis : TextOverflow.None })
+    .copyOption(this.selectable ? CopyOptions.LocalDevice : CopyOptions.None)
+    .width('100%')
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      Column({ space: 6 }) {
+        ForEach(this.blocks, (block: MdBlock) => {
+          if (block.kind === 'code') {
+            Column({ space: 4 }) {
+              if (block.lang.length > 0) {
+                Text(block.lang)
+                  .fontSize(11)
+                  .fontFamily('monospace')
+                  .fontColor(this.mutedColor)
+                  .width('100%')
+              }
+              Scroll() {
+                Text(block.rawText)
+                  .fontFamily('monospace')
+                  .fontSize(this.codeFontSize)
+                  .lineHeight(this.codeFontSize * 1.45)
+                  .fontColor(this.codeTextColor)
+                  .copyOption(this.selectable ? CopyOptions.LocalDevice : CopyOptions.None)
+              }
+              .scrollable(ScrollDirection.Horizontal)
+              .scrollBar(BarState.Off)
+              .width('100%')
+            }
+            .width('100%')
+            .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+            .backgroundColor(this.codeBg)
+            .border({ width: 1, color: this.codeBorder, radius: 8 })
+          } else if (block.kind === 'heading') {
+            this.renderRuns(block.runs, this.headingFontSize(block.level), true)
+          } else if (block.kind === 'quote') {
+            Row({ space: 8 }) {
+              Column()
+                .width(3)
+                .backgroundColor(this.quoteBorder)
+                .borderRadius(2)
+              Column() {
+                this.renderRuns(block.runs, this.baseFontSize, false)
+              }
+              .layoutWeight(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
+          } else if (block.kind === 'list') {
+            Row({ space: 6 }) {
+              Text(block.marker)
+                .fontSize(this.baseFontSize)
+                .lineHeight(this.baseLineHeight)
+                .fontColor(this.mutedColor)
+              Column() {
+                this.renderRuns(block.runs, this.baseFontSize, false)
+              }
+              .layoutWeight(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
+          } else if (block.kind === 'hr') {
+            Divider().color(this.codeBorder).width('100%')
+          } else {
+            this.renderRuns(block.runs, this.baseFontSize, false)
+          }
+        })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+    }
+  }
+}
+
+@Builder
+export function buildOriginalEnrichedMarkdownView(ctx: ComponentBuilderContext): void {
+  OriginalEnrichedMarkdownView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+}

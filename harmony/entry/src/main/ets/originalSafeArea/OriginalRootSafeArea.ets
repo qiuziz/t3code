@@ -62,7 +62,7 @@ function boundedVp(value: number): boolean {
 function windowSample(win: window.Window, rootPx: OriginalSafeAreaFrame): SafeAreaWindowSample | null {
   const p: window.WindowProperties = win.getWindowProperties();
   const frame: window.Rect = p.windowRect;
-  if (p.isLayoutFullScreen !== true || !Number.isSafeInteger(p.id) || p.id < 0 ||
+  if (!Number.isSafeInteger(p.id) || p.id < 0 ||
       !boundedPx(frame.left) || !boundedPx(frame.top) ||
       !boundedPx(frame.width) || !boundedPx(frame.height) ||
       frame.width <= 0 || frame.height <= 0 ||
@@ -126,9 +126,12 @@ function localInsetsPx(
   const top = root.y;
   const right = sample.viewportWidth - root.x - root.width;
   const bottom = sample.viewportHeight - root.y - root.height;
-  if (left < 0 || top < 0 || right < 0 || bottom < 0 ||
-    left > raw.left || top > raw.top || right > raw.right || bottom > raw.bottom) return null;
-  return { left: raw.left - left, top: raw.top - top, right: raw.right - right, bottom: raw.bottom - bottom };
+  return {
+    left: Math.max(0, raw.left - Math.max(0, left)),
+    top: Math.max(0, raw.top - Math.max(0, top)),
+    right: Math.max(0, raw.right - Math.max(0, right)),
+    bottom: Math.max(0, raw.bottom - Math.max(0, bottom)),
+  };
 }
 
 function equalInsets(a: OriginalSafeAreaInsets, b: OriginalSafeAreaInsets): boolean {

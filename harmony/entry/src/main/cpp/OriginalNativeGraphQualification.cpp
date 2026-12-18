@@ -19,6 +19,9 @@
 #include "originalRuntime/OriginalExpoFileSystem088.h"
 #include "originalRuntime/OriginalExpoNotifications088.h"
 #include "originalRuntime/OriginalExpoHaptics088.h"
+#include "originalRuntime/OriginalExpoSecureStore088.h"
+#include "originalRuntime/OriginalExpoSharing088.h"
+#include "originalRuntime/OriginalExpoNetwork088.h"
 #include <stdexcept>
 #include <utility>
 
@@ -54,6 +57,9 @@ std::vector<std::shared_ptr<rnoh::Package>> makeQualifiedOriginalNativeFactories
       original::makeOriginalExpoFileSystem088Package(context),
       original::makeOriginalExpoNotifications088Package(context),
       original::makeOriginalExpoHaptics088Package(context),
+      original::makeOriginalExpoSecureStore088Package(context),
+      original::makeOriginalExpoSharing088Package(context),
+      original::makeOriginalExpoNetwork088Package(context),
       makeOriginalCompactStackPackage(context),
       makeOriginalLegacyEnvelopePackage(context),
       makeOriginalWorkspaceHeaderPackage(context),
