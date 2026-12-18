@@ -1,11 +1,56 @@
 import {
   ComponentBuilderContext,
+  Descriptor,
   RNComponentContext,
   RNOHPackage,
   RNViewBase,
 } from '@rnoh/react-native-openharmony';
 
 const RNS_SCREEN_CONTENT_WRAPPER_NAME: string = 'RNSScreenContentWrapper';
+const T3_COMPOSER_EDITOR_NAME: string = 'ViewManagerAdapter_T3ComposerEditor';
+
+interface ComposerRawProps {
+  controlledDocumentJson?: string;
+  themeJson?: string;
+  placeholder?: string;
+  fontSize?: number;
+  lineHeight?: number;
+  editable?: boolean;
+  readOnly?: boolean;
+  enterBehavior?: string;
+  maxInputChars?: number;
+}
+
+interface ComposerControlledDoc {
+  value?: string;
+  eventCount?: number;
+}
+
+interface ComposerTheme {
+  text?: string;
+  placeholder?: string;
+  tint?: string;
+}
+
+interface ComposerSelectionPayload {
+  start: number;
+  end: number;
+}
+
+interface ComposerChangePayload {
+  eventCount: number;
+  value: string;
+  selection: ComposerSelectionPayload;
+}
+
+interface ComposerSizePayload {
+  width: number;
+  height: number;
+}
+
+interface ComposerSubmitPayload {
+  alternate: boolean;
+}
 
 @Component
 struct OriginalPassthroughView {
@@ -19,10 +64,166 @@ struct OriginalPassthroughView {
   }
 }
 
+@Component
+struct OriginalComposerEditorView {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  @State private textValue: string = '';
+  @State private placeholderText: string = '';
+  @State private textColor: string = '#E5E7EB';
+  @State private placeholderColor: string = '#9CA3AF';
+  @State private caretColor: string = '#D9468F';
+  @State private fontSizeVp: number = 16;
+  @State private isEditable: boolean = true;
+  @State private maxChars: number = 100000;
+  private eventCount: number = 0;
+  private syncingFromProps: boolean = false;
+  private controller: TextAreaController = new TextAreaController();
+  private unregisterDescriptor?: () => void;
+  private unregisterCommand?: () => void;
+
+  private applyDescriptor(desc: Descriptor | undefined): void {
+    if (!desc || !desc.rawProps) {
+      return;
+    }
+    const raw: ComposerRawProps = desc.rawProps as ComposerRawProps;
+    if (typeof raw.placeholder === 'string') {
+      this.placeholderText = raw.placeholder;
+    }
+    if (typeof raw.fontSize === 'number' && raw.fontSize > 8 && raw.fontSize < 64) {
+      this.fontSizeVp = raw.fontSize;
+    }
+    if (typeof raw.maxInputChars === 'number' && raw.maxInputChars > 0) {
+      this.maxChars = raw.maxInputChars;
+    }
+    const editableProp: boolean = raw.editable !== false;
+    const readOnlyProp: boolean = raw.readOnly === true;
+    this.isEditable = editableProp && !readOnlyProp;
+
+    if (typeof raw.themeJson === 'string' && raw.themeJson.length > 0) {
+      try {
+        const theme: ComposerTheme = JSON.parse(raw.themeJson) as ComposerTheme;
+        if (typeof theme.text === 'string' && theme.text.length > 0) {
+          this.textColor = theme.text;
+        }
+        if (typeof theme.placeholder === 'string' && theme.placeholder.length > 0) {
+          this.placeholderColor = theme.placeholder;
+        }
+        if (typeof theme.tint === 'string' && theme.tint.length > 0) {
+          this.caretColor = theme.tint;
+        }
+      } catch (_e) {
+      }
+    }
+
+    if (typeof raw.controlledDocumentJson === 'string' && raw.controlledDocumentJson.length > 0) {
+      try {
+        const doc: ComposerControlledDoc = JSON.parse(raw.controlledDocumentJson) as ComposerControlledDoc;
+        const incomingCount: number = typeof doc.eventCount === 'number' ? doc.eventCount : 0;
+        if (typeof doc.value === 'string' && incomingCount >= this.eventCount && doc.value !== this.textValue) {
+          this.syncingFromProps = true;
+          this.textValue = doc.value;
+          this.syncingFromProps = false;
+        }
+      } catch (_e) {
+      }
+    }
+  }
+
+  aboutToAppear(): void {
+    this.applyDescriptor(this.ctx.descriptorRegistry.getDescriptor(this.tag));
+    this.unregisterDescriptor = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(
+      this.tag,
+      (newDescriptor: Descriptor) => {
+        this.applyDescriptor(newDescriptor);
+      }
+    );
+    this.unregisterCommand = this.ctx.componentCommandReceiver.registerCommandCallback(
+      this.tag,
+      (commandName: string, args: Object[]) => {
+        if (commandName === 'blur') {
+          this.controller.stopEditing();
+        } else if (commandName === 'setSelection' && args.length >= 2) {
+          const start: number = Number(args[0]) || 0;
+          const end: number = Number(args[1]) || start;
+          try {
+            this.controller.setTextSelection(start, end);
+          } catch (_e) {
+          }
+        }
+      }
+    );
+  }
+
+  aboutToDisappear(): void {
+    if (this.unregisterDescriptor) {
+      this.unregisterDescriptor();
+      this.unregisterDescriptor = undefined;
+    }
+    if (this.unregisterCommand) {
+      this.unregisterCommand();
+      this.unregisterCommand = undefined;
+    }
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      TextArea({
+        text: this.textValue,
+        placeholder: this.placeholderText,
+        controller: this.controller,
+      })
+        .width('100%')
+        .height('100%')
+        .backgroundColor(Color.Transparent)
+        .fontColor(this.textColor)
+        .placeholderColor(this.placeholderColor)
+        .caretColor(this.caretColor)
+        .fontSize(this.fontSizeVp)
+        .maxLength(this.maxChars)
+        .enabled(this.isEditable)
+        .padding({ left: 0, right: 0, top: 2, bottom: 2 })
+        .onChange((value: string) => {
+          if (this.syncingFromProps || value === this.textValue) {
+            return;
+          }
+          this.textValue = value;
+          this.eventCount += 1;
+          const payload: ComposerChangePayload = {
+            eventCount: this.eventCount,
+            value: value,
+            selection: { start: value.length, end: value.length },
+          };
+          this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerChange', payload);
+        })
+        .onFocus(() => {
+          this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerFocus', new Object());
+        })
+        .onBlur(() => {
+          this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerBlur', new Object());
+        })
+        .onSubmit((_enterKey: EnterKeyType) => {
+          const payload: ComposerSubmitPayload = { alternate: false };
+          this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerSubmit', payload);
+        })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const w: number = Number(newArea.width) || 0;
+          const h: number = Number(newArea.height) || 0;
+          if (w > 0 && h > 0) {
+            const payload: ComposerSizePayload = { width: w, height: h };
+            this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerContentSizeChange', payload);
+          }
+        })
+    }
+  }
+}
+
 @Builder
 function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
   if (ctx.componentName === RNS_SCREEN_CONTENT_WRAPPER_NAME) {
     OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === T3_COMPOSER_EDITOR_NAME) {
+    OriginalComposerEditorView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
 }
 
@@ -30,6 +231,7 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
   override createWrappedCustomRNComponentBuilderByComponentNameMap(): Map<string, WrappedBuilder<[ComponentBuilderContext]>> {
     const map: Map<string, WrappedBuilder<[ComponentBuilderContext]>> = new Map();
     map.set(RNS_SCREEN_CONTENT_WRAPPER_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(T3_COMPOSER_EDITOR_NAME, wrapBuilder(buildOriginalPassthroughView));
     return map;
   }
 }
