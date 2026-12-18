@@ -1,3 +1,4 @@
+import { IosTheme } from '../pages/components/IosTheme';
 import { ComponentBuilderContext, Descriptor, RNComponentContext, RNOHPackage, RNViewBase } from '@rnoh/react-native-openharmony';
 import { Content } from '@ohos.arkui.node';
 import { RNSSplitHost } from './generated/components/RNSSplitHost';
@@ -387,7 +388,7 @@ struct OriginalWorkspaceSplitHost {
           .maxSideBarWidth(this.requestedBarWidth())
           .minContentWidth(this.wanted.mode === 'oneBesideSecondary' ? this.wanted.secondaryWidth : 0)
           .autoHide(false)
-          .divider(this.wanted.mode === 'oneBesideSecondary' ? { strokeWidth: 0.5, color: '#1F808080', startMargin: 0, endMargin: 0 } : null)
+          .divider(this.wanted.mode === 'oneBesideSecondary' ? { strokeWidth: 0.5, color: IosTheme.isDark ? '#26FFFFFF' : '#1A000000', startMargin: 0, endMargin: 0 } : null)
           .onChange((visible: boolean): void => { this.sidebarShown(visible); })
           .width('100%')
           .height('100%')

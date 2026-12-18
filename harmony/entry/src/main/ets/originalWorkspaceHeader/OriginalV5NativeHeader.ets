@@ -44,8 +44,19 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
   if (key.includes('xmark') || label.includes('close') || label.includes('关闭')) return $r('sys.symbol.xmark');
   if (key.includes('arrow.clockwise') || label.includes('refresh')) return $r('sys.symbol.arrow_clockwise');
   if (key.includes('checkmark') || label.includes('done')) return $r('sys.symbol.checkmark');
-  if (key.includes('line.3.horizontal') || label.includes('filter')) return $r('sys.symbol.dot_grid_1x2');
+  if (key.includes('line.3.horizontal') || key.includes('slider.horizontal') || label.includes('filter')) return $r('sys.symbol.line_3_horizontal');
+  if (key.includes('keyboard') || key.includes('chevron.down')) return $r('sys.symbol.chevron_down');
   if (key.includes('chevron.left') || label.includes('back')) return $r('sys.symbol.chevron_left');
+  if (key.includes('chevron.right')) return $r('sys.symbol.chevron_right');
+  if (key.includes('square.and.arrow.up') || label.includes('share')) return $r('sys.symbol.share');
+  if (key.includes('pin')) return $r('sys.symbol.pin');
+  if (key.includes('archive')) return $r('sys.symbol.archivebox');
+  if (key.includes('bell')) return $r('sys.symbol.bell');
+  if (key.includes('link')) return $r('sys.symbol.link');
+  if (key.includes('doc.on.doc') || label.includes('copy')) return $r('sys.symbol.doc_filled_on_doc');
+  if (key.includes('folder')) return $r('sys.symbol.folder');
+  if (key.includes('clock')) return $r('sys.symbol.clock');
+  if (key.includes('info')) return $r('sys.symbol.info_circle');
   if (key.includes('doc') || label.includes('file')) return $r('sys.symbol.doc_text');
   return undefined;
 }
@@ -82,12 +93,12 @@ class HeaderShape {
   public tint: string = '#FF171717';
   public title: string = '';
   public subtitle: string = '';
-  public titleSize: number = 18;
+  public titleSize: number = 17;
   public titleFamily: string = '';
-  public fontWeight: FontWeight = FontWeight.Medium;
+  public fontWeight: FontWeight = FontWeight.Bold;
   public subtitleSize: number = 12;
   public titleColor: string = '#FF171717';
-  public subtitleColor: string = '#FF555555';
+  public subtitleColor: string = '#FF6E6E73';
   public background: string = '#00000000';
   public leading: HeaderSlot[] = [];
   public trailing: HeaderSlot[] = [];
@@ -397,9 +408,13 @@ export struct OriginalV5NativeHeader {
                   .onClick((): void => { this.press(slot.tag); })
                 }.width(slot.width).height(CONTROL_VP)
               } else {
-                Button(slot.title)
-                  .height(CONTROL_VP).fontSize(13)
-                  .fontColor(this.header.tint).backgroundColor(Color.Transparent)
+                Button(slot.title, { type: ButtonType.Capsule, stateEffect: true })
+                  .height(36).fontSize(15).fontWeight(FontWeight.Medium)
+                  .padding({ left: 14, right: 14 })
+                  .fontColor(this.header.tint)
+                  .backgroundColor(this.headerPillBg())
+                  .border({ width: 1, color: this.headerPillBorder() })
+                  .shadow({ radius: 10, color: this.headerPillShadow(), offsetX: 0, offsetY: 2 })
                   .enabled(!slot.disabled).accessibilityText(slot.title)
                   .onClick((): void => { this.press(slot.tag); })
               }
