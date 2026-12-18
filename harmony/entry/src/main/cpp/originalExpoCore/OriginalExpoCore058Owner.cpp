@@ -161,6 +161,15 @@ jsi::Value resolveNativeExpoViewConfig(
          "accessibilityLabel", "accessibilityState", "pointerEvents", "testID"},
         {});
   }
+  if (moduleName == "T3NativeControls" && viewName == "SegmentedControl") {
+    return makeExpoViewConfig(
+        rt,
+        {"values", "options", "segments", "selectedIndex", "enabled", "disabled",
+         "tintColor", "appearance", "accessible", "pointerEvents", "testID"},
+        {{"topChange", "onChange"},
+         {"topSelectionChange", "onSelectionChange"},
+         {"topValueChange", "onValueChange"}});
+  }
   if (moduleName == "ExpoPasteInput" && (viewName.empty() || viewName == "ExpoPasteInput")) {
     return makeExpoViewConfig(
         rt,

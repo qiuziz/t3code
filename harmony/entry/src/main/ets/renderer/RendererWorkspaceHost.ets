@@ -109,6 +109,7 @@ export class RendererWorkspaceHost {
       if (!this.attachOriginalShell(store, socket, env, api)) { throw new Error('Original renderer shell source unavailable'); }
       await store.start(true); // shell only; never opens/visits a thread
       if (!this.active() || this.socket !== socket || this.store !== store) { return; }
+      void store.loadMachineKind();
       this.status = 'connected';
     } catch (_caught) {
       if (!this.active() || this.socket !== socket) { return; }
@@ -235,7 +236,8 @@ export class RendererWorkspaceHost {
 
   originalShellBinding(): string {
     const lease = this.readOriginalShellLease();
-    return lease === null ? '' : this.originalShellTap?.binding(lease) ?? '';
+    const label: string = this.store !== null ? this.store.environmentLabel().trim() : '';
+    return lease === null ? '' : this.originalShellTap?.binding(lease, label) ?? '';
   }
 
   readOriginalShell(environmentId: string, generation: number): string {

@@ -9,7 +9,7 @@ import { measureOriginalOwnedPageViewport } from '../originalSafeArea/fabric/Ori
 
 const LOG_DOMAIN: number = 0x3201;
 const LOG_TAG: string = 'T3OriginalRN';
-const STARTUP_TIMEOUT_MS: number = 20000;
+const STARTUP_TIMEOUT_MS: number = 35000;
 const PAGE_VIEWPORT_ID: string = 't3-original-owned-page-viewport';
 
 class OriginalRootWindowEffects implements RendererRootEffects {

@@ -27,6 +27,7 @@ interface RendererShellBinding {
   thread: boolean;
   history: boolean;
   snapshotSequence: number;
+  label?: string;
 }
 interface RendererShellReply {
   environmentId: string;
@@ -125,10 +126,14 @@ export class RendererRawShellTap {
     }
   }
 
-  binding(lease: RendererRawShellLease): string {
+  binding(lease: RendererRawShellLease, environmentLabel: string = ''): string {
     if (lease !== this.lease) { return ''; }
+    const cleanLabel: string = environmentLabel.trim();
     const binding: RendererShellBinding = { environmentId: lease.environmentId, generation: lease.generation,
       shell: true, thread: true, history: true, snapshotSequence: this.snapshotSequence };
+    if (cleanLabel.length > 0 && cleanLabel.length <= 120 && cleanLabel.indexOf('://') < 0) {
+      binding.label = cleanLabel;
+    }
     return JSON.stringify(binding);
   }
 

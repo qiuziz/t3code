@@ -1,4 +1,5 @@
 import { ENRICHED_MARKDOWN_NAME, ENRICHED_MARKDOWN_TEXT_NAME, buildOriginalEnrichedMarkdownView } from './OriginalEnrichedMarkdown';
+import { OriginalSvgView, RNSVG_SVG_VIEW_NAME, RNSVG_SVG_VIEW_ANDROID_NAME } from './OriginalSvgView';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { common } from '@kit.AbilityKit';
 import {
@@ -825,6 +826,8 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
     OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === EXPO_CAMERA_VIEW_NAME) {
     OriginalExpoCameraView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === RNSVG_SVG_VIEW_NAME || ctx.componentName === RNSVG_SVG_VIEW_ANDROID_NAME) {
+    OriginalSvgView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
 }
 
@@ -844,6 +847,8 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
     map.set(T3_TERMINAL_SURFACE_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(T3_REVIEW_DIFF_SURFACE_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(EXPO_CAMERA_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(RNSVG_SVG_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(RNSVG_SVG_VIEW_ANDROID_NAME, wrapBuilder(buildOriginalPassthroughView));
     return map;
   }
 }

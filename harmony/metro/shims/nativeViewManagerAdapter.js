@@ -39,6 +39,7 @@ function installHarmonyComposerCommands(NativeComponent, moduleName) {
     if (typeof proto.blur !== 'function') proto.blur = function () { return send(this, 'blur', []); };
     if (typeof proto.focus !== 'function') proto.focus = function () { return send(this, 'focus', []); };
     if (typeof proto.setSelection !== 'function') proto.setSelection = function (start, end) { return send(this, 'setSelection', [start, end]); };
+    if (typeof proto.readState !== 'function') proto.readState = function () { return Promise.resolve({ text: '', selectionStart: 0, selectionEnd: 0 }); };
 }
 
 /**
@@ -187,7 +188,6 @@ function installHarmonyComposerCommands(NativeComponent, moduleName) {
             // Assign native view functions to the component prototype, so they can be accessed from the ref.
             Object.assign(NativeComponent.prototype, nativeViewPrototype);
         }
-        installHarmonyComposerCommands(NativeComponent, moduleName);
     } catch  {
     // `requireNativeModule` may throw an error when the native module cannot be found.
     // In some tests we don't mock the entire modules, but we do want to mock native views. For now,
@@ -195,6 +195,7 @@ function installHarmonyComposerCommands(NativeComponent, moduleName) {
     // let's just gracefully skip assigning the prototype functions.
     // See: https://github.com/expo/expo/blob/main/packages/expo-modules-core/src/__tests__/NativeViewManagerAdapter-test.native.tsx
     }
+    installHarmonyComposerCommands(NativeComponent, moduleName);
     return NativeComponent;
 }
 
