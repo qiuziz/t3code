@@ -58,8 +58,9 @@ class HeaderSlot {
   public disabled: boolean;
   public height: number;
   public iconName: string;
+  public originX: number;
   public content?: Content;
-  constructor(row: HeaderRowInput, mode: string, width: number, content?: Content, iconName: string = '') {
+  constructor(row: HeaderRowInput, mode: string, width: number, content?: Content, iconName: string = '', originX: number = 0) {
     this.tag = row.tag;
     this.mode = mode;
     this.title = row.title;
@@ -67,6 +68,7 @@ class HeaderSlot {
     this.disabled = row.disabled;
     this.height = row.actualHeight;
     this.iconName = iconName;
+    this.originX = originX;
     this.content = content;
   }
 }
@@ -270,14 +272,19 @@ export struct OriginalV5NativeHeader {
           content = this.ctx.getContentForTag(tag);
           if (content === undefined) { pending = true; continue; }
         }
-        const width = mode === 'react' ? input.actualWidth :
-          (mode === 'fixed' ? Math.min(128, input.spacerWidth) : (mode === 'flexible' ? 0 : CONTROL_VP));
         let iconName = '';
+        let originX = 0;
         if (child.type === RNSStackHeaderItemIOS.NAME) {
           const itemDesc = reg.getDescriptor<RNSStackHeaderItemIOS.Descriptor>(tag);
           iconName = extractIconName(itemDesc.rawProps.icon as Object | undefined);
+          const ox = itemDesc.layoutMetrics.frame.origin.x;
+          if (Number.isFinite(ox)) originX = ox;
         }
-        const slot = new HeaderSlot(input, mode, width, content, iconName);
+        const buttonWidth = headerButtonSymbol(iconName, input.title) !== undefined ? CONTROL_VP :
+          Math.max(CONTROL_VP, Math.min(180, Math.ceil(input.title.trim().length * 9 + 24)));
+        const width = mode === 'react' ? input.actualWidth :
+          (mode === 'fixed' ? Math.min(128, input.spacerWidth) : (mode === 'flexible' ? 0 : buttonWidth));
+        const slot = new HeaderSlot(input, mode, width, content, iconName, originX);
         switch (input.placement) {
           case 'leading': shape.leading.push(slot); break;
           case 'trailing': shape.trailing.push(slot); break;
@@ -342,11 +349,13 @@ export struct OriginalV5NativeHeader {
   @Builder
   private reactContent(slot: HeaderSlot, cap: number, heightCap: number): void {
     if (slot.content !== undefined && cap > 0) {
-      Stack() {
+      Stack({ alignContent: Alignment.Start }) {
         RNViewBase({ ctx: this.ctx, tag: slot.tag }) {
           ContentSlot(slot.content)
         }
-      }.width(Math.min(slot.width, cap)).height(Math.min(slot.height, heightCap)).clip(true)
+      }
+      .width(cap).height(Math.min(slot.height, heightCap))
+      .offset({ x: slot.originX < 0 ? -slot.originX : 0, y: 0 })
     }
   }
 
