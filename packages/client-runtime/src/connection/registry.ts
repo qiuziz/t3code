@@ -395,9 +395,67 @@ export const make = Effect.gen(function* () {
       ),
   );
 
+  const harmonyNativeSupervisors = new Map<string, { generation: number; supervisor: EnvironmentSupervisor.EnvironmentSupervisor['Service'] }>();
+  const readHarmonyNativeLease = (environmentId: string) => {
+    try {
+      const g = globalThis as { __t3HarmonyOriginalWorkspaceNative?: () => { originalShellBinding?: () => string; invokeOriginalRpc?: (env: string, method: string, payload: string) => Promise<string> } | null };
+      const host = typeof g.__t3HarmonyOriginalWorkspaceNative === "function" ? g.__t3HarmonyOriginalWorkspaceNative() : null;
+      if (!host || typeof host.originalShellBinding !== "function" || typeof host.invokeOriginalRpc !== "function") return null;
+      const raw = host.originalShellBinding();
+      if (typeof raw !== "string" || raw.length === 0) return null;
+      const parsed = JSON.parse(raw) as { environmentId?: string; shell?: boolean; generation?: number } | null;
+      if (!parsed || parsed.environmentId !== environmentId || parsed.shell !== true) return null;
+      return { host, generation: parsed.generation || 1 };
+    } catch {
+      return null;
+    }
+  };
+  const acquireHarmonyNativeSupervisor = Effect.fn("EnvironmentRegistry.acquireHarmonyNativeSupervisor")(function* (environmentId: EnvironmentId) {
+    const bound = readHarmonyNativeLease(environmentId);
+    if (bound === null) return null;
+    const cached = harmonyNativeSupervisors.get(environmentId);
+    if (cached !== undefined && cached.generation === bound.generation) return cached.supervisor;
+    const callNativeRpc = (tag: string, input: unknown) => Effect.tryPromise({
+      try: () => Promise.resolve(bound.host.invokeOriginalRpc!(environmentId, String(tag), JSON.stringify(input === undefined ? {} : input))).then((raw) => {
+        if (typeof raw !== "string" || raw.length === 0) throw new Error("native-rpc-empty");
+        const parsed = JSON.parse(raw) as { ok?: boolean; error?: string; value?: unknown } | null;
+        if (!parsed || parsed.ok !== true) throw new Error(parsed && typeof parsed.error === "string" ? parsed.error : "native-rpc-failed");
+        const g = globalThis as { __t3HarmonyOnDispatchSuccess?: (env: string, input: unknown) => void };
+        if (String(tag) === "orchestration.dispatchCommand" && typeof g.__t3HarmonyOnDispatchSuccess === "function") {
+          try { g.__t3HarmonyOnDispatchSuccess(environmentId, input); } catch {}
+        }
+        return parsed.value;
+      }),
+      catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+    });
+    const clientProxy = new Proxy({}, {
+      get: (_target, prop) => {
+        if (typeof prop !== "string") return undefined;
+        if (prop.indexOf("subscribe") !== -1 || prop.indexOf("Stream") !== -1) return () => Stream.empty;
+        return (input: unknown) => callNativeRpc(prop, input);
+      },
+    });
+    let cachedConfig: unknown = null;
+    const initialConfig = Effect.suspend(() => {
+      if (cachedConfig !== null) return Effect.succeed(cachedConfig);
+      return callNativeRpc("server.getConfig", {}).pipe(Effect.tap((cfg) => Effect.sync(() => { cachedConfig = cfg; })), Effect.orElseSucceed(() => ({ environment: { capabilities: {} } })));
+    });
+    const nativeSession = { client: clientProxy, initialConfig, subscribeServerConfig: () => Stream.fromEffect(initialConfig) };
+    const sessionRef = yield* SubscriptionRef.make(Option.some(nativeSession));
+    const openingSessionRef = yield* SubscriptionRef.make(Option.some(nativeSession));
+    const stateRef = yield* SubscriptionRef.make({ phase: "connected", generation: bound.generation, lastFailure: null });
+    const supervisor = { target: { environmentId, label: environmentId, connectionId: "native-rpc:" + bound.generation }, session: sessionRef, openingSession: openingSessionRef, state: stateRef } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+    harmonyNativeSupervisors.set(environmentId, { generation: bound.generation, supervisor });
+    return supervisor;
+  });
   const acquireSupervisor = Effect.fn("EnvironmentRegistry.acquireSupervisor")(function* (
     environmentId: EnvironmentId,
   ) {
+    const currentEntries = yield* SubscriptionRef.get(entries);
+    if (!currentEntries.has(environmentId)) {
+      const nativeSup = yield* acquireHarmonyNativeSupervisor(environmentId);
+      if (nativeSup !== null) return nativeSup;
+    }
     return yield* withLeaseLock(
       environmentId,
       Effect.gen(function* () {

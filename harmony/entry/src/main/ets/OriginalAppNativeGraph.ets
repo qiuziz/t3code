@@ -23,6 +23,21 @@ import { createOriginalExpoPublicMetadataModule } from './originalRuntime/Origin
 import { createOriginalGtLocaleModule } from './originalRuntime/OriginalGtLocaleModule';
 import { createOriginalFileCollationModule } from './originalRuntime/OriginalFileCollationModule';
 import { createOriginalExpoClipboardModule } from './originalRuntime/OriginalExpoClipboardModule';
+import { createOriginalShareModule } from './originalRuntime/OriginalShareModule';
+import { createOriginalExpoImagePickerModule } from './originalRuntime/OriginalExpoImagePickerModule';
+import { createOriginalExpoDocumentPickerModule } from './originalRuntime/OriginalExpoDocumentPickerModule';
+import { createOriginalExpoFileSystemModule } from './originalRuntime/OriginalExpoFileSystemModule';
+import { createOriginalExpoNotificationsModule } from './originalRuntime/OriginalExpoNotificationsModule';
+import { createOriginalExpoHapticsModule } from './originalRuntime/OriginalExpoHapticsModule';
+import { createOriginalExpoSecureStoreModule } from './originalRuntime/OriginalExpoSecureStoreModule';
+import { createOriginalExpoSharingModule } from './originalRuntime/OriginalExpoSharingModule';
+import { createOriginalExpoNetworkModule } from './originalRuntime/OriginalExpoNetworkModule';
+import { createOriginalExpoCameraModule } from './originalRuntime/OriginalExpoCameraModule';
+import { createOriginalExpoAudioModule } from './originalRuntime/OriginalExpoAudioModule';
+import {
+  createOriginalExpoGlassEffectModule,
+  createOriginalT3VoiceTranscriptionModule,
+} from './originalRuntime/OriginalExpoGlassAndVoiceModule';
 
 class OriginalOwnedRuntimePackage extends RNOHPackage {
   getUITurboModuleFactoryByNameMap(): Map<string, (context: UITurboModuleContext) => UITurboModule | null> {
@@ -33,6 +48,19 @@ class OriginalOwnedRuntimePackage extends RNOHPackage {
       ['GtReactNative', createOriginalGtLocaleModule],
       ['T3OriginalFileCollation', createOriginalFileCollationModule],
       ['ExpoClipboard', createOriginalExpoClipboardModule],
+      ['ShareModule', createOriginalShareModule],
+      ['ExponentImagePicker', createOriginalExpoImagePickerModule],
+      ['ExpoDocumentPicker', createOriginalExpoDocumentPickerModule],
+      ['ExpoFileSystem', createOriginalExpoFileSystemModule],
+      ['ExpoNotifications', createOriginalExpoNotificationsModule],
+      ['ExpoHaptics', createOriginalExpoHapticsModule],
+      ['ExpoSecureStore', createOriginalExpoSecureStoreModule],
+      ['ExpoSharing', createOriginalExpoSharingModule],
+      ['ExpoNetwork', createOriginalExpoNetworkModule],
+      ['ExpoCamera', createOriginalExpoCameraModule],
+      ['ExpoGlassEffect', createOriginalExpoGlassEffectModule],
+      ['T3VoiceTranscription', createOriginalT3VoiceTranscriptionModule],
+      ['ExpoAudio', createOriginalExpoAudioModule],
     ]);
   }
 }

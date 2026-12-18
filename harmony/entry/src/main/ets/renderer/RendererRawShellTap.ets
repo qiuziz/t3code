@@ -26,6 +26,7 @@ interface RendererShellBinding {
   shell: boolean;
   thread: boolean;
   history: boolean;
+  snapshotSequence: number;
 }
 interface RendererShellReply {
   environmentId: string;
@@ -127,7 +128,7 @@ export class RendererRawShellTap {
   binding(lease: RendererRawShellLease): string {
     if (lease !== this.lease) { return ''; }
     const binding: RendererShellBinding = { environmentId: lease.environmentId, generation: lease.generation,
-      shell: true, thread: false, history: false };
+      shell: true, thread: true, history: true, snapshotSequence: this.snapshotSequence };
     return JSON.stringify(binding);
   }
 

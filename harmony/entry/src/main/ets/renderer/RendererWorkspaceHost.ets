@@ -14,6 +14,12 @@ import { RendererRawShellLease, RendererRawShellTap } from './RendererRawShellTa
 import { HarmonyRendererShellRcp, RendererVerifiedShellReceipt, rendererStrictShellTarget } from './HarmonyRendererShellRcp';
 import { buildRendererWorkspace, encodeLoadedPage, rendererSafeId } from './RendererWorkspaceView';
 
+interface OriginalRpcEnvelope {
+  ok: boolean;
+  result?: Object | null;
+  error?: string;
+}
+
 export class RendererWorkspaceHost {
   private readonly scope: RendererWindowScope;
   private readonly http: T3HttpClient = T3HttpClient.create();
@@ -31,6 +37,10 @@ export class RendererWorkspaceHost {
   private status: string = 'loading';
   private readonly originalShellTap: RendererRawShellTap | null;
   private originalShellLease: RendererRawShellLease | null = null;
+  private shellRefreshTimer: number | undefined = undefined;
+  private shellRefreshInFlight: boolean = false;
+  private shellRefreshPending: boolean = false;
+  private reconnectTimer: number | undefined = undefined;
 
   constructor(scope: RendererWindowScope, ctx: common.UIAbilityContext, originalShellEnabled: boolean = false) {
     this.scope = scope;
@@ -89,7 +99,7 @@ export class RendererWorkspaceHost {
       this.socket = null;
       keep?.close();
       this.status = 'offline';
-      // Avoid an unbounded restart/connection loop; user can continue with verified local cache.
+      this.scheduleReconnect(3000);
     });
     try {
       await socket.connect(); // issues only the normal, fresh same-owner socket ticket
@@ -130,9 +140,82 @@ export class RendererWorkspaceHost {
         return receipt.snapshot;
       },
       snapshotRequired: (): void => {
-        if (currentLease()) { this.releaseOriginalShell(); }
+        if (currentLease()) {
+          this.releaseOriginalShell();
+          this.scheduleReconnect(1200);
+        }
+      },
+      onShellUpdated: (): void => {
+        if (currentLease()) { this.scheduleShellRefresh(); }
       },
     });
+  }
+
+  private clearNativeTimers(): void {
+    if (this.shellRefreshTimer !== undefined) {
+      clearTimeout(this.shellRefreshTimer);
+      this.shellRefreshTimer = undefined;
+    }
+    if (this.reconnectTimer !== undefined) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    this.shellRefreshPending = false;
+  }
+
+  private scheduleShellRefresh(): void {
+    if (!this.active() || this.originalShellTap === null || this.originalShellLease === null) { return; }
+    if (this.shellRefreshInFlight) {
+      this.shellRefreshPending = true;
+      return;
+    }
+    if (this.shellRefreshTimer !== undefined) { return; }
+    this.shellRefreshTimer = setTimeout((): void => {
+      this.shellRefreshTimer = undefined;
+      void this.runShellRefresh();
+    }, 600);
+  }
+
+  private async runShellRefresh(): Promise<void> {
+    const tap = this.originalShellTap;
+    const lease = this.readOriginalShellLease();
+    const env = this.owner;
+    const api = this.api;
+    if (tap === null || lease === null || env === null || api === null || this.shellRefreshInFlight) { return; }
+    this.shellRefreshInFlight = true;
+    this.shellRefreshPending = false;
+    try {
+      const stillCurrent = (): boolean => this.readOriginalShellLease() === lease && this.owner === env && this.api === api;
+      const reader = new HarmonyRendererShellRcp();
+      const receipt: RendererVerifiedShellReceipt | null = await reader.read({
+        environmentId: env.environmentId,
+        pairedHttpBaseUrl: env.httpBaseUrl,
+        requestedUrl: api.shellSnapshotTarget(),
+        scheme: env.tokenType,
+        accessToken: env.accessToken,
+      }, stillCurrent);
+      if (receipt !== null && stillCurrent()) {
+        tap.offerVerifiedShell(lease, receipt);
+      }
+    } catch (_ignored) {
+    } finally {
+      this.shellRefreshInFlight = false;
+      if (this.shellRefreshPending && this.readOriginalShellLease() === lease) {
+        this.shellRefreshPending = false;
+        this.scheduleShellRefresh();
+      }
+    }
+  }
+
+  private scheduleReconnect(delayMs: number): void {
+    if (!this.active() || !this.firstFrameSeen || this.reconnectTimer !== undefined) { return; }
+    if (AppStorage.get<boolean>('t3AppForeground') === false) { return; }
+    this.reconnectTimer = setTimeout((): void => {
+      this.reconnectTimer = undefined;
+      if (!this.active() || this.socket !== null || AppStorage.get<boolean>('t3AppForeground') === false) { return; }
+      this.initiated = false;
+      void this.startNativeOwner();
+    }, delayMs);
   }
 
   private releaseOriginalShell(): void {
@@ -189,6 +272,49 @@ export class RendererWorkspaceHost {
     }
   }
 
+  async invokeOriginalRpc(environmentId: string, method: string, payloadJson: string): Promise<string> {
+    const lease = this.readOriginalShellLease();
+    const env = this.owner;
+    const socket = this.socket;
+    if (lease === null || env === null || socket === null ||
+      lease.environmentId !== environmentId ||
+      typeof method !== 'string' || !/^[A-Za-z][A-Za-z0-9._-]{1,80}$/.test(method) ||
+      typeof payloadJson !== 'string' || payloadJson.length > 2 * 1024 * 1024) {
+      const errResp: OriginalRpcEnvelope = { ok: false, error: 'native-rpc-unavailable' }; return JSON.stringify(errResp);
+    }
+    let payloadObj: object = new Object();
+    if (payloadJson.length > 0) {
+      try {
+        const parsed: Object = JSON.parse(payloadJson) as Object;
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          const errResp: OriginalRpcEnvelope = { ok: false, error: 'invalid-rpc-payload' }; return JSON.stringify(errResp);
+        }
+        payloadObj = parsed as object;
+      } catch (_parseErr) {
+        const errResp: OriginalRpcEnvelope = { ok: false, error: 'invalid-rpc-payload' }; return JSON.stringify(errResp);
+      }
+    }
+    try {
+      const value: object = await socket.client.request(method, payloadObj);
+      if (this.readOriginalShellLease() !== lease || this.owner !== env || this.socket !== socket) {
+        const errResp: OriginalRpcEnvelope = { ok: false, error: 'native-rpc-stale-lease' }; return JSON.stringify(errResp);
+      }
+      if (method === 'orchestration.dispatchCommand') {
+        this.scheduleShellRefresh();
+      }
+      const envelope: Record<string, Object> = { 'ok': true, 'value': value as Object };
+      const encoded: string = this.encodeOriginalNativeWire(envelope, env);
+      if (encoded.length === 0) {
+        const errResp: OriginalRpcEnvelope = { ok: false, error: 'native-rpc-redacted' }; return JSON.stringify(errResp);
+      }
+      return encoded;
+    } catch (caught) {
+      const msg: string = caught instanceof Error && typeof caught.message === 'string' && caught.message.length > 0
+        ? caught.message : 'native-rpc-failed';
+      const catchResp: OriginalRpcEnvelope = { ok: false, error: msg }; return JSON.stringify(catchResp);
+    }
+  }
+
   async readOriginalThreadHistory(environmentId: string, threadId: string, cursor: string): Promise<string> {
     const lease = this.readOriginalShellLease();
     const env = this.owner;
@@ -210,6 +336,7 @@ export class RendererWorkspaceHost {
   }
 
   private dropNativeConnection(): void {
+    this.clearNativeTimers();
     this.releaseOriginalShell();
     const store = this.store;
     const socket = this.socket;
@@ -221,7 +348,13 @@ export class RendererWorkspaceHost {
   }
 
   onForeground(backgroundMs: number): void {
-    if (this.active()) { this.socket?.resumeFromBackground(backgroundMs); }
+    if (!this.active()) { return; }
+    if (this.socket !== null) {
+      this.socket.resumeFromBackground(backgroundMs);
+      if (backgroundMs >= 2000) { this.scheduleShellRefresh(); }
+    } else if (this.firstFrameSeen && this.status === 'offline') {
+      this.scheduleReconnect(500);
+    }
   }
 
   snapshot(): string {

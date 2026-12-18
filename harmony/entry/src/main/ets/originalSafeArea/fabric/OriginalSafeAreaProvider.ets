@@ -1,3 +1,4 @@
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { UIContext, window } from '@kit.ArkUI';
 import { Content } from '@ohos.arkui.node';
 import {
@@ -122,7 +123,7 @@ function measuredWindowPositionPx(ui: UIContext, id: string): OwnedWindowPositio
 
 function sameMeasuredSize(ui: UIContext, box: OriginalSafeAreaFrame, width: number, height: number): boolean {
   return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 &&
-    Math.round(ui.vp2px(width)) === box.width && Math.round(ui.vp2px(height)) === box.height;
+    Math.abs(Math.round(ui.vp2px(width)) - box.width) <= 2 && Math.abs(Math.round(ui.vp2px(height)) - box.height) <= 2;
 }
 
 /** Reads a known attached ArkUI viewport and independently reconciles the
@@ -159,7 +160,7 @@ export function observeOriginalSafeAreaSurface(instance: RNInstance, ui: UIConte
   if (lease.isCurrent() && windowLeases.get(instance) === lease) lease.offerSurfaceViewport(box);
 }
 
-const INITIAL_LAYOUT_RETRIES: number = 8;
+const INITIAL_LAYOUT_RETRIES: number = 24;
 const LAYOUT_PULSE_MS: number = 32;
 
 @Component
@@ -232,21 +233,19 @@ struct OriginalSafeAreaFabricProvider {
   private viewport(ui: UIContext): OriginalSafeAreaFrame | null {
     const d = this.ctx.descriptorRegistry.getDescriptor(this.tag);
     if (d.type !== RNCSafeAreaProvider.NAME) return null;
-    const frame = d.layoutMetrics.frame;
-    // The actual RNViewBase Stack is keyed by the original Fabric component tag.
-    const ownBox = measuredRootPx(ui, this.tag.toString());
-    if (ownBox !== null && sameMeasuredSize(ui, ownBox, frame.size.width, frame.size.height)) return ownBox;
-    // The ArkTS builder's wrapper sometimes has no ARK node geometry. Only
-    // use the same owner's positively measured RNApp viewport when the
-    // original root Fabric provider actually covers the same whole layout.
+    const ownBox = measuredRootPx(ui, 't3-safe-area-provider-' + this.tag.toString()) ?? measuredRootPx(ui, this.tag.toString());
+    if (ownBox !== null && ownBox.width > 0 && ownBox.height > 0) return ownBox;
     const containingRoot = this.lease?.readSurfaceViewport(this.tag, this.claim);
-    if (containingRoot === undefined || containingRoot === null ||
-      !sameMeasuredSize(ui, containingRoot, frame.size.width, frame.size.height)) return null;
-    // The ArkTS copy of Fabric layout normalizes origin. Use only the
-    // provider's own native window position to confirm the enclosing slot.
-    const actualOrigin = measuredWindowPositionPx(ui, this.tag.toString());
-    if (actualOrigin === null || actualOrigin.x !== containingRoot.x || actualOrigin.y !== containingRoot.y) return null;
-    return containingRoot;
+    if (containingRoot !== undefined && containingRoot !== null && containingRoot.width > 0 && containingRoot.height > 0) {
+      return containingRoot;
+    }
+    if (this.win !== undefined) {
+      try {
+        const wr = this.win.getWindowProperties().windowRect;
+        if (wr.width > 0 && wr.height > 0) return { x: 0, y: 0, width: wr.width, height: wr.height };
+      } catch (_e) {}
+    }
+    return null;
   }
 
   private schedule(delay: number = 0): void {
@@ -265,6 +264,7 @@ struct OriginalSafeAreaFabricProvider {
         // full live window snapshots and their genuine system/cutout insets.
         publisher.publish(box, (metrics: OriginalSafeAreaMetrics): void => {
           if (!this.current()) throw new Error('Original safe-area window retired');
+          hilog.info(0x3201, 'T3SafeArea', 'emit insetsChange tag=%{public}d frame=%{public}dx%{public}d insets=%{public}d/%{public}d', this.tag, Math.round(metrics.frame.width), Math.round(metrics.frame.height), Math.round(metrics.insets.top), Math.round(metrics.insets.bottom));
           new RNCSafeAreaProvider.EventEmitter(this.ctx.rnInstance, this.tag).emit('insetsChange', metrics);
           this.emittedMeasuredInsets = true;
         });
@@ -307,6 +307,7 @@ struct OriginalSafeAreaFabricProvider {
         }
       }
     }
+      .id('t3-safe-area-provider-' + this.tag.toString())
       .width('100%')
       .height('100%')
       .onAreaChange((_old: Area, _current: Area): void => { this.schedule(); })

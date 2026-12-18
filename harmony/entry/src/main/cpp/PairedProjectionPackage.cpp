@@ -15,6 +15,13 @@ class UiProjectionModule final : public ArkTSTurboModule {
         ARK_METHOD_METADATA(readOriginalShell, 2),
         ARK_ASYNC_METHOD_METADATA(readOriginalThread, 2),
         ARK_ASYNC_METHOD_METADATA(readOriginalThreadHistory, 3),
+        ARK_ASYNC_METHOD_METADATA(invokeOriginalRpc, 3),
+        ARK_ASYNC_METHOD_METADATA(sqliteOpen, 1),
+        ARK_ASYNC_METHOD_METADATA(sqliteExec, 2),
+        ARK_ASYNC_METHOD_METADATA(sqliteRun, 3),
+        ARK_ASYNC_METHOD_METADATA(sqliteQuery, 3),
+        ARK_ASYNC_METHOD_METADATA(sqliteTransaction, 2),
+        ARK_ASYNC_METHOD_METADATA(sqliteClose, 1),
         ARK_ASYNC_METHOD_METADATA(restartInArkts, 0),
     };
   }

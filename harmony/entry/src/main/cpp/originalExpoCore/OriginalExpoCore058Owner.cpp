@@ -3,9 +3,11 @@
 #include "OriginalExpoCore058OwnerFactory.h"
 
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <utility>
 
@@ -14,6 +16,178 @@ namespace t3::harmony::original {
 namespace {
 
 using Id = expo::SharedObject::ObjectId;
+
+jsi::Object makeExpoViewConfig(
+    jsi::Runtime& rt,
+    std::initializer_list<const char*> validAttrs,
+    std::initializer_list<std::pair<const char*, const char*>> directEvents) {
+  jsi::Object cfg(rt);
+  jsi::Object attrs(rt);
+  for (const char* name : validAttrs) {
+    attrs.setProperty(rt, name, true);
+  }
+  jsi::Object events(rt);
+  for (const auto& pair : directEvents) {
+    jsi::Object reg(rt);
+    reg.setProperty(rt, "registrationName", jsi::String::createFromAscii(rt, pair.second));
+    events.setProperty(rt, pair.first, std::move(reg));
+    attrs.setProperty(rt, pair.second, true);
+  }
+  cfg.setProperty(rt, "validAttributes", std::move(attrs));
+  cfg.setProperty(rt, "directEventTypes", std::move(events));
+  return cfg;
+}
+
+jsi::Value resolveNativeExpoViewConfig(
+    jsi::Runtime& rt, const std::string& moduleName, const std::string& viewName) {
+  if (moduleName == "ExpoCamera") {
+    return makeExpoViewConfig(
+        rt,
+        {
+            "facing",
+            "active",
+            "flash",
+            "enableTorch",
+            "zoom",
+            "mode",
+            "mute",
+            "mirror",
+            "autofocus",
+            "barcodeScannerSettings",
+            "barcodeScannerEnabled",
+        },
+        {
+            {"topCameraReady", "onCameraReady"},
+            {"topMountError", "onMountError"},
+            {"topBarcodeScanned", "onBarcodeScanned"},
+            {"topPictureSaved", "onPictureSaved"},
+        });
+  }
+  if (moduleName == "T3TerminalSurface") {
+    return makeExpoViewConfig(
+        rt,
+        {
+            "terminalKey",
+            "initialBuffer",
+            "fontSize",
+            "focusRequest",
+            "readOnly",
+            "autoFocus",
+            "appearanceScheme",
+            "themeConfig",
+            "backgroundColor",
+            "foregroundColor",
+            "mutedForegroundColor",
+            "captureRequest",
+            "sharedGrid",
+        },
+        {{"topInput", "onInput"}, {"topResize", "onResize"}, {"topCapture", "onCapture"}, {"topPaste", "onPaste"}});
+  }
+  if (moduleName == "T3ReviewDiffSurface") {
+    return makeExpoViewConfig(
+        rt,
+        {
+            "contentInsetTop",
+            "contentInsetBottom",
+            "tokensResetKey",
+            "contentResetKey",
+            "collapsedFileIdsJson",
+            "viewedFileIdsJson",
+            "selectedRowIdsJson",
+            "collapsedCommentIdsJson",
+            "appearanceScheme",
+            "themeJson",
+            "styleJson",
+            "rowHeight",
+            "contentWidth",
+            "initialRowIndex",
+            "initialFileId",
+            "scrollEnabled",
+            "bounces",
+            "refreshEnabled",
+            "refreshing",
+        },
+        {
+            {"topDebug", "onDebug"},
+            {"topVisibleFileChange", "onVisibleFileChange"},
+            {"topToggleFile", "onToggleFile"},
+            {"topToggleViewedFile", "onToggleViewedFile"},
+            {"topPressLine", "onPressLine"},
+            {"topToggleComment", "onToggleComment"},
+            {"topPressNotice", "onPressNotice"},
+            {"topPullToRefresh", "onPullToRefresh"},
+        });
+  }
+  if (moduleName == "ExpoBlur" &&
+      (viewName.empty() || viewName == "ExpoBlurView" || viewName == "ExpoBlur")) {
+    return makeExpoViewConfig(
+        rt,
+        {"tint", "intensity", "blurReductionFactor", "experimentalBlurMethod", "blurMethod", "blurTargetId"},
+        {});
+  }
+  if (moduleName == "ExpoGlassEffect" &&
+      (viewName.empty() || viewName == "GlassView" || viewName == "GlassContainer")) {
+    return makeExpoViewConfig(
+        rt,
+        {"glassEffectStyle", "tintColor", "isInteractive", "colorScheme", "spacing"},
+        {});
+  }
+  if (moduleName == "SymbolModule" &&
+      (viewName.empty() || viewName == "SymbolModule" || viewName == "SymbolView" || viewName == "SymbolModuleView")) {
+    return makeExpoViewConfig(
+        rt,
+        {"name", "tint", "colors", "size", "weight", "scale", "type", "resizeMode", "animated", "tintColor",
+         "animationSpec"},
+        {});
+  }
+  if (moduleName == "T3NativeControls" && viewName == "SidebarTabBar") {
+    return makeExpoViewConfig(
+        rt,
+        {"tabs", "selectedTab", "selectedColor", "appearance", "showsCompose", "compact",
+         "accessible", "pointerEvents", "testID"},
+        {{"topSelectionChange", "onSelectionChange"},
+         {"topCompose", "onCompose"}});
+  }
+  if (moduleName == "T3KeyboardCommands" && (viewName.empty() || viewName == "T3KeyboardCommands")) {
+    return makeExpoViewConfig(
+        rt,
+        {"accessible", "pointerEvents", "testID"},
+        {});
+  }
+  if (moduleName == "T3NativeControls" && viewName == "PresentationSource") {
+    return makeExpoViewConfig(
+        rt,
+        {"identifier", "collapsableChildren", "accessible", "accessibilityRole",
+         "accessibilityLabel", "accessibilityState", "pointerEvents", "testID"},
+        {});
+  }
+  if (moduleName == "ExpoPasteInput" && (viewName.empty() || viewName == "ExpoPasteInput")) {
+    return makeExpoViewConfig(
+        rt,
+        {"accessible", "pointerEvents", "testID"},
+        {{"topPaste", "onPaste"}});
+  }
+  if (moduleName == "T3ComposerEditor" && (viewName.empty() || viewName == "T3ComposerEditor")) {
+    return makeExpoViewConfig(
+        rt,
+        {"controlledDocumentJson", "clipboardFragment", "themeJson", "placeholder",
+         "fontFamily", "fontSize", "lineHeight", "contentInsetVertical",
+         "singleLineCentered", "editable", "readOnly", "scrollEnabled",
+         "autoFocus", "autoCorrect", "spellCheck", "enterBehavior",
+         "submitEnabled", "textPasteThresholdBytes", "maxInputChars"},
+        {{"topComposerChange", "onComposerChange"},
+         {"topComposerSelectionChange", "onComposerSelectionChange"},
+         {"topComposerPasteImages", "onComposerPasteImages"},
+         {"topComposerContextPress", "onComposerContextPress"},
+         {"topComposerPasteContext", "onComposerPasteContext"},
+         {"topComposerPasteText", "onComposerPasteText"},
+         {"topComposerFocus", "onComposerFocus"},
+         {"topComposerBlur", "onComposerBlur"},
+         {"topComposerContentSizeChange", "onComposerContentSizeChange"},
+         {"topComposerSubmit", "onComposerSubmit"}});
+  }
+  return jsi::Value::null();
+}
 
 class OriginalAppExpoOwner final {
  public:
@@ -26,16 +200,10 @@ class OriginalAppExpoOwner final {
     const auto owner = instance_.lock();
     if (!owner) return false;
     std::lock_guard lock(mutex_);
-    // An Expo module's first install is delivered through the RNOH provider on
-    // this owner's executor. Do not rebind after a reload to a different runtime.
     if (runtime_ == nullptr) runtime_ = &runtime;
     return runtime_ == &runtime;
   }
 
-  // No mounted adapter in this profile issues NativeState today. Keep the
-  // destruction protocol owner-local rather than installing Web's fake release
-  // or accepting a foreign numeric ID. New native adapters must explicitly put
-  // their sanctioned object here before returning a JS NativeState handle.
   bool track(Id id, std::shared_ptr<void> object) {
     if (id == 0 || !object) return false;
     std::lock_guard lock(mutex_);
@@ -47,11 +215,10 @@ class OriginalAppExpoOwner final {
     {
       std::lock_guard lock(mutex_);
       const auto it = resources_.find(id);
-      if (it == resources_.end()) return; // Unknown ID or already released, never act outside this owner.
+      if (it == resources_.end()) return;
       owned = std::move(it->second);
       resources_.erase(it);
     }
-    // Release outside the lock. No JS or foreign owner calls from a finalizer.
     owned.reset();
   }
 
@@ -59,7 +226,7 @@ class OriginalAppExpoOwner final {
   rnoh::RNInstance::SafeWeak instance_;
   rnoh::TaskExecutor::Weak executor_;
   std::mutex mutex_;
-  jsi::Runtime* runtime_ = nullptr; // identity only, not dereferenced
+  jsi::Runtime* runtime_ = nullptr;
   std::unordered_map<Id, std::shared_ptr<void>> resources_;
 };
 
@@ -72,13 +239,10 @@ class OriginalExpoOwnerSlot final {
  public:
   std::shared_ptr<OriginalExpoRuntimeAuthority> acquire(
       const rnoh::RNInstance::SafeWeak& candidate, const rnoh::TaskExecutor::Shared& executor) {
-    // Check the actual factory's executor before upgrading any weak instance.
     if (!executor || !executor->isOnTaskThread(rnoh::TaskThread::JS)) return nullptr;
     const auto instance = candidate.lock();
     if (!instance) return nullptr;
 
-    // SafeWeak::lock returns an ordinary retained shared_ptr (no framework lock).
-    // No JS call or scheduler dispatch occurs under this slot mutex.
     std::lock_guard guard(mutex_);
     if (authority_) {
       if (!sameOwner(instance_.lock(), instance) || !sameOwner(executor_.lock(), executor)) return nullptr;
@@ -88,10 +252,8 @@ class OriginalExpoOwnerSlot final {
     auto authority = std::make_shared<OriginalExpoRuntimeAuthority>();
     authority->isCurrentOwner = [scoped](jsi::Runtime& runtime) { return scoped->owns(runtime); };
     authority->releaseSharedObject = [scoped](Id id) { scoped->release(id); };
-    // Actual SidebarTabBar descriptor is exposed by the gated Harmony adapter.
-    // Do not synthesize unrelated or unsupported Expo view configurations.
-    authority->viewConfig = [](jsi::Runtime&, const std::string&, const std::string&) {
-      return jsi::Value::null();
+    authority->viewConfig = [](jsi::Runtime& rt, const std::string& moduleName, const std::string& viewName) {
+      return resolveNativeExpoViewConfig(rt, moduleName, viewName);
     };
     instance_ = candidate;
     executor_ = executor;
@@ -109,7 +271,6 @@ class OriginalExpoOwnerSlot final {
 } // namespace
 
 rnoh::Package::Shared makeBoundOriginalExpoCore058Package(rnoh::Package::Context ctx) {
-  // No owner lookup, TurboModule query or Android-style global singleton here.
   const auto slot = std::make_shared<OriginalExpoOwnerSlot>();
   return makeOriginalExpoCore058Package(std::move(ctx),
       [slot](const rnoh::RNInstance::SafeWeak& instance, const rnoh::TaskExecutor::Shared& executor) {

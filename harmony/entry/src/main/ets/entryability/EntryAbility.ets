@@ -172,7 +172,7 @@ export default class EntryAbility extends UIAbility {
     const boot = this.boot;
     if (boot === null) { return; }
     void boot.beginBoot().then((choice): void => {
-      if (this.boot === boot && choice.mode === 'arkts' &&
+      if (this.boot === boot && (choice.mode === 'arkts' || choice.mode === 'rn') &&
         !choice.rendererSwitchRestart && !choice.recoveredFromRn) {
         void announceDefaultPushRegistration(this.context);
       }

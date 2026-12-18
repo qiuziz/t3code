@@ -12,7 +12,19 @@
 #include "originalRuntime/OriginalReanimated048Package.h"
 #include "originalRuntime/OriginalExpoDevice088.h"
 #include "originalRuntime/OriginalExpoClipboard088.h"
+#include "originalRuntime/OriginalShare088.h"
 #include "originalRuntime/OriginalFileCollation088.h"
+#include "originalRuntime/OriginalExpoImagePicker088.h"
+#include "originalRuntime/OriginalExpoDocumentPicker088.h"
+#include "originalRuntime/OriginalExpoFileSystem088.h"
+#include "originalRuntime/OriginalExpoNotifications088.h"
+#include "originalRuntime/OriginalExpoHaptics088.h"
+#include "originalRuntime/OriginalExpoSecureStore088.h"
+#include "originalRuntime/OriginalExpoSharing088.h"
+#include "originalRuntime/OriginalExpoNetwork088.h"
+#include "originalRuntime/OriginalExpoCamera088.h"
+#include "originalRuntime/OriginalExpoGlassAndVoice088.h"
+#include "originalRuntime/OriginalExpoAudio088.h"
 #include <stdexcept>
 #include <utility>
 
@@ -41,7 +53,19 @@ std::vector<std::shared_ptr<rnoh::Package>> makeQualifiedOriginalNativeFactories
       original::makeBoundOriginalExpoCore058Package(context),
       original::makeOriginalExpoDevice088Package(context),
       original::makeOriginalExpoClipboard088Package(context),
+      original::makeOriginalShare088Package(context),
       original::makeOriginalFileCollation088Package(context),
+      original::makeOriginalExpoImagePicker088Package(context),
+      original::makeOriginalExpoDocumentPicker088Package(context),
+      original::makeOriginalExpoFileSystem088Package(context),
+      original::makeOriginalExpoNotifications088Package(context),
+      original::makeOriginalExpoHaptics088Package(context),
+      original::makeOriginalExpoSecureStore088Package(context),
+      original::makeOriginalExpoSharing088Package(context),
+      original::makeOriginalExpoNetwork088Package(context),
+      original::makeOriginalExpoCamera088Package(context),
+      original::makeOriginalExpoGlassAndVoice088Package(context),
+      original::makeOriginalExpoAudio088Package(context),
       makeOriginalCompactStackPackage(context),
       makeOriginalLegacyEnvelopePackage(context),
       makeOriginalWorkspaceHeaderPackage(context),

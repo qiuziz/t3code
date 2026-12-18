@@ -3421,6 +3421,7 @@ interface ProjectSourceReplyWire {
 export interface OriginalRendererShellObserver {
   loadVerifiedSeed: () => Promise<Object | null>;
   snapshotRequired: () => void;
+  onShellUpdated?: () => void;
 }
 
 export class ThreadStore {
@@ -3691,6 +3692,9 @@ export class ThreadStore {
       }
       if (changed) {
         this.emitThreadsChanged();
+        if (this.shellSynchronizedValue && this.originalRendererShellObserver?.onShellUpdated !== undefined) {
+          try { this.originalRendererShellObserver.onShellUpdated(); } catch (_ignored) {}
+        }
       }
     });
     sub.done.catch((caught: Object) => {

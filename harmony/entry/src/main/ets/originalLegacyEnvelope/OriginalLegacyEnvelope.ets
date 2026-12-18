@@ -88,6 +88,7 @@ struct OriginalLegacyPushDestination {
   @State private headerBackground: string = '#00000000';
   @State private headerBack: boolean = false;
   private appearSeen: boolean = false;
+  private lastBackAt: number = -1000;
   private reported: boolean = false;
   private seenSize?: BodyViewport;
   private measuredHeaderHeight: number = 0;
@@ -264,7 +265,11 @@ struct OriginalLegacyPushDestination {
       // CPF's system Back goes through RNOH's standard BackHandler, allowing
       // the original React navigator (including its nested v5) to decide.
       if (this.isNativeTop(this.slot.identity) && liveScreen(this.ctx, this.slot.identity) !== undefined) {
-        this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', new EmptyLegacyEvent());
+        const now = Date.now();
+        if (now - this.lastBackAt >= 200) {
+          this.lastBackAt = now;
+          this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', new EmptyLegacyEvent());
+        }
       }
       return true; // ArkUI never mutates the path behind React Navigation.
     })
