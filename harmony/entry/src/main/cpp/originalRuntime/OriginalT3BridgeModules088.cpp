@@ -1,0 +1,151 @@
+#include "OriginalT3BridgeModules088.h"
+#include "RNOH/TurboModule.h"
+#include <memory>
+#include <string>
+
+namespace t3::harmony::original {
+namespace {
+namespace jsi = facebook::jsi;
+
+constexpr const char* kComposerViewPrototypeJs = R"JS(
+(function() {
+  function dispatchCmd(self, command, args) {
+    try {
+      var ref = self && typeof self.getNativeRef === "function" ? self.getNativeRef() : null;
+      var fabric = globalThis.nativeFabricUIManager;
+      if (fabric && typeof fabric.dispatchCommand === "function" && ref) {
+        var internal = ref._internalInstanceHandle || ref.__internalInstanceHandle;
+        if (internal && internal.stateNode && internal.stateNode.node) {
+          fabric.dispatchCommand(internal.stateNode.node, command, args || []);
+          return Promise.resolve();
+        }
+      }
+      var tag = self && (self.nativeTag || (ref && ref._nativeTag));
+      var uiMgr = globalThis.__turboModuleProxy && globalThis.__turboModuleProxy("UIManager");
+      if (uiMgr && typeof uiMgr.dispatchViewManagerCommand === "function" && typeof tag === "number") {
+        uiMgr.dispatchViewManagerCommand(tag, command, args || []);
+      }
+    } catch (_e) {}
+    return Promise.resolve();
+  }
+  return {
+    T3ComposerEditor: {
+      focus: function() { return dispatchCmd(this, "focus", []); },
+      blur: function() { return dispatchCmd(this, "blur", []); },
+      setSelection: function(start, end) {
+        return dispatchCmd(this, "setSelection", [Number(start) || 0, Number(end) || 0]);
+      },
+      readState: function() {
+        return Promise.resolve({
+          value: "",
+          selection: { start: 0, end: 0 },
+          eventCount: 0,
+          pasteEventCount: 0
+        });
+      }
+    }
+  };
+})
+)JS";
+
+jsi::Value makeResolvedPromise(jsi::Runtime& rt, jsi::Value value) {
+  auto promiseCtor = rt.global().getPropertyAsObject(rt, "Promise");
+  auto resolveFn = promiseCtor.getPropertyAsFunction(rt, "resolve");
+  return resolveFn.callWithThis(rt, promiseCtor, std::move(value));
+}
+
+class OriginalT3ComposerEditorModule final : public rnoh::TurboModule {
+ public:
+  explicit OriginalT3ComposerEditorModule(rnoh::ArkTSTurboModule::Context context)
+      : TurboModule(std::move(context), "T3ComposerEditor") {}
+
+  jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {
+    if (propName.utf8(rt) == "ViewPrototypes") {
+      if (!protoCache_ || protoRt_ != &rt) {
+        auto fn = rt.evaluateJavaScript(
+                        std::make_shared<jsi::StringBuffer>(kComposerViewPrototypeJs),
+                        "OriginalT3ComposerEditorProto.js")
+                      .asObject(rt)
+                      .asFunction(rt);
+        protoCache_ = std::make_shared<jsi::Object>(fn.call(rt).asObject(rt));
+        protoRt_ = &rt;
+      }
+      return jsi::Value(rt, *protoCache_);
+    }
+    return TurboModule::get(rt, propName);
+  }
+
+ private:
+  jsi::Runtime* protoRt_ = nullptr;
+  std::shared_ptr<jsi::Object> protoCache_;
+};
+
+class OriginalT3NativeControlsModule final : public rnoh::TurboModule {
+ public:
+  explicit OriginalT3NativeControlsModule(rnoh::ArkTSTurboModule::Context context)
+      : TurboModule(std::move(context), "T3NativeControls") {
+    methodMap_["is24HourFormat"] = {
+        0, +[](jsi::Runtime&, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
+          return jsi::Value(true);
+        }};
+    methodMap_["isFilePreviewFinished"] = {
+        1, +[](jsi::Runtime&, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
+          return jsi::Value(true);
+        }};
+    for (const char* asyncVoidMethod : {
+             "presentVideo",
+             "presentFile",
+             "presentFiles",
+             "updateFile",
+             "shareFileFromSource",
+             "saveImageToLibrary",
+         }) {
+      methodMap_[asyncVoidMethod] = {
+          3, +[](jsi::Runtime& rt, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
+            return makeResolvedPromise(rt, jsi::Value::undefined());
+          }};
+    }
+  }
+
+  jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {
+    if (propName.utf8(rt) == "ViewPrototypes") return jsi::Object(rt);
+    return TurboModule::get(rt, propName);
+  }
+};
+
+class OriginalEmptyExpoModule final : public rnoh::TurboModule {
+ public:
+  OriginalEmptyExpoModule(rnoh::ArkTSTurboModule::Context context, const std::string& name)
+      : TurboModule(std::move(context), name) {}
+
+  jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {
+    if (propName.utf8(rt) == "ViewPrototypes") return jsi::Object(rt);
+    return TurboModule::get(rt, propName);
+  }
+};
+
+class OriginalT3BridgeModulesFactory final : public rnoh::TurboModuleFactoryDelegate {
+ public:
+  SharedTurboModule createTurboModule(Context context, const std::string& name) const override {
+    if (name == "T3ComposerEditor") return std::make_shared<OriginalT3ComposerEditorModule>(std::move(context));
+    if (name == "T3NativeControls") return std::make_shared<OriginalT3NativeControlsModule>(std::move(context));
+    if (name == "ExpoPasteInput" || name == "ExpoBlur" || name == "SymbolModule") {
+      return std::make_shared<OriginalEmptyExpoModule>(std::move(context), name);
+    }
+    return nullptr;
+  }
+};
+
+class OriginalT3BridgeModulesPackage final : public rnoh::Package {
+ public:
+  explicit OriginalT3BridgeModulesPackage(Context context) : Package(std::move(context)) {}
+  std::unique_ptr<rnoh::TurboModuleFactoryDelegate> createTurboModuleFactoryDelegate() override {
+    return std::make_unique<OriginalT3BridgeModulesFactory>();
+  }
+};
+}  // namespace
+
+rnoh::Package::Shared makeOriginalT3BridgeModules088Package(rnoh::Package::Context context) {
+  return std::make_shared<OriginalT3BridgeModulesPackage>(std::move(context));
+}
+}  // namespace t3::harmony::original
