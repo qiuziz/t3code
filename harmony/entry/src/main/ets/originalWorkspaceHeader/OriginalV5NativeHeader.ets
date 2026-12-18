@@ -377,7 +377,7 @@ export struct OriginalV5NativeHeader {
         }
       }
       .width(cap).height(Math.min(slot.height, heightCap))
-      .offset({ x: slot.originX < 0 ? -slot.originX : 0, y: 0 })
+      .offset({ x: slot.originX !== 0 ? -slot.originX : 0, y: 0 })
     }
   }
 
@@ -404,7 +404,7 @@ export struct OriginalV5NativeHeader {
   }
 
   @Builder
-  private side(slots: HeaderSlot[], width: number): void {
+  private side(slots: HeaderSlot[], width: number, align: Alignment): void {
     if (width > 0) {
       Scroll() {
         Row({ space: 6 }) {
@@ -450,7 +450,7 @@ export struct OriginalV5NativeHeader {
         }.height('100%').alignItems(VerticalAlign.Center)
       }
       .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-      .width(width).height('100%').clip(false)
+      .width(width).height('100%').align(align).clip(false)
     }
   }
 
@@ -469,7 +469,7 @@ export struct OriginalV5NativeHeader {
             .accessibilityText(this.header.backLabel).onClick((): void => { this.back(); })
           }.width(this.layout.back).height(CONTROL_VP)
         }
-        this.side(this.header.leading, this.layout.left)
+        this.side(this.header.leading, this.layout.left, Alignment.Start)
         Column() {
           if (this.header.customTitle !== undefined) {
             this.reactContent(this.header.customTitle, this.layout.middle,
@@ -488,7 +488,7 @@ export struct OriginalV5NativeHeader {
           }
         }
         .width(this.layout.middle).height('100%').justifyContent(FlexAlign.Center).clip(true)
-        this.side(this.header.trailing, this.layout.right)
+        this.side(this.header.trailing, this.layout.right, Alignment.End)
       }
     }
     .height(this.header.visible ? TOP_ROW_VP + this.topSafeAreaVp : 0).width('100%')

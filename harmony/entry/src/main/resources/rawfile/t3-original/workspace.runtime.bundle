@@ -697535,15 +697535,28 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     var data = isChildrenMode ? (isArray(children) ? children : React3.Children.toArray(children)).flat(1) : (dataProp || []);
     var renderItem = isChildrenMode ? (_ref47 => _ref47.item) : renderItemProp;
     (0, _react.useImperativeHandle)(forwardedRef, () => ({
-      scrollToOffset: params => { try { listRef.current && listRef.current.scrollToOffset && listRef.current.scrollToOffset(params); } catch (_e) {} },
-      scrollToIndex: params => { try { listRef.current && listRef.current.scrollToIndex && listRef.current.scrollToIndex(params); } catch (_e) {} },
-      scrollToEnd: params => { try { listRef.current && listRef.current.scrollToEnd && listRef.current.scrollToEnd(params); } catch (_e) {} },
-      scrollToItem: params => { try { listRef.current && listRef.current.scrollToItem && listRef.current.scrollToItem(params); } catch (_e) {} },
-      getState: () => ({ contentLength: 0, scrollLength: 0, scroll: 0, activeStickyIndex: undefined, isAtStart: true, isAtEnd: false, data: data }),
+      scrollToOffset: params => { try { listRef.current && listRef.current.scrollToOffset && listRef.current.scrollToOffset(params); } catch (_e) {} return Promise.resolve(); },
+      scrollToIndex: params => { try { listRef.current && listRef.current.scrollToIndex && listRef.current.scrollToIndex(params); } catch (_e) {} return Promise.resolve(true); },
+      scrollToEnd: params => { try { listRef.current && listRef.current.scrollToEnd && listRef.current.scrollToEnd(params); } catch (_e) {} return Promise.resolve(); },
+      scrollToItem: params => { try { listRef.current && listRef.current.scrollToItem && listRef.current.scrollToItem(params); } catch (_e) {} return Promise.resolve(true); },
+      scrollIndexIntoView: () => Promise.resolve(false),
+      scrollItemIntoView: () => Promise.resolve('unreachable'),
+      scrollToKey: () => Promise.resolve('unreachable'),
+      anchorVisibleContent: () => undefined,
+      cancelScroll: () => {},
+      clearCaches: () => {},
+      flashScrollIndicators: () => { try { listRef.current && listRef.current.flashScrollIndicators && listRef.current.flashScrollIndicators(); } catch (_e) {} },
+      getAnimatableRef: () => listRef.current,
+      getScrollableNode: () => listRef.current && listRef.current.getScrollableNode ? listRef.current.getScrollableNode() : undefined,
+      getScrollResponder: () => listRef.current && listRef.current.getScrollResponder ? listRef.current.getScrollResponder() : undefined,
+      reportContentInset: () => {},
+      reportContentInsetForScrollInternal: () => {},
+      reportViewabilityInsetEndInternal: () => {},
+      getState: () => ({ contentLength: 0, scrollLength: 0, scroll: 0, scrollVelocity: 0, activeStickyIndex: undefined, isAtStart: true, isAtEnd: false, isNearStart: true, isNearEnd: false, isFollowingEnd: true, isEndReached: false, isStartReached: true, isWithinMaintainScrollAtEndThreshold: true, distanceFromEnd: 0, totalSize: 0, headerSize: 0, footerSize: 0, start: 0, end: -1, startBuffered: 0, endBuffered: -1, sizes: new Map(), dataKey: restProps.dataKey, getAverageItemSizes: () => ({}), positionAtIndex: () => undefined, positionByKey: () => undefined, sizeAtIndex: () => undefined, indexByKey: () => undefined, elementAtIndex: () => undefined, listen: () => () => {}, listenToPosition: () => () => {}, data: data }),
       getNativeScrollRef: () => listRef.current
     }), [data]);
     (0, _react.useEffect)(() => {
-      if (typeof onLoad === "function") {
+      if (typeof onLoad === 'function') {
         try { onLoad({ elapsedTimeInMs: 0 }); } catch (_e) {}
       }
     }, []);
@@ -697553,6 +697566,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       renderItem: renderItem
     });
     delete flatProps.renderScrollComponent;
+    if (typeof flatProps.maintainVisibleContentPosition === 'boolean') delete flatProps.maintainVisibleContentPosition;
     return /* @__PURE__ */React3.createElement(FlatList, flatProps);
   }));
   var LegendListInner = typedForwardRef(function LegendListInner2(props, forwardedRef) {

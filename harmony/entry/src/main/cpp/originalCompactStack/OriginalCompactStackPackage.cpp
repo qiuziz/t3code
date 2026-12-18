@@ -37,7 +37,41 @@ class CompactScreenNode final : public CompactScreenBase {
     return traits;
   }
 };
-using CompactHostDescriptor = react::ConcreteComponentDescriptor<CompactHostNode>;
+// 1:1 iOS UINavigationController touch isolation: only the topmost attached
+// RNSStackScreen may receive RNOH C++ hits; underlying/detached screens get
+// PointerEventsMode::None so pushed/popped screens never bleed touches.
+class CompactHostDescriptor final : public react::ConcreteComponentDescriptor<CompactHostNode> {
+ public:
+  using ConcreteComponentDescriptor::ConcreteComponentDescriptor;
+  void adopt(react::ShadowNode& shadowNode) const override {
+    ConcreteComponentDescriptor::adopt(shadowNode);
+    auto& hostNode = static_cast<CompactHostNode&>(shadowNode);
+    const auto children = hostNode.getChildren();
+    int topAttachedIdx = -1;
+    for (int i = static_cast<int>(children.size()) - 1; i >= 0; --i) {
+      const auto screenNode = std::dynamic_pointer_cast<const CompactScreenNode>(children[i]);
+      if (!screenNode) continue;
+      const auto screenProps = std::static_pointer_cast<const react::RNSStackScreenProps>(screenNode->getProps());
+      if (screenProps && screenProps->activityMode == react::RNSStackScreenActivityMode::Attached) {
+        topAttachedIdx = i;
+        break;
+      }
+    }
+    for (int i = 0; i < static_cast<int>(children.size()); ++i) {
+      const auto screenNode = std::dynamic_pointer_cast<const CompactScreenNode>(children[i]);
+      if (!screenNode) continue;
+      const auto screenProps = std::static_pointer_cast<const react::RNSStackScreenProps>(screenNode->getProps());
+      if (!screenProps) continue;
+      const auto desired = (i == topAttachedIdx) ? react::PointerEventsMode::Auto : react::PointerEventsMode::None;
+      if (screenProps->pointerEvents != desired) {
+        auto nextProps = std::make_shared<react::RNSStackScreenProps>(*screenProps);
+        nextProps->pointerEvents = desired;
+        auto nextChild = screenNode->clone({.props = nextProps});
+        hostNode.replaceChild(*screenNode, nextChild);
+      }
+    }
+  }
+};
 class CompactScreenDescriptor final : public react::ConcreteComponentDescriptor<CompactScreenNode> {
  public:
   using ConcreteComponentDescriptor::ConcreteComponentDescriptor;

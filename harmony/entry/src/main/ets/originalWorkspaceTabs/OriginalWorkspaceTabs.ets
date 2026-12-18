@@ -371,7 +371,10 @@ struct OriginalWorkspaceTabsHost {
       if (!this.authority.begin(this.mountEpoch, desired, this.slots[desired].id)) return;
       this.ackTimer = setTimeout((): void => {
         this.ackTimer = -1;
-        if (this.authority.hasPending()) this.quarantineVisualCallback();
+        if (this.authority.hasPending()) {
+          this.authority.invalidate();
+          if (this.mounted && this.tabsReady && !this.nativeFault) this.queueAlignment();
+        }
       }, 1000);
       this.controller.changeIndex(desired);
     }, 0);
@@ -486,6 +489,9 @@ struct OriginalWorkspaceTabsHost {
       }
         .width('100%')
         .height('100%')
+        .enabled(this.selectedKey === slot.id.screenKey)
+        .hitTestBehavior(this.selectedKey === slot.id.screenKey ? HitTestMode.Default : HitTestMode.None)
+        .zIndex(this.selectedKey === slot.id.screenKey ? 1 : 0)
         .onVisibleAreaChange([0.0, 1.0], (visible: boolean, ratio: number): void => {
           this.onTabVisibleArea(slot, visible, ratio);
         })
