@@ -32,6 +32,11 @@ import { createOriginalExpoHapticsModule } from './originalRuntime/OriginalExpoH
 import { createOriginalExpoSecureStoreModule } from './originalRuntime/OriginalExpoSecureStoreModule';
 import { createOriginalExpoSharingModule } from './originalRuntime/OriginalExpoSharingModule';
 import { createOriginalExpoNetworkModule } from './originalRuntime/OriginalExpoNetworkModule';
+import { createOriginalExpoCameraModule } from './originalRuntime/OriginalExpoCameraModule';
+import {
+  createOriginalExpoGlassEffectModule,
+  createOriginalT3VoiceTranscriptionModule,
+} from './originalRuntime/OriginalExpoGlassAndVoiceModule';
 
 class OriginalOwnedRuntimePackage extends RNOHPackage {
   getUITurboModuleFactoryByNameMap(): Map<string, (context: UITurboModuleContext) => UITurboModule | null> {
@@ -51,6 +56,9 @@ class OriginalOwnedRuntimePackage extends RNOHPackage {
       ['ExpoSecureStore', createOriginalExpoSecureStoreModule],
       ['ExpoSharing', createOriginalExpoSharingModule],
       ['ExpoNetwork', createOriginalExpoNetworkModule],
+      ['ExpoCamera', createOriginalExpoCameraModule],
+      ['ExpoGlassEffect', createOriginalExpoGlassEffectModule],
+      ['T3VoiceTranscription', createOriginalT3VoiceTranscriptionModule],
     ]);
   }
 }
