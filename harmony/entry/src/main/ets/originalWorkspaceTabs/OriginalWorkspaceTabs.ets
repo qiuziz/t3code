@@ -512,7 +512,7 @@ struct OriginalWorkspaceTabsHost {
         .barBackgroundColor(this.isDarkScheme ? '#F21C1C1E' : '#F7FFFFFF')
         .divider({ strokeWidth: 0.5, color: this.isDarkScheme ? '#26FFFFFF' : '#1A000000' })
         .scrollable(false)
-        .animationDuration(0)
+        .animationDuration(200)
         .onAppear((): void => { this.tabsDidAppear(); })
         .onTabBarClick((index: number): void => { this.tabBarTap(index); })
         .onContentWillChange((_current: number, next: number): boolean => { return this.admitArkUIIndex(next); })

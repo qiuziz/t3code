@@ -136,7 +136,12 @@ function resolvedExpandedMode(viewport: SplitViewport, prefs: SplitPreferences,
   if (preferredMode === 'oneBesideSecondary' || preferredMode === 'oneOverSecondary') return preferredMode;
   if (behavior === 'tile') return 'oneBesideSecondary';
   if (behavior === 'overlay') return 'oneOverSecondary';
-  return variant === 'medium' ? 'oneOverSecondary' : 'oneBesideSecondary';
+  if (variant === 'medium') {
+    return primaryWidthFor(viewport, prefs, variant, 'oneBesideSecondary') !== undefined
+      ? 'oneBesideSecondary'
+      : 'oneOverSecondary';
+  }
+  return 'oneBesideSecondary';
 }
 
 interface SplitPhysicalRead {

@@ -233,6 +233,7 @@ struct OriginalHarmonySidebarDock {
       .height(DOCK_ROW_VP - 8)
       .borderRadius((DOCK_ROW_VP - 8) / 2)
       .backgroundColor(this.dock.selectedTab === tab ? this.activeTabBg() : Color.Transparent)
+      .animation({ duration: 200, curve: Curve.EaseOut })
     }
     .id('workspace-tab-' + tab)
     .width(this.pillTabWidth()).height(DOCK_ROW_VP)
@@ -255,6 +256,7 @@ struct OriginalHarmonySidebarDock {
               .width(this.pillWidth()).height(DOCK_ROW_VP)
               .borderRadius(DOCK_ROW_VP / 2)
               .backgroundColor(this.pillBg())
+              .backgroundBlurStyle(BlurStyle.Thin)
               .border({ width: 1, color: this.pillBorder() })
               .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
               .scrollable(this.pillTabWidth() * this.dock.tabs.length > this.pillWidth() - 7.9 ? ScrollDirection.Horizontal : ScrollDirection.None)
@@ -267,6 +269,7 @@ struct OriginalHarmonySidebarDock {
                 }
                 .id('workspace-compose').width(DOCK_ROW_VP).height(DOCK_ROW_VP)
                 .backgroundColor(this.pillBg())
+              .backgroundBlurStyle(BlurStyle.Thin)
                 .border({ width: 1, color: this.pillBorder() })
                 .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
                 .accessibilityText('New chat')

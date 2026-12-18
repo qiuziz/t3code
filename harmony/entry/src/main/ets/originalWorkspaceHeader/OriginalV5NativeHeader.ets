@@ -422,6 +422,7 @@ export struct OriginalV5NativeHeader {
                   }
                   .width(40).height(40)
                   .backgroundColor(this.headerPillBg())
+                  .backgroundBlurStyle(BlurStyle.Thin)
                   .border({ width: 1, color: this.headerPillBorder() })
                   .shadow({ radius: 10, color: this.headerPillShadow(), offsetX: 0, offsetY: 2 })
                   .enabled(!slot.disabled).accessibilityText(slot.title)
@@ -439,6 +440,7 @@ export struct OriginalV5NativeHeader {
                   .constraintSize({ minWidth: slot.width })
                   .padding({ left: 14, right: 14 })
                   .backgroundColor(this.headerPillBg())
+                  .backgroundBlurStyle(BlurStyle.Thin)
                   .border({ width: 1, color: this.headerPillBorder() })
                   .shadow({ radius: 10, color: this.headerPillShadow(), offsetX: 0, offsetY: 2 })
                   .enabled(!slot.disabled).accessibilityText(slot.title)
@@ -464,6 +466,7 @@ export struct OriginalV5NativeHeader {
             }
             .width(40).height(40)
             .backgroundColor(this.headerPillBg())
+            .backgroundBlurStyle(BlurStyle.Thin)
             .border({ width: 1, color: this.headerPillBorder() })
             .shadow({ radius: 10, color: this.headerPillShadow(), offsetX: 0, offsetY: 2 })
             .accessibilityText(this.header.backLabel).onClick((): void => { this.back(); })
