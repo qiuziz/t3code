@@ -24,6 +24,11 @@ import { createOriginalGtLocaleModule } from './originalRuntime/OriginalGtLocale
 import { createOriginalFileCollationModule } from './originalRuntime/OriginalFileCollationModule';
 import { createOriginalExpoClipboardModule } from './originalRuntime/OriginalExpoClipboardModule';
 import { createOriginalShareModule } from './originalRuntime/OriginalShareModule';
+import { createOriginalExpoImagePickerModule } from './originalRuntime/OriginalExpoImagePickerModule';
+import { createOriginalExpoDocumentPickerModule } from './originalRuntime/OriginalExpoDocumentPickerModule';
+import { createOriginalExpoFileSystemModule } from './originalRuntime/OriginalExpoFileSystemModule';
+import { createOriginalExpoNotificationsModule } from './originalRuntime/OriginalExpoNotificationsModule';
+import { createOriginalExpoHapticsModule } from './originalRuntime/OriginalExpoHapticsModule';
 
 class OriginalOwnedRuntimePackage extends RNOHPackage {
   getUITurboModuleFactoryByNameMap(): Map<string, (context: UITurboModuleContext) => UITurboModule | null> {
@@ -35,6 +40,11 @@ class OriginalOwnedRuntimePackage extends RNOHPackage {
       ['T3OriginalFileCollation', createOriginalFileCollationModule],
       ['ExpoClipboard', createOriginalExpoClipboardModule],
       ['ShareModule', createOriginalShareModule],
+      ['ExponentImagePicker', createOriginalExpoImagePickerModule],
+      ['ExpoDocumentPicker', createOriginalExpoDocumentPickerModule],
+      ['ExpoFileSystem', createOriginalExpoFileSystemModule],
+      ['ExpoNotifications', createOriginalExpoNotificationsModule],
+      ['ExpoHaptics', createOriginalExpoHapticsModule],
     ]);
   }
 }
