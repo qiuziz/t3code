@@ -353,7 +353,10 @@ struct OriginalWorkspaceSplitHost {
   }
 
   private sideBarType(): SideBarContainerType {
-    return this.wanted?.mode === 'oneBesideSecondary' ? SideBarContainerType.Embed : SideBarContainerType.Overlay;
+    if (this.wanted === undefined || this.wanted.collapsed || this.wanted.mode === 'oneOverSecondary') {
+      return SideBarContainerType.Overlay;
+    }
+    return SideBarContainerType.Embed;
   }
   private requestedBarWidth(): number {
     const width = this.wanted?.primaryWidth ?? 0;
