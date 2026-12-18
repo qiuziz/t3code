@@ -14,6 +14,12 @@ import { RendererRawShellLease, RendererRawShellTap } from './RendererRawShellTa
 import { HarmonyRendererShellRcp, RendererVerifiedShellReceipt, rendererStrictShellTarget } from './HarmonyRendererShellRcp';
 import { buildRendererWorkspace, encodeLoadedPage, rendererSafeId } from './RendererWorkspaceView';
 
+interface OriginalRpcEnvelope {
+  ok: boolean;
+  result?: Object | null;
+  error?: string;
+}
+
 export class RendererWorkspaceHost {
   private readonly scope: RendererWindowScope;
   private readonly http: T3HttpClient = T3HttpClient.create();
@@ -263,6 +269,49 @@ export class RendererWorkspaceHost {
       return this.encodeOriginalNativeWire(snapshot, env);
     } catch (_error) {
       return '';
+    }
+  }
+
+  async invokeOriginalRpc(environmentId: string, method: string, payloadJson: string): Promise<string> {
+    const lease = this.readOriginalShellLease();
+    const env = this.owner;
+    const socket = this.socket;
+    if (lease === null || env === null || socket === null ||
+      lease.environmentId !== environmentId ||
+      typeof method !== 'string' || !/^[A-Za-z][A-Za-z0-9._-]{1,80}$/.test(method) ||
+      typeof payloadJson !== 'string' || payloadJson.length > 2 * 1024 * 1024) {
+      const errResp: OriginalRpcEnvelope = { ok: false, error: 'native-rpc-unavailable' }; return JSON.stringify(errResp);
+    }
+    let payloadObj: object = new Object();
+    if (payloadJson.length > 0) {
+      try {
+        const parsed: Object = JSON.parse(payloadJson) as Object;
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          const errResp: OriginalRpcEnvelope = { ok: false, error: 'invalid-rpc-payload' }; return JSON.stringify(errResp);
+        }
+        payloadObj = parsed as object;
+      } catch (_parseErr) {
+        const errResp: OriginalRpcEnvelope = { ok: false, error: 'invalid-rpc-payload' }; return JSON.stringify(errResp);
+      }
+    }
+    try {
+      const value: object = await socket.client.request(method, payloadObj);
+      if (this.readOriginalShellLease() !== lease || this.owner !== env || this.socket !== socket) {
+        const errResp: OriginalRpcEnvelope = { ok: false, error: 'native-rpc-stale-lease' }; return JSON.stringify(errResp);
+      }
+      if (method === 'orchestration.dispatchCommand') {
+        this.scheduleShellRefresh();
+      }
+      const envelope: Record<string, Object> = { 'ok': true, 'value': value as Object };
+      const encoded: string = this.encodeOriginalNativeWire(envelope, env);
+      if (encoded.length === 0) {
+        const errResp: OriginalRpcEnvelope = { ok: false, error: 'native-rpc-redacted' }; return JSON.stringify(errResp);
+      }
+      return encoded;
+    } catch (caught) {
+      const msg: string = caught instanceof Error && typeof caught.message === 'string' && caught.message.length > 0
+        ? caught.message : 'native-rpc-failed';
+      const catchResp: OriginalRpcEnvelope = { ok: false, error: msg }; return JSON.stringify(catchResp);
     }
   }
 

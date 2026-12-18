@@ -583049,7 +583049,75 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       yield* SubscriptionRef.changes(supervisor.state).pipe(Stream.runForEach(state => state.phase === "blocked" && state.lastFailure?.reason === "unsupported" ? setCompatibility(environmentId, state.lastFailure) : Effect.void), Effect.forkIn(scope));
       return supervisor;
     })));
+    var harmonyNativeSupervisors = new Map();
+    var readHarmonyNativeLease = environmentId => {
+      try {
+        var getNative = typeof globalThis !== "undefined" ? globalThis.__t3HarmonyOriginalWorkspaceNative : null;
+        var host = typeof getNative === "function" ? getNative() : null;
+        if (!host || typeof host.originalShellBinding !== "function" || typeof host.invokeOriginalRpc !== "function") return null;
+        var raw = host.originalShellBinding();
+        if (typeof raw !== "string" || raw.length === 0) return null;
+        var parsed = JSON.parse(raw);
+        if (!parsed || parsed.environmentId !== environmentId || parsed.shell !== true) return null;
+        return { host, generation: parsed.generation || 1 };
+      } catch {
+        return null;
+      }
+    };
+    var acquireHarmonyNativeSupervisor = Effect.fn("EnvironmentRegistry.acquireHarmonyNativeSupervisor")(function* (environmentId) {
+      var bound = readHarmonyNativeLease(environmentId);
+      if (bound === null) return null;
+      var cached = harmonyNativeSupervisors.get(environmentId);
+      if (cached !== undefined && cached.generation === bound.generation) return cached.supervisor;
+      var callNativeRpc = (tag, input) => Effect.tryPromise({
+        try: () => Promise.resolve(bound.host.invokeOriginalRpc(environmentId, String(tag), JSON.stringify(input === undefined ? {} : input))).then(raw => {
+          if (typeof raw !== "string" || raw.length === 0) throw new Error("native-rpc-empty");
+          var parsed = JSON.parse(raw);
+          if (!parsed || parsed.ok !== true) throw new Error(parsed && typeof parsed.error === "string" ? parsed.error : "native-rpc-failed");
+          if (String(tag) === "orchestration.dispatchCommand" && typeof globalThis !== "undefined" && typeof globalThis.__t3HarmonyOnDispatchSuccess === "function") {
+            try { globalThis.__t3HarmonyOnDispatchSuccess(environmentId, input); } catch {}
+          }
+          return parsed.value;
+        }),
+        catch: err => err instanceof Error ? err : new Error(String(err))
+      });
+      var clientProxy = new Proxy({}, {
+        get: (_target, prop) => {
+          if (typeof prop !== "string") return undefined;
+          if (prop.indexOf("subscribe") !== -1 || prop.indexOf("Stream") !== -1) {
+            return () => Stream.empty;
+          }
+          return input => callNativeRpc(prop, input);
+        }
+      });
+      var cachedConfig = null;
+      var initialConfig = Effect.suspend(() => {
+        if (cachedConfig !== null) return Effect.succeed(cachedConfig);
+        return callNativeRpc("server.getConfig", {}).pipe(Effect.tap(cfg => Effect.sync(() => { cachedConfig = cfg; })), Effect.orElseSucceed(() => ({ environment: { capabilities: {} } })));
+      });
+      var nativeSession = {
+        client: clientProxy,
+        initialConfig,
+        subscribeServerConfig: () => Stream.fromEffect(initialConfig)
+      };
+      var sessionRef = yield* SubscriptionRef.make(Option.some(nativeSession));
+      var openingSessionRef = yield* SubscriptionRef.make(Option.some(nativeSession));
+      var stateRef = yield* SubscriptionRef.make({ phase: "connected", generation: bound.generation, lastFailure: null });
+      var supervisor = {
+        target: { environmentId, label: environmentId, connectionId: "native-rpc:" + bound.generation },
+        session: sessionRef,
+        openingSession: openingSessionRef,
+        state: stateRef
+      };
+      harmonyNativeSupervisors.set(environmentId, { generation: bound.generation, supervisor });
+      return supervisor;
+    });
     var acquireSupervisor = Effect.fn("EnvironmentRegistry.acquireSupervisor")(function* (environmentId) {
+      var currentEntries = yield* SubscriptionRef.get(entries);
+      if (!currentEntries.has(environmentId)) {
+        var nativeSup = yield* acquireHarmonyNativeSupervisor(environmentId);
+        if (nativeSup !== null) return nativeSup;
+      }
       return yield* withLeaseLock(environmentId, Effect.gen(function* () {
         var entry = yield* getEntry(environmentId);
         var existing = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
@@ -583068,7 +583136,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     });
     var runStream = (environmentId, stream) => Stream.unwrap(acquireSupervisor(environmentId).pipe(Effect.map(supervisor => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor))));
     var followStream = (environmentId, stream) => Stream.concat(Stream.fromEffect(SubscriptionRef.get(entries)), SubscriptionRef.changes(entries)).pipe(Stream.map(current => Option.fromUndefinedOr(current.get(environmentId))), Stream.changesWith((previous, current) => Option.getOrNull(previous) === Option.getOrNull(current)), Stream.mapEffect(Option.match({
-      onNone: () => Effect.succeedNone,
+      onNone: () => Effect.map(acquireHarmonyNativeSupervisor(environmentId), Option.fromNullishOr),
       onSome: () => Effect.option(acquireSupervisor(environmentId))
     })), Stream.changesWith((previous, current) => Option.getOrNull(previous) === Option.getOrNull(current)), Stream.switchMap(Option.match({
       onNone: () => Stream.empty,
@@ -589413,6 +589481,20 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   var _effectReactivity = require(_dependencyMap[3]);
   var _rpcClientTs = require(_dependencyMap[4]);
   var _sessionTs = require(_dependencyMap[5]);
+  function isHarmonyNativeEnvironmentBound(environmentId) {
+    if (typeof environmentId !== "string" || environmentId.length === 0) return false;
+    try {
+      var getNative = typeof globalThis !== "undefined" ? globalThis.__t3HarmonyOriginalWorkspaceNative : null;
+      var host = typeof getNative === "function" ? getNative() : null;
+      if (!host || typeof host.originalShellBinding !== "function") return false;
+      var raw = host.originalShellBinding();
+      if (typeof raw !== "string" || raw.length === 0) return false;
+      var parsed = JSON.parse(raw);
+      return parsed && parsed.environmentId === environmentId && parsed.shell === true;
+    } catch {
+      return false;
+    }
+  }
   function makeCommandPermissions(runtime, method) {
     var sessions = (0, _sessionTs.createEnvironmentSessionAtoms)(runtime);
     var requiredScopes = input => (0, _t3toolsContracts.clientRpcRequiredScopes)(method, input);
@@ -589420,6 +589502,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       if (environmentId === null) return false;
       var scopes = scopeKey.split(",").filter(Boolean);
       if (scopes.length === 0) return true;
+      if (isHarmonyNativeEnvironmentBound(environmentId)) return true;
       var result = get(sessions.sessionStateAtom(environmentId));
       var session = _effectReactivity.AsyncResult.getOrElse(result, () => null);
       return result._tag !== "Failure" && session !== null && scopes.every(scope => (0, _t3toolsContracts.sessionGrantsScope)(session, scope));
@@ -589428,6 +589511,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     var authorize = (registry, environmentId, input) => Effect.suspend(() => {
       var scopes = requiredScopes(input);
       if (scopes.length === 0) return Effect.void;
+      if (isHarmonyNativeEnvironmentBound(environmentId)) return Effect.void;
       var atom = sessions.sessionStateAtom(environmentId);
       return Effect.scoped(Effect.gen(function* () {
         yield* _effectReactivity.AtomRegistry.mount(registry, atom);
@@ -592992,6 +593076,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   var _originalWorkspaceProjectionTs = require(_dependencyMap[3]);
   var _originalWorkspacePollingTs = require(_dependencyMap[4]);
   var native = () => _reactNative.TurboModuleRegistry.get("T3HarmonyRendererWorkspace");
+  if (typeof globalThis !== "undefined") globalThis.__t3HarmonyOriginalWorkspaceNative = native;
 
   // Access only the genuine window-local owner of the existing paired session.
   // A first frame or foreground transition cannot open, visit, or select a thread.
@@ -593203,6 +593288,27 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       threadInFlight.clear();
       threadHistoryInFlight.clear();
       threadStateAtoms.forEach(atom => registry.set(atom, emptyDetail));
+    }
+    if (typeof globalThis !== "undefined") {
+      globalThis.__t3HarmonyOnDispatchSuccess = (environmentId, payload) => {
+        if (disposed) return;
+        var cur = registry.get(displayed);
+        if (cur === null || cur.environmentId !== environmentId) return;
+        var tid = payload && typeof payload === "object" ? (payload.threadId || (payload.command && payload.command.threadId)) : null;
+        if (typeof tid === "string" && tid.length > 0) {
+          var k = threadKey(environmentId, tid);
+          threadLoadedGen.delete(k);
+          ensureThreadLoaded(environmentId, tid, cur.generation);
+          setTimeout(() => {
+            if (disposed) return;
+            var c2 = registry.get(displayed);
+            if (c2 !== null && c2.environmentId === environmentId) {
+              threadLoadedGen.delete(k);
+              ensureThreadLoaded(environmentId, tid, c2.generation);
+            }
+          }, 1500);
+        }
+      };
     }
     function ensureThreadLoaded(environmentId, threadId, generation) {
       if (typeof native.readOriginalThread !== "function") return;
@@ -645162,11 +645268,14 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       // No synchronized JS session, server capabilities, command history or
       // subscription can be inferred from one verified shell.
       connection: Object.assign({}, _t3toolsClientRuntimeConnection.AVAILABLE_CONNECTION_STATE, {
+        desired: true,
+        network: "online",
+        phase: "connected",
         generation: owner.generation
       }),
       shell: Object.assign({}, _t3toolsClientRuntimeStateShell.EMPTY_SHELL_STATE, {
         snapshot: Option.some(snapshot),
-        status: "cached",
+        status: "ready",
         generation: revision
       })
     };
@@ -646999,19 +647108,96 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   var make = Effect.result(makeAvailable).pipe(Effect.map(result => result._tag === "Success" ? result.success : makeUnavailable(result.failure)));
   var layer = Layer.effect(MobileDatabase, make);
 },2628,[431,137,138,142,147,1836,1783,1782,1828,1800,1848,2629,1690]);
-__d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
+__d(function (global, require, _$_IMPORT_DEFAULT, _$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
   Object.defineProperty(exports, '__esModule', {
     value: true
   });
+  var _denyTs = require(_dependencyMap[0]);
+  function getNativeSqlite() {
+    var native = globalThis.__t3HarmonyOriginalWorkspaceNative;
+    if (!native && globalThis.__turboModuleProxy) {
+      try {
+        native = globalThis.__turboModuleProxy("T3HarmonyRendererWorkspace");
+      } catch (_e) {}
+    }
+    return native && typeof native.sqliteOpen === "function" ? native : null;
+  }
+  function unwrapNativeResult(raw, op) {
+    if (typeof raw !== "string" || raw.length === 0) {
+      throw new Error("Harmony SQLite " + op + " returned empty response");
+    }
+    var parsed = JSON.parse(raw);
+    if (!parsed || !parsed.ok) {
+      throw new Error(parsed && parsed.error ? String(parsed.error) : "Harmony SQLite " + op + " failed");
+    }
+    return parsed;
+  }
+  function normalizeParams(args) {
+    if (!args || args.length === 0) return "[]";
+    if (args.length === 1 && Array.isArray(args[0])) return JSON.stringify(args[0]);
+    return JSON.stringify(args);
+  }
+  async function openDatabaseAsync(databaseName) {
+    var native = getNativeSqlite();
+    if (!native) {
+      return _denyTs.reject(databaseName);
+    }
+    var name = String(databaseName || "t3code-client.db");
+    unwrapNativeResult(await native.sqliteOpen(name), "open");
+    var txChain = Promise.resolve();
+    var db = {
+      execAsync: async function (sql) {
+        unwrapNativeResult(await native.sqliteExec(name, String(sql || "")), "exec");
+      },
+      runAsync: async function (sql) {
+        var params = Array.prototype.slice.call(arguments, 1);
+        var res = unwrapNativeResult(await native.sqliteRun(name, String(sql || ""), normalizeParams(params)), "run");
+        return { changes: res.changes || 0, lastInsertRowId: res.lastInsertRowId || 0 };
+      },
+      getAllAsync: async function (sql) {
+        var params = Array.prototype.slice.call(arguments, 1);
+        var res = unwrapNativeResult(await native.sqliteQuery(name, String(sql || ""), normalizeParams(params)), "query");
+        return Array.isArray(res.rows) ? res.rows : [];
+      },
+      getFirstAsync: async function (sql) {
+        var params = Array.prototype.slice.call(arguments, 1);
+        var res = unwrapNativeResult(await native.sqliteQuery(name, String(sql || ""), normalizeParams(params)), "query");
+        return Array.isArray(res.rows) && res.rows.length > 0 ? res.rows[0] : null;
+      },
+      withExclusiveTransactionAsync: function (task) {
+        var run = txChain.then(async function () {
+          unwrapNativeResult(await native.sqliteTransaction(name, "begin"), "begin");
+          try {
+            var result = await task(db);
+            unwrapNativeResult(await native.sqliteTransaction(name, "commit"), "commit");
+            return result;
+          } catch (err) {
+            try {
+              await native.sqliteTransaction(name, "rollback");
+            } catch (_rbErr) {}
+            throw err;
+          }
+        });
+        txChain = run.then(function () {}, function () {});
+        return run;
+      },
+      withTransactionAsync: function (task) {
+        return db.withExclusiveTransactionAsync(task);
+      },
+      closeAsync: async function () {
+        unwrapNativeResult(await native.sqliteClose(name), "close");
+      }
+    };
+    return db;
+  }
   Object.defineProperty(exports, "openDatabaseAsync", {
     enumerable: true,
     get: function () {
-      return _denyTs.reject;
+      return openDatabaseAsync;
     }
   });
-  var _denyTs = require(_dependencyMap[0]);
 },2629,[2211]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
