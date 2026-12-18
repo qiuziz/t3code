@@ -45,7 +45,7 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
   if (key.includes('arrow.clockwise') || label.includes('refresh')) return $r('sys.symbol.arrow_clockwise');
   if (key.includes('checkmark') || label.includes('done')) return $r('sys.symbol.checkmark');
   if (key.includes('line.3.horizontal') || label.includes('filter')) return $r('sys.symbol.dot_grid_1x2');
-  if (key.includes('chevron.left') || label.includes('back')) return $r('sys.symbol.arrow_left');
+  if (key.includes('chevron.left') || label.includes('back')) return $r('sys.symbol.chevron_left');
   if (key.includes('doc') || label.includes('file')) return $r('sys.symbol.doc_text');
   return undefined;
 }
@@ -350,11 +350,33 @@ export struct OriginalV5NativeHeader {
     }
   }
 
+  private isDarkHeader(): boolean {
+    const hex = this.header.tint;
+    if (hex.length !== 9 || !hex.startsWith('#')) return false;
+    const r = Number.parseInt(hex.slice(3, 5), 16);
+    const g = Number.parseInt(hex.slice(5, 7), 16);
+    const b = Number.parseInt(hex.slice(7, 9), 16);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return false;
+    return (r * 299 + g * 587 + b * 114) / 1000 > 140;
+  }
+
+  private headerPillBg(): string {
+    return this.isDarkHeader() ? '#EB202124' : '#F5FFFFFF';
+  }
+
+  private headerPillBorder(): string {
+    return this.isDarkHeader() ? '#24FFFFFF' : '#14000000';
+  }
+
+  private headerPillShadow(): string {
+    return this.isDarkHeader() ? '#38000000' : '#12000000';
+  }
+
   @Builder
   private side(slots: HeaderSlot[], width: number): void {
     if (width > 0) {
       Scroll() {
-        Row() {
+        Row({ space: 6 }) {
           ForEach(slots, (slot: HeaderSlot): void => {
             if (slot.mode === 'react') {
               this.reactContent(slot, slot.width, TOP_ROW_VP)
@@ -362,14 +384,18 @@ export struct OriginalV5NativeHeader {
               Blank().width(slot.width).height(1)
             } else if (slot.mode === 'button') {
               if (headerButtonSymbol(slot.iconName, slot.title) !== undefined) {
-                Button({ type: ButtonType.Normal, stateEffect: true }) {
-                  SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
-                    .fontSize(20).fontColor([this.header.tint])
-                }
-                .width(slot.width).height(CONTROL_VP)
-                .backgroundColor(Color.Transparent)
-                .enabled(!slot.disabled).accessibilityText(slot.title)
-                .onClick((): void => { this.press(slot.tag); })
+                Stack({ alignContent: Alignment.Center }) {
+                  Button({ type: ButtonType.Circle, stateEffect: true }) {
+                    SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
+                      .fontSize(20).fontColor([this.header.tint])
+                  }
+                  .width(40).height(40)
+                  .backgroundColor(this.headerPillBg())
+                  .border({ width: 1, color: this.headerPillBorder() })
+                  .shadow({ radius: 10, color: this.headerPillShadow(), offsetX: 0, offsetY: 2 })
+                  .enabled(!slot.disabled).accessibilityText(slot.title)
+                  .onClick((): void => { this.press(slot.tag); })
+                }.width(slot.width).height(CONTROL_VP)
               } else {
                 Button(slot.title)
                   .height(CONTROL_VP).fontSize(13)
@@ -380,10 +406,10 @@ export struct OriginalV5NativeHeader {
             }
             // A flexible spacer is zero in a tight strip; it cannot hide a React item to create a fake slot.
           }, (slot: HeaderSlot): string => String(slot.tag))
-        }.height('100%')
+        }.height('100%').alignItems(VerticalAlign.Center)
       }
       .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-      .width(width).height('100%').clip(true)
+      .width(width).height('100%').clip(false)
     }
   }
 
@@ -391,11 +417,16 @@ export struct OriginalV5NativeHeader {
     Row() {
       if (this.header.visible && this.localWidth > 0) {
         if (this.header.showBack) {
-          Button({ type: ButtonType.Normal, stateEffect: true }) {
-            SymbolGlyph($r('sys.symbol.arrow_left')).fontSize(21).fontColor([this.header.tint])
-          }
-          .width(this.layout.back).height(CONTROL_VP).backgroundColor(Color.Transparent)
-          .accessibilityText(this.header.backLabel).onClick((): void => { this.back(); })
+          Stack({ alignContent: Alignment.Center }) {
+            Button({ type: ButtonType.Circle, stateEffect: true }) {
+              SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(20).fontColor([this.header.tint])
+            }
+            .width(40).height(40)
+            .backgroundColor(this.headerPillBg())
+            .border({ width: 1, color: this.headerPillBorder() })
+            .shadow({ radius: 10, color: this.headerPillShadow(), offsetX: 0, offsetY: 2 })
+            .accessibilityText(this.header.backLabel).onClick((): void => { this.back(); })
+          }.width(this.layout.back).height(CONTROL_VP)
         }
         this.side(this.header.leading, this.layout.left)
         Column() {

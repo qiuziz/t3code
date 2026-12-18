@@ -387,7 +387,7 @@ struct OriginalWorkspaceSplitHost {
           .maxSideBarWidth(this.requestedBarWidth())
           .minContentWidth(this.wanted.mode === 'oneBesideSecondary' ? this.wanted.secondaryWidth : 0)
           .autoHide(false)
-          .divider(null)
+          .divider(this.wanted.mode === 'oneBesideSecondary' ? { strokeWidth: 0.5, color: '#1F808080', startMargin: 0, endMargin: 0 } : null)
           .onChange((visible: boolean): void => { this.sidebarShown(visible); })
           .width('100%')
           .height('100%')
