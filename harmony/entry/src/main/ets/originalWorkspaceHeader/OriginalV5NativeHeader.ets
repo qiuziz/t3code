@@ -57,6 +57,9 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
   if (key.includes('folder')) return $r('sys.symbol.folder');
   if (key.includes('clock')) return $r('sys.symbol.clock');
   if (key.includes('info')) return $r('sys.symbol.info_circle');
+  if (key.includes('trash') || label.includes('delete')) return $r('sys.symbol.trash');
+  if (key.includes('star')) return $r('sys.symbol.star');
+  if (key.includes('eye')) return $r('sys.symbol.eye');
   if (key.includes('doc') || label.includes('file')) return $r('sys.symbol.doc_text');
   return undefined;
 }
@@ -377,7 +380,7 @@ export struct OriginalV5NativeHeader {
         }
       }
       .width(cap).height(Math.min(slot.height, heightCap))
-      .offset({ x: slot.originX !== 0 ? -slot.originX : 0, y: 0 })
+      .offset({ x: slot.originX < 0 ? -slot.originX : 0, y: 0 })
     }
   }
 
@@ -490,7 +493,7 @@ export struct OriginalV5NativeHeader {
               .fontColor(this.header.subtitleColor)
           }
         }
-        .width(this.layout.middle).height('100%').justifyContent(FlexAlign.Center).clip(true)
+        .width(this.layout.middle).height('100%').justifyContent(FlexAlign.Center).alignItems(this.header.customTitle !== undefined ? HorizontalAlign.Start : HorizontalAlign.Center).clip(true)
         this.side(this.header.trailing, this.layout.right, Alignment.End)
       }
     }
