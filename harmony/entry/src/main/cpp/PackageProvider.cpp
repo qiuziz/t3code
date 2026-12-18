@@ -18,6 +18,7 @@ std::vector<std::shared_ptr<rnoh::Package>> makeQualifiedOriginalNativeFactories
 namespace {
 constexpr char kT3KeyboardCommandsName[] = "ViewManagerAdapter_T3KeyboardCommands";
 constexpr char kRNSScreenContentWrapperName[] = "RNSScreenContentWrapper";
+constexpr char kRNSScrollViewMarkerName[] = "RNSScrollViewMarker";
 constexpr char kRNCSafeAreaViewName[] = "RNCSafeAreaView";
 constexpr char kPresentationSourceName[] = "ViewManagerAdapter_T3NativeControls_PresentationSource";
 constexpr char kExpoPasteInputName[] = "ViewManagerAdapter_ExpoPasteInput";
@@ -84,6 +85,29 @@ class RNSScreenContentWrapperDescriptor final : public facebook::react::Concrete
   void adopt(facebook::react::ShadowNode& node) const override {
     ConcreteComponentDescriptor::adopt(node);
     static_cast<RNSScreenContentWrapperShadowNode&>(node).ensureFillParent();
+  }
+};
+
+using RNSScrollViewMarkerBase = facebook::react::ConcreteViewShadowNode<kRNSScrollViewMarkerName, facebook::react::ViewProps>;
+class RNSScrollViewMarkerShadowNode final : public RNSScrollViewMarkerBase {
+ public:
+  using RNSScrollViewMarkerBase::RNSScrollViewMarkerBase;
+  void ensureFillParent() {
+    auto yogaStyle = yogaNode_.style();
+    yogaStyle.setFlexGrow(facebook::yoga::FloatOptional{1.0f});
+    auto h = yogaStyle.dimension(facebook::yoga::Dimension::Height);
+    if (h.isUndefined() || h.isAuto()) {
+      yogaStyle.setDimension(facebook::yoga::Dimension::Height, facebook::yoga::StyleSizeLength::percent(100.0f));
+    }
+    yogaNode_.setStyle(yogaStyle);
+  }
+};
+class RNSScrollViewMarkerDescriptor final : public facebook::react::ConcreteComponentDescriptor<RNSScrollViewMarkerShadowNode> {
+ public:
+  using ConcreteComponentDescriptor::ConcreteComponentDescriptor;
+  void adopt(facebook::react::ShadowNode& node) const override {
+    ConcreteComponentDescriptor::adopt(node);
+    static_cast<RNSScrollViewMarkerShadowNode&>(node).ensureFillParent();
   }
 };
 
@@ -624,6 +648,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
     return {
         facebook::react::concreteComponentDescriptorProvider<T3KeyboardCommandsDescriptor>(),
         facebook::react::concreteComponentDescriptorProvider<RNSScreenContentWrapperDescriptor>(),
+        facebook::react::concreteComponentDescriptorProvider<RNSScrollViewMarkerDescriptor>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<RNCSafeAreaViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<PresentationSourceShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoPasteInputShadowNode>>(),
@@ -645,6 +670,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
     return {
         {kT3KeyboardCommandsName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
         {kRNSScreenContentWrapperName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
+        {kRNSScrollViewMarkerName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
         {kRNCSafeAreaViewName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
         {kPresentationSourceName, std::make_shared<PresentationSourceJSIBinder>()},
         {kExpoPasteInputName, std::make_shared<ExpoPasteInputJSIBinder>()},

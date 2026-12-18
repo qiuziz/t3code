@@ -32,7 +32,7 @@
   var _t3toolsClientRuntimeConnection = require("@t3tools/client-runtime/connection");
   var _t3toolsClientRuntimeStateShell = require("@t3tools/client-runtime/state/shell");
   var _t3toolsClientRuntimeStateThreads = require("@t3tools/client-runtime/state/threads");
-  var _t3toolsClientRuntimeStateOrchestrationV2Projection = require("@t3tools/client-runtime/state/orchestration-v2-projection");
+  var _t3toolsSharedOrchestrationV2BoundedSnapshot = require("../../../packages/shared/src/orchestrationV2BoundedSnapshot.ts");
   var _effectOption = require("effect/Option");
   var Option = _interopNamespace(_effectOption);
   var _effectSchema = require("effect/Schema");
@@ -99,7 +99,7 @@
     }
     return {
       sequence: snap.snapshotSequence,
-      projection: (0, _t3toolsClientRuntimeStateOrchestrationV2Projection.restoreCachedProjectionVisibility)(projection),
+      projection: (0, _t3toolsSharedOrchestrationV2BoundedSnapshot.boundedSnapshotProjection)(snap),
       historyCursor: snap.historyCursor ?? null,
       hasMoreHistory: snap.hasMoreHistory === true,
       latestLocalTurnOrdinal: snap.latestLocalTurnOrdinal ?? null
@@ -136,7 +136,7 @@
       if (detail.projection.thread.id !== preloaded.threadId || detail.projection.thread.deletedAt !== null || detail.hasMoreHistory === true || detail.historyCursor != null || detail.projection.turnItems.some(row => row.threadId !== preloaded.threadId) || detail.projection.messages.some(row => row.threadId !== preloaded.threadId) || detail.projection.visibleTurnItems.some(row => row.visibility === "local" && row.sourceThreadId !== preloaded.threadId)) return null;
       var state = Object.assign({}, _t3toolsClientRuntimeStateThreads.EMPTY_ENVIRONMENT_THREAD_STATE, {
         sequence: detail.snapshotSequence,
-        data: Option.some((0, _t3toolsClientRuntimeStateOrchestrationV2Projection.restoreCachedProjectionVisibility)(detail.projection)),
+        data: Option.some((0, _t3toolsSharedOrchestrationV2BoundedSnapshot.boundedSnapshotProjection)(detail)),
         status: "cached"
       });
       return {

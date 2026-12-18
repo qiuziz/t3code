@@ -11,6 +11,7 @@ import {
 import { resolveSfSymbolResource } from './OriginalSymbolMap';
 
 const RNS_SCREEN_CONTENT_WRAPPER_NAME: string = 'RNSScreenContentWrapper';
+const RNS_SCROLL_VIEW_MARKER_NAME: string = 'RNSScrollViewMarker';
 const T3_COMPOSER_EDITOR_NAME: string = 'ViewManagerAdapter_T3ComposerEditor';
 const SYMBOL_MODULE_NAME: string = 'ViewManagerAdapter_SymbolModule';
 const EXPO_BLUR_VIEW_NAME: string = 'ViewManagerAdapter_ExpoBlur_ExpoBlurView';
@@ -804,7 +805,7 @@ struct OriginalExpoCameraView {
 
 @Builder
 function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
-  if (ctx.componentName === RNS_SCREEN_CONTENT_WRAPPER_NAME) {
+  if (ctx.componentName === RNS_SCREEN_CONTENT_WRAPPER_NAME || ctx.componentName === RNS_SCROLL_VIEW_MARKER_NAME) {
     OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === T3_COMPOSER_EDITOR_NAME) {
     OriginalComposerEditorView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
@@ -831,6 +832,7 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
   override createWrappedCustomRNComponentBuilderByComponentNameMap(): Map<string, WrappedBuilder<[ComponentBuilderContext]>> {
     const map: Map<string, WrappedBuilder<[ComponentBuilderContext]>> = new Map();
     map.set(RNS_SCREEN_CONTENT_WRAPPER_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(RNS_SCROLL_VIEW_MARKER_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(T3_COMPOSER_EDITOR_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(SYMBOL_MODULE_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(ENRICHED_MARKDOWN_NAME, wrapBuilder(buildOriginalEnrichedMarkdownView));

@@ -1,0 +1,201 @@
+// Copyright © 2024 650 Industries.
+'use client';
+import { jsx as _jsx } from "react/jsx-runtime";
+import { createRef, PureComponent } from 'react';
+import { findNodeHandle, NativeComponentRegistry } from 'react-native';
+import { SharedObject } from '../../../node_modules/.pnpm/expo-modules-core@58.1.0_patch_hash=664c5922b030643a22ce05bb70f7b24565a100a9fdb3881f869_3beed78c5b251db6cf0ce008a80f419a/node_modules/expo-modules-core/build/SharedObject';
+import { requireNativeModule } from '../../../node_modules/.pnpm/expo-modules-core@58.1.0_patch_hash=664c5922b030643a22ce05bb70f7b24565a100a9fdb3881f869_3beed78c5b251db6cf0ce008a80f419a/node_modules/expo-modules-core/build/requireNativeModule';
+// To make the transition from React Native's `requireNativeComponent` to Expo's
+// `requireNativeViewManager` as easy as possible, `requireNativeViewManager` is a drop-in
+// replacement for `requireNativeComponent`.
+//
+// For each view manager, we create a wrapper component that accepts all the props available to
+// the author of the universal module. This wrapper component splits the props into two sets: props
+// passed to React Native's View (ex: style, testID) and custom view props, which are passed to the
+// adapter view component in a prop called `proxiedProperties`.
+
+// Harmony: Expo view methods normally come from the module's ViewPrototypes, which the
+// Harmony Expo host does not publish. T3ComposerEditor implements blur/focus/setSelection
+// as Fabric view commands on the ArkTS side, so expose them on the ref here.
+function installHarmonyComposerCommands(NativeComponent, moduleName) {
+    if (moduleName !== 'T3ComposerEditor') return;
+    var dispatchCommand = null;
+    try {
+        dispatchCommand = require('react-native/Libraries/ReactNative/RendererProxy').dispatchCommand;
+    } catch (_e) {
+        dispatchCommand = null;
+    }
+    function send(view, command, args) {
+        if (!dispatchCommand) return undefined;
+        var host = view && typeof view.getNativeRef === 'function' ? view.getNativeRef() : null;
+        if (!host && view && view.nativeRef) host = view.nativeRef.current;
+        if (!host) return undefined;
+        try {
+            dispatchCommand(host, command, args || []);
+        } catch (_e) {}
+        return undefined;
+    }
+    var proto = NativeComponent.prototype;
+    if (typeof proto.blur !== 'function') proto.blur = function () { return send(this, 'blur', []); };
+    if (typeof proto.focus !== 'function') proto.focus = function () { return send(this, 'focus', []); };
+    if (typeof proto.setSelection !== 'function') proto.setSelection = function (start, end) { return send(this, 'setSelection', [start, end]); };
+}
+
+/**
+ * A map that caches registered native components.
+ */ const nativeComponentsCache = new Map();
+/**
+ * Requires a React Native component using the static view config from an Expo module.
+ */ function requireNativeComponent(moduleName, viewName) {
+    const appIdentifier = globalThis.expo?.['__expo_app_identifier__'] ?? '';
+    const viewNameSuffix = appIdentifier ? `_${appIdentifier}` : '';
+    const nativeViewName = viewName ? `ViewManagerAdapter_${moduleName}_${viewName}${viewNameSuffix}` : `ViewManagerAdapter_${moduleName}${viewNameSuffix}`;
+    return NativeComponentRegistry.get(nativeViewName, ()=>{
+        const expoViewConfig = globalThis.expo?.getViewConfig(moduleName, viewName);
+        if (!expoViewConfig) {
+            console.warn('Unable to get the view config for %s from module %s', viewName ?? 'default view', moduleName);
+            return {
+                uiViewClassName: nativeViewName
+            };
+        }
+        return {
+            uiViewClassName: nativeViewName,
+            directEventTypes: expoViewConfig.directEventTypes,
+            validAttributes: addAttributeProcessing(expoViewConfig.validAttributes)
+        };
+    });
+}
+/**
+ * Unwraps a shared object to its id so that native receives the registry id
+ * instead of the JS wrapper. Other values are passed through unchanged.
+ */ function processPropValue(value) {
+    if (value != null && typeof value === 'object' && value instanceof SharedObject) {
+        // `__expo_shared_object_id__` is a hidden property installed by native and planned for
+        // removal; the `typeof` check guards against returning `undefined` once native stops
+        // setting the property.
+        // @ts-expect-error
+        const sharedObjectId = value.__expo_shared_object_id__;
+        if (typeof sharedObjectId === 'number') {
+            return sharedObjectId;
+        }
+    }
+    return value;
+}
+/**
+ * Wraps each attribute in the descriptor shape React Native expects and attaches `process`
+ * to unwrap shared objects to their registry id. `diff` is intentionally left unset so
+ * React Native falls back to its `deepDiffer` default, which does structural comparison
+ * for object/array props.
+ */ function addAttributeProcessing(validAttributes) {
+    const descriptor = {
+        process: processPropValue
+    };
+    const attributes = {};
+    for (const key of Object.keys(validAttributes)){
+        attributes[key] = descriptor;
+    }
+    return attributes;
+}
+/**
+ * Requires a React Native component from cache if possible. This prevents
+ * "Tried to register two views with the same name" errors on fast refresh, but
+ * also when there are multiple versions of the same package with native component.
+ */ function requireCachedNativeComponent(moduleName, viewName) {
+    const cacheKey = `${moduleName}_${viewName}`;
+    const cachedNativeComponent = nativeComponentsCache.get(cacheKey);
+    if (!cachedNativeComponent) {
+        const nativeComponent = requireNativeComponent(moduleName, viewName);
+        nativeComponentsCache.set(cacheKey, nativeComponent);
+        return nativeComponent;
+    }
+    return cachedNativeComponent;
+}
+/**
+ * Maps `aria-*`, `id` and `tabIndex` props to native props.
+ * Mirrors `Libraries/Components/View/View.js` in React Native 0.88.
+ */ function mapAriaProps(props) {
+    const { accessibilityState, accessibilityValue, 'aria-busy': ariaBusy, 'aria-checked': ariaChecked, 'aria-disabled': ariaDisabled, 'aria-expanded': ariaExpanded, 'aria-hidden': ariaHidden, 'aria-label': ariaLabel, 'aria-labelledby': ariaLabelledBy, 'aria-live': ariaLive, 'aria-selected': ariaSelected, 'aria-valuemax': ariaValueMax, 'aria-valuemin': ariaValueMin, 'aria-valuenow': ariaValueNow, 'aria-valuetext': ariaValueText, id, tabIndex, ...resolvedProps } = props;
+    if (ariaLabelledBy !== undefined) {
+        resolvedProps.accessibilityLabelledBy = ariaLabelledBy.split(/\s*,\s*/g);
+    }
+    if (ariaLabel !== undefined) {
+        resolvedProps.accessibilityLabel = ariaLabel;
+    }
+    if (ariaLive !== undefined) {
+        resolvedProps.accessibilityLiveRegion = ariaLive === 'off' ? 'none' : ariaLive;
+    }
+    if (ariaHidden !== undefined) {
+        resolvedProps.accessibilityElementsHidden = ariaHidden;
+        if (ariaHidden === true) {
+            resolvedProps.importantForAccessibility = 'no-hide-descendants';
+        }
+    }
+    if (id !== undefined) {
+        resolvedProps.nativeID = id;
+    }
+    if (tabIndex !== undefined) {
+        resolvedProps.focusable = !tabIndex;
+    }
+    if (accessibilityState != null || ariaBusy != null || ariaChecked != null || ariaDisabled != null || ariaExpanded != null || ariaSelected != null) {
+        resolvedProps.accessibilityState = {
+            busy: ariaBusy ?? accessibilityState?.busy,
+            checked: ariaChecked ?? accessibilityState?.checked,
+            disabled: ariaDisabled ?? accessibilityState?.disabled,
+            expanded: ariaExpanded ?? accessibilityState?.expanded,
+            selected: ariaSelected ?? accessibilityState?.selected
+        };
+    }
+    if (accessibilityValue != null || ariaValueMax != null || ariaValueMin != null || ariaValueNow != null || ariaValueText != null) {
+        resolvedProps.accessibilityValue = {
+            max: ariaValueMax ?? accessibilityValue?.max,
+            min: ariaValueMin ?? accessibilityValue?.min,
+            now: ariaValueNow ?? accessibilityValue?.now,
+            text: ariaValueText ?? accessibilityValue?.text
+        };
+    }
+    return resolvedProps;
+}
+/**
+ * A drop-in replacement for `requireNativeComponent`.
+ */ export function requireNativeViewManager(moduleName, viewName) {
+    const ReactNativeComponent = requireCachedNativeComponent(moduleName, viewName);
+    class NativeComponent extends PureComponent {
+        static displayName = viewName ? viewName : moduleName;
+        nativeRef = /*#__PURE__*/ createRef();
+        // This will be accessed from native when the prototype functions are called,
+        // in order to find the associated native view.
+        nativeTag = null;
+        componentDidMount() {
+            this.nativeTag = findNodeHandle(this.nativeRef.current);
+        }
+        /**
+     * The underlying host component
+     */ getNativeRef() {
+            return this.nativeRef.current;
+        }
+        render() {
+            return /*#__PURE__*/ _jsx(ReactNativeComponent, {
+                ...mapAriaProps(this.props),
+                ref: this.nativeRef
+            });
+        }
+    }
+    try {
+        const nativeModule = requireNativeModule(moduleName);
+        const nativeViewPrototype = nativeModule.ViewPrototypes[viewName ? `${moduleName}_${viewName}` : moduleName];
+        if (nativeViewPrototype) {
+            // Assign native view functions to the component prototype, so they can be accessed from the ref.
+            Object.assign(NativeComponent.prototype, nativeViewPrototype);
+        }
+        installHarmonyComposerCommands(NativeComponent, moduleName);
+    } catch  {
+    // `requireNativeModule` may throw an error when the native module cannot be found.
+    // In some tests we don't mock the entire modules, but we do want to mock native views. For now,
+    // until we still have to support the legacy modules proxy and don't have better ways to mock,
+    // let's just gracefully skip assigning the prototype functions.
+    // See: https://github.com/expo/expo/blob/main/packages/expo-modules-core/src/__tests__/NativeViewManagerAdapter-test.native.tsx
+    }
+    return NativeComponent;
+}
+
+//# sourceMappingURL=NativeViewManagerAdapter.native.js.map

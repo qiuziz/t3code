@@ -103,7 +103,10 @@ module.exports = function applyHarmonyMetro(baseConfig) {
         }
       }
 
-      if (resolved && resolved.type === "sourceFile" && typeof resolved.filePath === "string" && resolved.filePath.endsWith("/expo-file-system/build/ExpoFileSystem.js")) {
+      if (resolved && resolved.type === "sourceFile" && typeof resolved.filePath === "string" && /\/expo-modules-core\/build\/NativeViewManagerAdapter(\.native)?\.js$/.test(resolved.filePath)) {
+      return { filePath: path.join(shimsDir, "nativeViewManagerAdapter.js"), type: "sourceFile" };
+    }
+    if (resolved && resolved.type === "sourceFile" && typeof resolved.filePath === "string" && resolved.filePath.endsWith("/expo-file-system/build/ExpoFileSystem.js")) {
       return { filePath: path.join(shimsDir, "expoFileSystem.js"), type: "sourceFile" };
     }
     return resolved;
