@@ -7,15 +7,76 @@ import {
   originalBarHeight, presentationIndex, sameTab, validateOriginalTabs
 } from './OriginalTabsPolicy';
 import { publishOriginalWorkspaceVisibility } from './OriginalWorkspaceVisibilityFence';
+import { IosTheme } from '../pages/components/IosTheme';
+import { templatePngTint } from '../originalSidebarDock/SidebarDockPolicy';
+
+function argbToHex(argb: number): string {
+  return '#' + (argb >>> 0).toString(16).padStart(8, '0');
+}
+
+function parseColorValueArgb(value: Object | undefined): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value >>> 0;
+  }
+  return undefined;
+}
+
+function tabImageKind(iconType: string, iconName: string, screenKey: string, label: string): string {
+  const name = iconName.toLowerCase();
+  const key = screenKey.toLowerCase();
+  const text = label.toLowerCase();
+  if (name.includes('pull') || key.includes('pull') || text === 'prs' || text.includes('pull request')) {
+    return 'pullRequests';
+  }
+  if (name.includes('issue') || key.includes('issue') || text === 'issues' || text.includes('issue')) {
+    return 'issues';
+  }
+  if (iconType === 'image' && text.length > 0) {
+    return text.includes('pr') ? 'pullRequests' : 'issues';
+  }
+  return '';
+}
+
+function resolveWorkspaceTabSymbol(iconName: string, selectedIconName: string, screenKey: string,
+  label: string, selected: boolean): Resource {
+  const raw = (selected && selectedIconName.length > 0 ? selectedIconName : iconName).toLowerCase();
+  const key = screenKey.toLowerCase();
+  const text = label.toLowerCase();
+  if (raw.includes('bubble') || raw.includes('message') || key.includes('thread') || text === 'chats') {
+    return selected ? $r('sys.symbol.message_fill') : $r('sys.symbol.message');
+  }
+  if (raw.includes('point.3') || raw.includes('workflow') || raw.includes('triangle') || key.includes('workflow') || text.includes('workflow')) {
+    return $r('sys.symbol.arrow_triangle_merge');
+  }
+  if (raw.includes('chart') || raw.includes('bar') || key.includes('usage') || text.includes('usage')) {
+    return $r('sys.symbol.histogram');
+  }
+  if (raw.includes('magnifyingglass') || key.includes('search') || text.includes('search')) {
+    return $r('sys.symbol.magnifyingglass');
+  }
+  if (raw.includes('gear') || key.includes('setting') || text.includes('setting') || text.includes('设置')) {
+    return $r('sys.symbol.gearshape');
+  }
+  return selected ? $r('sys.symbol.message_fill') : $r('sys.symbol.message');
+}
 
 class TabContentBinding {
   readonly id: TabIdentity;
   readonly content: Content;
-  readonly label: string;
-  constructor(id: TabIdentity, content: Content, label: string) {
+  public label: string;
+  public iconType: string;
+  public iconName: string;
+  public selectedIconName: string;
+  public badge: string;
+  constructor(id: TabIdentity, content: Content, label: string, iconType: string,
+    iconName: string, selectedIconName: string, badge: string) {
     this.id = id;
     this.content = content;
     this.label = label;
+    this.iconType = iconType;
+    this.iconName = iconName;
+    this.selectedIconName = selectedIconName;
+    this.badge = badge;
   }
 }
 
@@ -71,6 +132,11 @@ struct OriginalWorkspaceTabsHost {
   private rows: OriginalTabRow[] = [];
   @State private slots: TabContentBinding[] = [];
   @State private barHidden: boolean = false;
+  @State private selectedKey: string = '';
+  @State private isDarkScheme: boolean = IosTheme.isDark;
+  @State private tintArgb: number = 0;
+  @State private hasTintArgb: boolean = false;
+  @State private metaVersion: number = 0;
   private initialIndex: number = 0;
   private visualIndex: number = -1;
   private mountEpoch: number = 0;
@@ -176,7 +242,12 @@ struct OriginalWorkspaceTabsHost {
       const title = d.rawProps.title;
       const label = typeof title === 'string' && title.length > 0 ? title :
         d.rawProps.tabBarItemAccessibilityLabel ?? '';
-      next.push(new TabContentBinding(new TabIdentity(row.tag, row.screenKey), content, label));
+      const iconType = typeof d.rawProps.iconType === 'string' ? d.rawProps.iconType : 'sfSymbol';
+      const iconName = typeof d.rawProps.iconResourceName === 'string' ? d.rawProps.iconResourceName : '';
+      const selectedIconName = typeof d.rawProps.selectedIconResourceName === 'string' ? d.rawProps.selectedIconResourceName : '';
+      const badge = typeof d.rawProps.badgeValue === 'string' ? d.rawProps.badgeValue : '';
+      next.push(new TabContentBinding(new TabIdentity(row.tag, row.screenKey), content, label,
+        iconType, iconName, selectedIconName, badge));
     }
     if (this.slots.length > 0 && (this.slots.length !== next.length ||
       !this.slots.every((current: TabContentBinding, index: number): boolean =>
@@ -197,12 +268,34 @@ struct OriginalWorkspaceTabsHost {
       raw.rejectStaleNavStateUpdates === true, latestRows);
     this.rows = latestRows;
     this.barHidden = raw.tabBarHidden === true;
+    this.isDarkScheme = raw.colorScheme === 'dark' ? true :
+      raw.colorScheme === 'light' ? false : IosTheme.isDark;
+    const parsedTint = parseColorValueArgb(raw.tabBarTintColor as Object | undefined);
+    this.hasTintArgb = parsedTint !== undefined;
+    this.tintArgb = parsedTint ?? 0;
+    this.selectedKey = this.protocol.selectedScreenKey;
     if (this.slots.length === 0) {
       const chosen = presentationIndex(latestRows, this.protocol.selectedScreenKey, undefined);
       if (chosen < 0) return;
       this.initialIndex = chosen;
       this.mountEpoch += 1;
       this.slots = next;
+    } else {
+      let metaChanged = false;
+      for (let i = 0; i < this.slots.length; i++) {
+        const cur = this.slots[i];
+        const upd = next[i];
+        if (cur.label !== upd.label || cur.iconType !== upd.iconType || cur.iconName !== upd.iconName ||
+          cur.selectedIconName !== upd.selectedIconName || cur.badge !== upd.badge) {
+          cur.label = upd.label;
+          cur.iconType = upd.iconType;
+          cur.iconName = upd.iconName;
+          cur.selectedIconName = upd.selectedIconName;
+          cur.badge = upd.badge;
+          metaChanged = true;
+        }
+      }
+      if (metaChanged) this.metaVersion += 1;
     }
     this.inputLocked = this.nativeFault;
     this.emitSelection(decision);
@@ -225,6 +318,7 @@ struct OriginalWorkspaceTabsHost {
     if (this.inputLocked || !this.tabsReady || this.syncTimer !== -1 || index < 0 || index >= this.slots.length ||
       !this.screenIsLive(this.slots[index])) return;
     this.emitSelection(this.protocol.nativeTap(this.slots[index].id.screenKey, this.barHidden, this.rows));
+    this.selectedKey = this.protocol.selectedScreenKey;
     // Apply measured selection separately from the native click callback,
     // after ArkUI's own click-driven index proposal has been intercepted.
     this.queueAlignment();
@@ -251,6 +345,9 @@ struct OriginalWorkspaceTabsHost {
     if (this.ackTimer !== -1) clearTimeout(this.ackTimer);
     this.ackTimer = -1;
     this.visualIndex = index;
+    if (index >= 0 && index < this.slots.length) {
+      this.selectedKey = this.slots[index].id.screenKey;
+    }
     // Physical onChange acknowledges the controlled shift only. It must
     // never produce a second user event or feed navigation state back to JS.
     this.queueAlignment();
@@ -328,6 +425,57 @@ struct OriginalWorkspaceTabsHost {
     }
   }
 
+  private itemArgb(selected: boolean): number {
+    if (selected) {
+      if (this.hasTintArgb) return this.tintArgb;
+      return this.isDarkScheme ? 0xFFF5F5F7 : 0xFF171717;
+    }
+    return this.isDarkScheme ? 0xFF8E8E93 : 0xFF737373;
+  }
+
+  @Builder
+  private tabBarItem(slot: TabContentBinding): void {
+    Column({ space: 2 }) {
+      Stack({ alignContent: Alignment.TopEnd }) {
+        if (tabImageKind(slot.iconType, slot.iconName, slot.id.screenKey, slot.label) === 'pullRequests') {
+          Image($r('app.media.t3_sidebar_dock_pull_request'))
+            .width(22).height(22).objectFit(ImageFit.Contain)
+            .colorFilter(new ColorFilter(templatePngTint(this.itemArgb(this.selectedKey === slot.id.screenKey))))
+        } else if (tabImageKind(slot.iconType, slot.iconName, slot.id.screenKey, slot.label) === 'issues') {
+          Image($r('app.media.t3_sidebar_dock_issue'))
+            .width(22).height(22).objectFit(ImageFit.Contain)
+            .colorFilter(new ColorFilter(templatePngTint(this.itemArgb(this.selectedKey === slot.id.screenKey))))
+        } else {
+          SymbolGlyph(resolveWorkspaceTabSymbol(slot.iconName, slot.selectedIconName, slot.id.screenKey,
+            slot.label, this.selectedKey === slot.id.screenKey))
+            .fontSize(22)
+            .fontColor([argbToHex(this.itemArgb(this.selectedKey === slot.id.screenKey))])
+        }
+        if (this.metaVersion >= 0 && slot.badge.length > 0) {
+          Text(slot.badge)
+            .fontSize(9).fontWeight(FontWeight.Bold).fontColor('#FFFFFFFF')
+            .backgroundColor('#FFFF3B30')
+            .borderRadius(7)
+            .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+            .offset({ x: 8, y: -3 })
+        }
+      }
+      if (slot.label.length > 0) {
+        Text(slot.label)
+          .fontSize(10)
+          .fontWeight(this.selectedKey === slot.id.screenKey ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(argbToHex(this.itemArgb(this.selectedKey === slot.id.screenKey)))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .padding({ top: 4, bottom: 4 })
+  }
+
   @Builder
   private realTab(slot: TabContentBinding): void {
     TabContent() {
@@ -342,7 +490,7 @@ struct OriginalWorkspaceTabsHost {
           this.onTabVisibleArea(slot, visible, ratio);
         })
     }
-      .tabBar(slot.label)
+      .tabBar(this.tabBarItem(slot))
       .onWillShow((): void => { this.onWillShowTab(slot); })
       .onWillHide((): void => { this.onWillHideTab(slot); })
   }
@@ -355,6 +503,8 @@ struct OriginalWorkspaceTabsHost {
       }
         // The property applies to the genuine ArkUI TabBar, not TabContent.
         .barHeight(originalBarHeight(this.barHidden))
+        .barBackgroundColor(this.isDarkScheme ? '#F21C1C1E' : '#F7FFFFFF')
+        .divider({ strokeWidth: 0.5, color: this.isDarkScheme ? '#26FFFFFF' : '#1A000000' })
         .scrollable(false)
         .animationDuration(0)
         .onAppear((): void => { this.tabsDidAppear(); })
