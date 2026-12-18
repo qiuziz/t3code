@@ -3,6 +3,118 @@
     {
       "name": "start_window_background",
       "value": "#FFFFFF"
+    },
+    {
+      "name": "label",
+      "value": "#000000"
+    },
+    {
+      "name": "secondaryLabel",
+      "value": "#993C3C43"
+    },
+    {
+      "name": "tertiaryLabel",
+      "value": "#4D3C3C43"
+    },
+    {
+      "name": "quaternaryLabel",
+      "value": "#2E3C3C43"
+    },
+    {
+      "name": "link",
+      "value": "#007AFF"
+    },
+    {
+      "name": "placeholderText",
+      "value": "#4D3C3C43"
+    },
+    {
+      "name": "separator",
+      "value": "#4A3C3C43"
+    },
+    {
+      "name": "opaqueSeparator",
+      "value": "#C6C6C8"
+    },
+    {
+      "name": "systemBackground",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "secondarySystemBackground",
+      "value": "#F2F2F7"
+    },
+    {
+      "name": "tertiarySystemBackground",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "systemGroupedBackground",
+      "value": "#F2F2F7"
+    },
+    {
+      "name": "secondarySystemGroupedBackground",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "systemBlue",
+      "value": "#007AFF"
+    },
+    {
+      "name": "systemGreen",
+      "value": "#34C759"
+    },
+    {
+      "name": "systemIndigo",
+      "value": "#5856D6"
+    },
+    {
+      "name": "systemOrange",
+      "value": "#FF9500"
+    },
+    {
+      "name": "systemPink",
+      "value": "#FF2D55"
+    },
+    {
+      "name": "systemPurple",
+      "value": "#AF52DE"
+    },
+    {
+      "name": "systemRed",
+      "value": "#FF3B30"
+    },
+    {
+      "name": "systemTeal",
+      "value": "#30B0C7"
+    },
+    {
+      "name": "systemYellow",
+      "value": "#FFCC00"
+    },
+    {
+      "name": "systemGray",
+      "value": "#8E8E93"
+    },
+    {
+      "name": "systemGray2",
+      "value": "#AEAEB2"
+    },
+    {
+      "name": "systemGray3",
+      "value": "#C7C7CC"
+    },
+    {
+      "name": "systemGray4",
+      "value": "#D1D1D6"
+    },
+    {
+      "name": "systemGray5",
+      "value": "#E5E5EA"
+    },
+    {
+      "name": "systemGray6",
+      "value": "#F2F2F7"
     }
   ]
 }

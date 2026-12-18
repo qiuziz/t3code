@@ -82,7 +82,18 @@
   var DAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   function pad2(n) { return n < 10 ? "0" + n : String(n); }
 
-  if (typeof IntlObj.DateTimeFormat !== "function") {
+  var _needsDateTimePolyfill = typeof IntlObj.DateTimeFormat !== "function";
+  if (!_needsDateTimePolyfill) {
+    try {
+      var _probe = new IntlObj.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit" }).format(new Date(0));
+      if (typeof _probe !== "string" || _probe.length === 0 || _probe.indexOf("not implemented") !== -1) {
+        _needsDateTimePolyfill = true;
+      }
+    } catch (_e) {
+      _needsDateTimePolyfill = true;
+    }
+  }
+  if (_needsDateTimePolyfill) {
     function DateTimeFormat(locales, options) {
       if (!(this instanceof DateTimeFormat)) return new DateTimeFormat(locales, options);
       this._locale = normLocale(locales);
@@ -154,6 +165,15 @@
       return parts.join(" ");
     };
     IntlObj.DateTimeFormat = DateTimeFormat;
+    Date.prototype.toLocaleTimeString = function (locales, options) {
+      return new DateTimeFormat(locales, Object.assign({ hour: "2-digit", minute: "2-digit" }, options || {})).format(this);
+    };
+    Date.prototype.toLocaleDateString = function (locales, options) {
+      return new DateTimeFormat(locales, Object.assign({ year: "numeric", month: "short", day: "numeric" }, options || {})).format(this);
+    };
+    Date.prototype.toLocaleString = function (locales, options) {
+      return new DateTimeFormat(locales, Object.assign({ year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }, options || {})).format(this);
+    };
   }
 
   if (typeof IntlObj.Collator !== "function") {

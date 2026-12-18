@@ -4,7 +4,7 @@ const expoConfig = {
   name: "T3 Code",
   slug: "t3code",
   scheme: "t3",
-  version: "0.2.6",
+  version: "0.2.8",
   extra: {},
 };
 const Constants = {
@@ -19,7 +19,7 @@ const Constants = {
   statusBarHeight: 44,
   systemFonts: [],
   sessionId: "harmony-session",
-  getWebViewUserAgentAsync: async function () { return "T3CodeHarmony/0.2.6"; },
+  getWebViewUserAgentAsync: async function () { return "T3CodeHarmony/0.2.8"; },
 };
 exports.ExecutionEnvironment = {
   Bare: "bare",

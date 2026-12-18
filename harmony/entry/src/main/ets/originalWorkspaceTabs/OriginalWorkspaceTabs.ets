@@ -139,6 +139,7 @@ struct OriginalWorkspaceTabsHost {
   @State private metaVersion: number = 0;
   @State private hostWidth: number = 0;
   @State private hostHeight: number = 0;
+  @State private hostGlobalX: number = 0;
   private initialIndex: number = 0;
   private visualIndex: number = -1;
   private mountEpoch: number = 0;
@@ -317,7 +318,7 @@ struct OriginalWorkspaceTabsHost {
   }
 
   private isExpandedWide(): boolean {
-    return this.hostWidth >= 720 && this.hostHeight >= 600;
+    return (this.hostGlobalX + this.hostWidth) >= 720 && this.hostHeight >= 500;
   }
 
   private tabBarTap(index: number): void {
@@ -620,9 +621,13 @@ struct OriginalWorkspaceTabsHost {
     .onAreaChange((_old: Area, area: Area): void => {
       const w = Number(area.width);
       const h = Number(area.height);
-      if (Number.isFinite(w) && Number.isFinite(h) && (w !== this.hostWidth || h !== this.hostHeight)) {
+      const gx = Number(area.globalPosition.x ?? 0);
+      const safeGx = Number.isFinite(gx) ? gx : 0;
+      if (Number.isFinite(w) && Number.isFinite(h) &&
+        (w !== this.hostWidth || h !== this.hostHeight || safeGx !== this.hostGlobalX)) {
         this.hostWidth = w;
         this.hostHeight = h;
+        this.hostGlobalX = safeGx;
       }
     })
   }

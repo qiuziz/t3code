@@ -25,6 +25,8 @@
 #include "originalRuntime/OriginalExpoCamera088.h"
 #include "originalRuntime/OriginalExpoGlassAndVoice088.h"
 #include "originalRuntime/OriginalExpoAudio088.h"
+#include "originalRuntime/OriginalExpoCrypto088.h"
+#include "originalRuntime/OriginalT3BridgeModules088.h"
 #include <stdexcept>
 #include <utility>
 
@@ -66,6 +68,8 @@ std::vector<std::shared_ptr<rnoh::Package>> makeQualifiedOriginalNativeFactories
       original::makeOriginalExpoCamera088Package(context),
       original::makeOriginalExpoGlassAndVoice088Package(context),
       original::makeOriginalExpoAudio088Package(context),
+      original::makeOriginalExpoCrypto088Package(context),
+      original::makeOriginalT3BridgeModules088Package(context),
       makeOriginalCompactStackPackage(context),
       makeOriginalLegacyEnvelopePackage(context),
       makeOriginalWorkspaceHeaderPackage(context),

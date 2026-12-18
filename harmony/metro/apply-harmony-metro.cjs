@@ -65,7 +65,12 @@ module.exports = function applyHarmonyMetro(baseConfig) {
       const fromRnoh = origin.startsWith(rnohDir);
 
       if (moduleName === "@react-native/assets-registry/path-support") { return { type: "sourceFile", filePath: fs.realpathSync(path.join(mobileRoot, "node_modules/react-native/Libraries/Image/AssetUtils.js")) }; }
-      if (moduleName === "@react-native/assets-registry/registry") { return { type: "sourceFile", filePath: fs.realpathSync(path.join(mobileRoot, "node_modules/react-native/src/private/assets/AssetRegistry.js")) }; }
+      if (moduleName === "@react-native/assets-registry/registry") {
+        if (origin === path.join(rnohDir, "AssetRegistry.harmony.js")) {
+          return { type: "sourceFile", filePath: fs.realpathSync(path.join(mobileRoot, "node_modules/react-native/src/private/assets/AssetRegistry.js")) };
+        }
+        return { type: "sourceFile", filePath: path.join(rnohDir, "AssetRegistry.harmony.js") };
+      }
       if (moduleName === "@t3tools/contracts") {
         return { type: "sourceFile", filePath: path.join(repoRoot, "packages/contracts/src/index.ts") };
       }
