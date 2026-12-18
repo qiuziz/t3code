@@ -13,6 +13,76 @@ const SYMBOL_MODULE_NAME: string = 'ViewManagerAdapter_SymbolModule';
 const EXPO_BLUR_VIEW_NAME: string = 'ViewManagerAdapter_ExpoBlur_ExpoBlurView';
 const EXPO_GLASS_VIEW_NAME: string = 'ViewManagerAdapter_ExpoGlassEffect_GlassView';
 const EXPO_GLASS_CONTAINER_NAME: string = 'ViewManagerAdapter_ExpoGlassEffect_GlassContainer';
+const MENU_VIEW_NAME: string = 'MenuView';
+
+interface MenuActionAttributes {
+  destructive?: boolean;
+  disabled?: boolean;
+  hidden?: boolean;
+}
+
+interface MenuActionItem {
+  id?: string;
+  title?: string;
+  subtitle?: string;
+  state?: string;
+  image?: string;
+  displayInline?: boolean;
+  attributes?: MenuActionAttributes;
+  subactions?: Array<MenuActionItem>;
+}
+
+interface MenuViewRawProps {
+  actions?: Array<MenuActionItem>;
+  actionsHash?: string;
+  title?: string;
+  shouldOpenOnLongPress?: boolean;
+}
+
+interface MenuEventPayload {
+  event: string;
+}
+
+interface FlattenedMenuEntry {
+  id: string;
+  title: string;
+  subtitle: string;
+  destructive: boolean;
+  disabled: boolean;
+  selected: boolean;
+  symbolName: string;
+}
+
+function flattenMenuActions(actions: Array<MenuActionItem> | undefined, out: Array<FlattenedMenuEntry>): void {
+  if (!actions || !Array.isArray(actions)) {
+    return;
+  }
+  for (let i = 0; i < actions.length; i++) {
+    const item = actions[i];
+    if (!item || item.attributes?.hidden === true) {
+      continue;
+    }
+    const sub = item.subactions;
+    if (sub && Array.isArray(sub) && sub.length > 0) {
+      flattenMenuActions(sub, out);
+      continue;
+    }
+    const title: string = typeof item.title === 'string' ? item.title : '';
+    const id: string = typeof item.id === 'string' && item.id.length > 0 ? item.id : title;
+    if (title.length === 0 && id.length === 0) {
+      continue;
+    }
+    out.push({
+      id: id,
+      title: title.length > 0 ? title : id,
+      subtitle: typeof item.subtitle === 'string' ? item.subtitle : '',
+      destructive: item.attributes?.destructive === true,
+      disabled: item.attributes?.disabled === true,
+      selected: item.state === 'on',
+      symbolName: typeof item.image === 'string' ? item.image : '',
+    });
+  }
+}
 
 interface BlurGlassRawProps {
   tint?: string;
@@ -436,6 +506,103 @@ struct OriginalBlurGlassView {
   }
 }
 
+@Component
+struct OriginalMenuView {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  @State private entries: Array<FlattenedMenuEntry> = [];
+  @State private menuTitle: string = '';
+  @State private openOnLongPress: boolean = false;
+  private unregisterDescriptorChangesListener?: () => void = undefined;
+
+  private applyDescriptor(desc: Descriptor): void {
+    const raw = (desc.rawProps ?? {}) as MenuViewRawProps;
+    const flat: Array<FlattenedMenuEntry> = [];
+    flattenMenuActions(raw.actions, flat);
+    this.entries = flat;
+    this.menuTitle = typeof raw.title === 'string' ? raw.title : '';
+    this.openOnLongPress = raw.shouldOpenOnLongPress === true;
+  }
+
+  private emitMenuEvent(name: string, eventValue: string): void {
+    const payload: MenuEventPayload = { event: eventValue };
+    this.ctx.rnInstance.emitComponentEvent(this.tag, name, payload);
+  }
+
+  aboutToAppear(): void {
+    this.applyDescriptor(this.ctx.descriptorRegistry.getDescriptor<Descriptor>(this.tag));
+    this.unregisterDescriptorChangesListener = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(
+      this.tag,
+      (newDescriptor) => {
+        this.applyDescriptor(newDescriptor as Descriptor);
+      }
+    );
+  }
+
+  aboutToDisappear(): void {
+    this.unregisterDescriptorChangesListener?.();
+  }
+
+  @Builder
+  private buildNativeMenu() {
+    Menu() {
+      if (this.menuTitle.length > 0) {
+        MenuItem({ content: this.menuTitle })
+          .enabled(false)
+      }
+      ForEach(this.entries, (entry: FlattenedMenuEntry, index: number) => {
+        MenuItem({
+          content: entry.title,
+          labelInfo: entry.subtitle.length > 0 ? entry.subtitle : undefined,
+        })
+          .selected(entry.selected)
+          .selectIcon(entry.selected)
+          .enabled(!entry.disabled)
+          .contentFontColor(entry.destructive ? Color.Red : undefined)
+          .onClick(() => {
+            if (!entry.disabled) {
+              this.emitMenuEvent('pressAction', entry.id);
+            }
+          })
+      }, (entry: FlattenedMenuEntry, index: number) => String(index) + ':' + entry.id + ':' + entry.title + ':' + String(entry.selected))
+    }
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      if (this.openOnLongPress) {
+        Stack({ alignContent: Alignment.TopStart }) {
+          this.ctx.wrappedRNChildrenBuilder.builder(this.ctx, this.tag)
+        }
+        .width('100%')
+        .height('100%')
+        .bindContextMenu(this.buildNativeMenu(), ResponseType.LongPress, {
+          onAppear: () => {
+            this.emitMenuEvent('openMenu', '');
+          },
+          onDisappear: () => {
+            this.emitMenuEvent('closeMenu', '');
+          },
+        })
+      } else {
+        Stack({ alignContent: Alignment.TopStart }) {
+          this.ctx.wrappedRNChildrenBuilder.builder(this.ctx, this.tag)
+        }
+        .width('100%')
+        .height('100%')
+        .bindMenu(this.buildNativeMenu(), {
+          onAppear: () => {
+            this.emitMenuEvent('openMenu', '');
+          },
+          onDisappear: () => {
+            this.emitMenuEvent('closeMenu', '');
+          },
+        })
+      }
+    }
+  }
+}
+
 @Builder
 function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
   if (ctx.componentName === RNS_SCREEN_CONTENT_WRAPPER_NAME) {
@@ -450,6 +617,8 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
     OriginalBlurGlassView({ ctx: ctx.rnComponentContext, tag: ctx.tag, isGlass: true })
   } else if (ctx.componentName === EXPO_GLASS_CONTAINER_NAME) {
     OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === MENU_VIEW_NAME) {
+    OriginalMenuView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
 }
 
@@ -462,6 +631,7 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
     map.set(EXPO_BLUR_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(EXPO_GLASS_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(EXPO_GLASS_CONTAINER_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(MENU_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
     return map;
   }
 }
