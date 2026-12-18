@@ -15,6 +15,7 @@ export interface HeaderRowInput {
   actualHeight: number;
   reactsToPress: boolean;
   disabled: boolean;
+  hasIcon: boolean;
   hasMenu: boolean;
   searches: boolean;
   spacerSizing: string;
@@ -46,7 +47,8 @@ export function classifiesHeaderRow(config: number, input: HeaderRowInput): stri
     return input.actualWidth > 0 && input.actualHeight > 0 &&
       Number.isFinite(input.actualWidth) && Number.isFinite(input.actualHeight) ? 'react' : 'pending';
   }
-  if (!side || input.searches || input.hasMenu || input.title.trim().length === 0) return 'not-supported';
+  if (!side || input.hasMenu) return 'not-supported';
+  if (input.title.trim().length === 0 && !input.hasIcon && !input.searches) return 'not-supported';
   if (input.reactsToPress || input.disabled) return 'button';
   return 'not-supported';
 }
@@ -65,9 +67,13 @@ export function layoutHeaderRow(width: number, leftDesired: number, rightDesired
   const centerMinimum = hasCenter ? Math.min(CONTROL_VP, inner) : 0;
   const sideBudget = Math.max(0, inner - centerMinimum);
   const total = leftDesired + rightDesired;
-  const ratio = total === 0 ? 0 : Math.min(1, sideBudget / total);
-  const left = leftDesired * ratio;
-  const right = rightDesired * ratio;
+  let left = leftDesired;
+  let right = rightDesired;
+  if (total > sideBudget) {
+    // Preserve trailing action icons (search / compose) first so compact headers never clip off the right edge.
+    right = Math.min(rightDesired, sideBudget);
+    left = Math.min(leftDesired, Math.max(0, sideBudget - right));
+  }
   return {left: left, right: right, middle: Math.max(0, inner - (left + right)), margin: margin, back: back};
 }
 

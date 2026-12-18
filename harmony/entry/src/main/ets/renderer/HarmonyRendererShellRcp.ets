@@ -38,9 +38,11 @@ function uptime(): number {
 export function rendererStrictShellTarget(base: string, requested: string): string | null {
   if (typeof base !== 'string' || typeof requested !== 'string' || base.length > 256 ||
     /[\u0000-\u0020\u007f]/.test(base) || /[\u0000-\u0020\u007f]/.test(requested)) return null;
-  const parsed = /^https:\/\/([a-z0-9.-]+)(?::([1-9][0-9]{0,4}))?\/?$/.exec(base);
+  // LAN desktop pairings use plain http (e.g. http://10.x.x.x:3774); keep the paired scheme.
+  const parsed = /^(https?):\/\/([a-z0-9.-]+)(?::([1-9][0-9]{0,4}))?\/?$/.exec(base);
   if (parsed === null || parsed[0] !== base) return null;
-  const host: string = parsed[1];
+  const scheme: string = parsed[1];
+  const host: string = parsed[2];
   const labels: string[] = host.split('.');
   for (let i = 0; i < labels.length; i++) {
     if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(labels[i])) return null;
@@ -53,11 +55,12 @@ export function rendererStrictShellTarget(base: string, requested: string): stri
       if (!/^(?:0|[1-9][0-9]{0,2})$/.test(labels[i]) || Number(labels[i]) > 255) return null;
     }
   }
-  const originalPort: string | undefined = parsed[2];
+  const originalPort: string | undefined = parsed[3];
   if (originalPort !== undefined && Number(originalPort) > 65535) return null;
-  const statedOrigin: string = originalPort === undefined ? 'https://' + host : 'https://' + host + ':' + originalPort;
+  const statedOrigin: string = originalPort === undefined ? scheme + '://' + host : scheme + '://' + host + ':' + originalPort;
   if (requested !== statedOrigin + SHELL_ROUTE) return null;
-  return originalPort === '443' ? 'https://' + host + SHELL_ROUTE : requested;
+  const defaultPort: string = scheme === 'https' ? '443' : '80';
+  return originalPort === defaultPort ? scheme + '://' + host + SHELL_ROUTE : requested;
 }
 
 /** One configured fetch per native owner lifetime, even when the result cannot be verified. */

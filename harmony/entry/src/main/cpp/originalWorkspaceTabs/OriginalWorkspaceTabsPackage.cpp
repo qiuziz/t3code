@@ -26,7 +26,49 @@ using RejectReason = HostEmitter::OnTabSelectionRejectedRejectionReason;
 // typed events and Yoga, with no UIKit loader or hidden native bridge.
 using TabsHostNode = react::ConcreteViewShadowNode<
     kOriginalTabsHost, react::RNSTabsHostIOSProps, HostEmitter>;
-using TabsHostDescriptor = react::ConcreteComponentDescriptor<TabsHostNode>;
+
+// 1:1 iOS UITabBarController touch isolation: only the active RNSTabsScreenIOS
+// may receive RNOH C++ TouchEventDispatcher hits; inactive prewarmed tabs
+// (including trailing "settings") get PointerEventsMode::None so taps never
+// bleed through to hidden tabs.
+class TabsHostDescriptor final : public react::ConcreteComponentDescriptor<TabsHostNode> {
+ public:
+  using ConcreteComponentDescriptor::ConcreteComponentDescriptor;
+  void adopt(react::ShadowNode& shadowNode) const override {
+    ConcreteComponentDescriptor::adopt(shadowNode);
+    auto& hostNode = static_cast<TabsHostNode&>(shadowNode);
+    const auto hostProps = std::static_pointer_cast<const react::RNSTabsHostIOSProps>(hostNode.getProps());
+    if (!hostProps) return;
+    const std::string& selectedKey = hostProps->navStateRequest.selectedScreenKey;
+    const auto children = hostNode.getChildren();
+    bool hasExactMatch = false;
+    for (const auto& child : children) {
+      const auto screenNode = std::dynamic_pointer_cast<const react::RNSTabsScreenIOSShadowNode>(child);
+      if (!screenNode) continue;
+      const auto screenProps = std::static_pointer_cast<const react::RNSTabsScreenIOSProps>(screenNode->getProps());
+      if (screenProps && screenProps->screenKey == selectedKey) {
+        hasExactMatch = true;
+        break;
+      }
+    }
+    bool firstAssigned = false;
+    for (const auto& child : children) {
+      const auto screenNode = std::dynamic_pointer_cast<const react::RNSTabsScreenIOSShadowNode>(child);
+      if (!screenNode) continue;
+      const auto screenProps = std::static_pointer_cast<const react::RNSTabsScreenIOSProps>(screenNode->getProps());
+      if (!screenProps) continue;
+      const bool isActive = hasExactMatch ? (screenProps->screenKey == selectedKey) : !firstAssigned;
+      if (isActive) firstAssigned = true;
+      const auto desired = isActive ? react::PointerEventsMode::Auto : react::PointerEventsMode::None;
+      if (screenProps->pointerEvents != desired) {
+        auto nextProps = std::make_shared<react::RNSTabsScreenIOSProps>(*screenProps);
+        nextProps->pointerEvents = desired;
+        auto nextChild = screenNode->clone({.props = nextProps});
+        hostNode.replaceChild(*screenNode, nextChild);
+      }
+    }
+  }
+};
 
 const folly::dynamic* field(const folly::dynamic& input, const char* key) {
   return input.isObject() ? input.get_ptr(key) : nullptr;

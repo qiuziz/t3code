@@ -1,9 +1,12 @@
 #include "RNOH/PackageProvider.h"
+#include "RNOH/TurboModule.h"
 #include "RNOH/ArkJS.h"
 #include "PairedProjectionPackage.h"
 #include "originalRuntime/OriginalReanimated048AppPlatform.h"
 #include "RNOHCorePackage/ComponentBinders/ViewComponentJSIBinder.h"
 #include "RNOHCorePackage/ComponentInstances/ViewComponentInstance.h"
+#include <algorithm>
+#include <cmath>
 #include <jsi/JSIDynamic.h>
 #include <react/renderer/components/view/ConcreteViewShadowNode.h>
 #include <react/renderer/components/view/ViewEventEmitter.h>
@@ -16,10 +19,13 @@ std::vector<std::shared_ptr<rnoh::Package>> makeQualifiedOriginalNativeFactories
 namespace {
 constexpr char kT3KeyboardCommandsName[] = "ViewManagerAdapter_T3KeyboardCommands";
 constexpr char kRNSScreenContentWrapperName[] = "RNSScreenContentWrapper";
+constexpr char kRNSScrollViewMarkerName[] = "RNSScrollViewMarker";
 constexpr char kRNCSafeAreaViewName[] = "RNCSafeAreaView";
 constexpr char kPresentationSourceName[] = "ViewManagerAdapter_T3NativeControls_PresentationSource";
 constexpr char kExpoPasteInputName[] = "ViewManagerAdapter_ExpoPasteInput";
 constexpr char kT3ComposerEditorName[] = "ViewManagerAdapter_T3ComposerEditor";
+constexpr char kEnrichedMarkdownName[] = "EnrichedMarkdown";
+constexpr char kEnrichedMarkdownTextName[] = "EnrichedMarkdownText";
 constexpr char kSymbolModuleName[] = "ViewManagerAdapter_SymbolModule";
 constexpr char kExpoBlurViewName[] = "ViewManagerAdapter_ExpoBlur_ExpoBlurView";
 constexpr char kExpoGlassViewName[] = "ViewManagerAdapter_ExpoGlassEffect_GlassView";
@@ -83,6 +89,29 @@ class RNSScreenContentWrapperDescriptor final : public facebook::react::Concrete
   }
 };
 
+using RNSScrollViewMarkerBase = facebook::react::ConcreteViewShadowNode<kRNSScrollViewMarkerName, facebook::react::ViewProps>;
+class RNSScrollViewMarkerShadowNode final : public RNSScrollViewMarkerBase {
+ public:
+  using RNSScrollViewMarkerBase::RNSScrollViewMarkerBase;
+  void ensureFillParent() {
+    auto yogaStyle = yogaNode_.style();
+    yogaStyle.setFlexGrow(facebook::yoga::FloatOptional{1.0f});
+    auto h = yogaStyle.dimension(facebook::yoga::Dimension::Height);
+    if (h.isUndefined() || h.isAuto()) {
+      yogaStyle.setDimension(facebook::yoga::Dimension::Height, facebook::yoga::StyleSizeLength::percent(100.0f));
+    }
+    yogaNode_.setStyle(yogaStyle);
+  }
+};
+class RNSScrollViewMarkerDescriptor final : public facebook::react::ConcreteComponentDescriptor<RNSScrollViewMarkerShadowNode> {
+ public:
+  using ConcreteComponentDescriptor::ConcreteComponentDescriptor;
+  void adopt(facebook::react::ShadowNode& node) const override {
+    ConcreteComponentDescriptor::adopt(node);
+    static_cast<RNSScrollViewMarkerShadowNode&>(node).ensureFillParent();
+  }
+};
+
 using RNCSafeAreaViewShadowNode = facebook::react::ConcreteViewShadowNode<kRNCSafeAreaViewName, facebook::react::ViewProps>;
 using PresentationSourceShadowNode = facebook::react::ConcreteViewShadowNode<kPresentationSourceName, facebook::react::ViewProps>;
 using ExpoPasteInputShadowNode = facebook::react::ConcreteViewShadowNode<kExpoPasteInputName, facebook::react::ViewProps>;
@@ -135,6 +164,177 @@ using T3ComposerEditorShadowNode = facebook::react::ConcreteViewShadowNode<
     kT3ComposerEditorName,
     facebook::react::ViewProps,
     T3ComposerEditorEventEmitter>;
+
+
+class EnrichedMarkdownProps final : public facebook::react::ViewProps {
+ public:
+  EnrichedMarkdownProps() = default;
+  EnrichedMarkdownProps(
+      const facebook::react::PropsParserContext& context,
+      const EnrichedMarkdownProps& sourceProps,
+      const facebook::react::RawProps& rawProps)
+      : facebook::react::ViewProps(context, sourceProps, rawProps) {
+    const auto dyn = static_cast<folly::dynamic>(rawProps);
+    if (dyn.isObject()) {
+      if (const auto* md = dyn.get_ptr("markdown"); md && md->isString()) {
+        markdown = md->asString();
+      } else {
+        markdown = sourceProps.markdown;
+      }
+      if (const auto* ms = dyn.get_ptr("markdownStyle"); ms && ms->isObject()) {
+        if (const auto* para = ms->get_ptr("paragraph"); para && para->isObject()) {
+          if (const auto* fs = para->get_ptr("fontSize"); fs && fs->isNumber()) {
+            fontSize = static_cast<float>(fs->asDouble());
+          }
+          if (const auto* lh = para->get_ptr("lineHeight"); lh && lh->isNumber()) {
+            lineHeight = static_cast<float>(lh->asDouble());
+          }
+        }
+      } else {
+        fontSize = sourceProps.fontSize;
+        lineHeight = sourceProps.lineHeight;
+      }
+      if (const auto* nl = dyn.get_ptr("numberOfLines"); nl && nl->isInt()) {
+        numberOfLines = static_cast<int>(nl->asInt());
+      } else {
+        numberOfLines = sourceProps.numberOfLines;
+      }
+    }
+  }
+  std::string markdown{};
+  float fontSize{15.0f};
+  float lineHeight{22.0f};
+  int numberOfLines{0};
+};
+
+static facebook::react::Size measureEnrichedMarkdown(
+    const EnrichedMarkdownProps& props,
+    const facebook::react::LayoutConstraints& constraints) {
+  float maxW = constraints.maximumSize.width;
+  if (!std::isfinite(maxW) || maxW <= 0.0f) maxW = 320.0f;
+  const float fs = props.fontSize > 8.0f ? props.fontSize : 15.0f;
+  const float lh = props.lineHeight > fs ? props.lineHeight : fs * 1.45f;
+  const float cpl = std::max(12.0f, std::floor(maxW / (fs * 0.56f)));
+  const std::string& md = props.markdown;
+  if (md.empty()) {
+    return {std::clamp<facebook::react::Float>(0.0f, constraints.minimumSize.width, maxW),
+            std::clamp<facebook::react::Float>(0.0f, constraints.minimumSize.height, constraints.maximumSize.height)};
+  }
+  float totalH = 0.0f;
+  bool inCode = false;
+  size_t pos = 0;
+  while (pos <= md.size()) {
+    size_t nl = md.find('\n', pos);
+    size_t end = (nl == std::string::npos) ? md.size() : nl;
+    size_t start = pos;
+    pos = (nl == std::string::npos) ? md.size() + 1 : nl + 1;
+    std::string_view line(md.data() + start, end - start);
+    while (!line.empty() && (line.front() == ' ' || line.front() == '\t' || line.front() == '\r')) line.remove_prefix(1);
+    while (!line.empty() && (line.back() == '\r')) line.remove_suffix(1);
+    if (line.size() >= 3 && line[0] == '`' && line[1] == '`' && line[2] == '`') {
+      if (!inCode) {
+        inCode = true;
+        totalH += 26.0f;
+      } else {
+        inCode = false;
+      }
+      continue;
+    }
+    if (inCode) {
+      totalH += 19.5f;
+      continue;
+    }
+    if (line.empty()) {
+      continue;
+    }
+    float visualChars = 0.0f;
+    for (size_t i = 0; i < line.size(); ) {
+      unsigned char c = static_cast<unsigned char>(line[i]);
+      if (c < 0x80) {
+        visualChars += 1.0f;
+        i += 1;
+      } else if ((c & 0xE0) == 0xC0) {
+        visualChars += 1.2f;
+        i += 2;
+      } else if ((c & 0xF0) == 0xE0) {
+        visualChars += 1.85f;
+        i += 3;
+      } else {
+        visualChars += 2.0f;
+        i += 4;
+      }
+    }
+    float wrapped = std::max(1.0f, std::ceil(visualChars / cpl));
+    totalH += wrapped * lh + 6.0f;
+  }
+  if (props.numberOfLines > 0) {
+    totalH = std::min(totalH, static_cast<float>(props.numberOfLines) * lh + 4.0f);
+  }
+  totalH += 8.0f;
+  float w = std::clamp<facebook::react::Float>(maxW, constraints.minimumSize.width, constraints.maximumSize.width);
+  float h = std::clamp<facebook::react::Float>(totalH, constraints.minimumSize.height, constraints.maximumSize.height);
+  return {w, h};
+}
+
+template <const char* Name>
+class EnrichedMarkdownShadowNodeBase final : public facebook::react::ConcreteViewShadowNode<
+    Name,
+    EnrichedMarkdownProps,
+    T3ComposerEditorEventEmitter> {
+ public:
+  using Base = facebook::react::ConcreteViewShadowNode<Name, EnrichedMarkdownProps, T3ComposerEditorEventEmitter>;
+  using Base::Base;
+  static facebook::react::ShadowNodeTraits BaseTraits() {
+    auto traits = Base::BaseTraits();
+    traits.set(facebook::react::ShadowNodeTraits::Trait::LeafYogaNode);
+    traits.set(facebook::react::ShadowNodeTraits::Trait::MeasurableYogaNode);
+    return traits;
+  }
+  facebook::react::Size measureContent(
+      const facebook::react::LayoutContext&,
+      const facebook::react::LayoutConstraints& layoutConstraints) const override {
+    const auto& p = static_cast<const EnrichedMarkdownProps&>(*this->props_);
+    return measureEnrichedMarkdown(p, layoutConstraints);
+  }
+};
+
+using EnrichedMarkdownShadowNode = EnrichedMarkdownShadowNodeBase<kEnrichedMarkdownName>;
+using EnrichedMarkdownTextShadowNode = EnrichedMarkdownShadowNodeBase<kEnrichedMarkdownTextName>;
+
+class EnrichedMarkdownJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto obj = ViewComponentJSIBinder::createNativeProps(rt);
+    obj.setProperty(rt, "markdown", true);
+    obj.setProperty(rt, "markdownStyle", true);
+    obj.setProperty(rt, "md4cFlags", true);
+    obj.setProperty(rt, "selectable", true);
+    obj.setProperty(rt, "flavor", true);
+    obj.setProperty(rt, "writingDirection", true);
+    obj.setProperty(rt, "numberOfLines", true);
+    obj.setProperty(rt, "ellipsizeMode", true);
+    obj.setProperty(rt, "selectionColor", true);
+    obj.setProperty(rt, "selectionHandleColor", true);
+    obj.setProperty(rt, "enableCodeBlockWrapToggle", true);
+    obj.setProperty(rt, "enableTaskListItemToggle", true);
+    obj.setProperty(rt, "spoilerOverlay", true);
+    obj.setProperty(rt, "linkRecognition", true);
+    obj.setProperty(rt, "accessibilityLabels", true);
+    obj.setProperty(rt, "contextMenuItems", true);
+    obj.setProperty(rt, "selectionMenuConfig", true);
+    obj.setProperty(rt, "selectionClipboard", true);
+    return obj;
+  }
+  facebook::jsi::Object createDirectEventTypes(facebook::jsi::Runtime& rt) override {
+    auto events = ViewComponentJSIBinder::createDirectEventTypes(rt);
+    events.setProperty(rt, "topLinkPress", createDirectEvent(rt, "onLinkPress"));
+    events.setProperty(rt, "topLinkLongPress", createDirectEvent(rt, "onLinkLongPress"));
+    events.setProperty(rt, "topImagePress", createDirectEvent(rt, "onImagePress"));
+    events.setProperty(rt, "topTaskListItemPress", createDirectEvent(rt, "onTaskListItemPress"));
+    events.setProperty(rt, "topLinksChange", createDirectEvent(rt, "onLinksChange"));
+    return events;
+  }
+};
 
 class PresentationSourceJSIBinder final : public rnoh::ViewComponentJSIBinder {
  protected:
@@ -394,7 +594,8 @@ class T3ComposerEditorEvents final : public rnoh::EventEmitRequestHandler {
  public:
   void handleEvent(Context const& event) override {
     if (!event.shadowViewRegistry || !event.payload) return;
-    if (event.shadowViewRegistry->getComponentName(event.tag) != kT3ComposerEditorName) return;
+    const auto cname = event.shadowViewRegistry->getComponentName(event.tag);
+    if (cname != kT3ComposerEditorName && cname != kEnrichedMarkdownName && cname != kEnrichedMarkdownTextName) return;
     const auto emitter = event.shadowViewRegistry->getEventEmitter<T3ComposerEditorEventEmitter>(event.tag);
     if (!emitter) return;
     const auto payload = ArkJS(event.env).getDynamic(event.payload);
@@ -407,7 +608,9 @@ class T3ComposerEditorEvents final : public rnoh::EventEmitRequestHandler {
         event.eventName == "composerFocus" ||
         event.eventName == "composerBlur" ||
         event.eventName == "composerContentSizeChange" ||
-        event.eventName == "composerSubmit") {
+        event.eventName == "composerSubmit" ||
+        event.eventName == "linkPress" ||
+        event.eventName == "linkLongPress") {
       emitter->emitDynamic(event.eventName, payload);
     }
   }
@@ -432,6 +635,33 @@ class OriginalPassthroughComponentInstanceFactoryDelegate final : public rnoh::C
   }
 };
 
+
+class RNSVGSvgViewTurboModule final : public rnoh::TurboModule {
+ public:
+  explicit RNSVGSvgViewTurboModule(rnoh::ArkTSTurboModule::Context context)
+      : TurboModule(context, "RNSVGSvgViewModule") {
+    methodMap_["toDataURL"] = {3, +[](facebook::jsi::Runtime& rt, facebook::react::TurboModule&,
+                                      const facebook::jsi::Value* args, size_t count) -> facebook::jsi::Value {
+      if (count >= 3 && args[2].isObject() && args[2].asObject(rt).isFunction(rt)) {
+        args[2].asObject(rt).asFunction(rt).call(rt, facebook::jsi::String::createFromUtf8(rt, ""));
+      } else if (count >= 2 && args[1].isObject() && args[1].asObject(rt).isFunction(rt)) {
+        args[1].asObject(rt).asFunction(rt).call(rt, facebook::jsi::String::createFromUtf8(rt, ""));
+      }
+      return facebook::jsi::Value::undefined();
+    }};
+  }
+};
+
+class RNSVGSvgViewTurboModuleFactory final : public rnoh::TurboModuleFactoryDelegate {
+ public:
+  SharedTurboModule createTurboModule(Context context, const std::string& name) const override {
+    if (name == "RNSVGSvgViewModule") {
+      return std::make_shared<RNSVGSvgViewTurboModule>(std::move(context));
+    }
+    return nullptr;
+  }
+};
+
 class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
  public:
   explicit OriginalPassthroughViewsCppPackage(Context ctx) : Package(ctx) {}
@@ -444,6 +674,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
     return {
         facebook::react::concreteComponentDescriptorProvider<T3KeyboardCommandsDescriptor>(),
         facebook::react::concreteComponentDescriptorProvider<RNSScreenContentWrapperDescriptor>(),
+        facebook::react::concreteComponentDescriptorProvider<RNSScrollViewMarkerDescriptor>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<RNCSafeAreaViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<PresentationSourceShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoPasteInputShadowNode>>(),
@@ -456,6 +687,8 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ReviewDiffSurfaceShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoCameraViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ComposerEditorShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<EnrichedMarkdownShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<EnrichedMarkdownTextShadowNode>>(),
     };
   }
 
@@ -463,6 +696,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
     return {
         {kT3KeyboardCommandsName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
         {kRNSScreenContentWrapperName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
+        {kRNSScrollViewMarkerName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
         {kRNCSafeAreaViewName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
         {kPresentationSourceName, std::make_shared<PresentationSourceJSIBinder>()},
         {kExpoPasteInputName, std::make_shared<ExpoPasteInputJSIBinder>()},
@@ -475,7 +709,13 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         {kT3ReviewDiffSurfaceName, std::make_shared<T3ReviewDiffSurfaceJSIBinder>()},
         {kExpoCameraViewName, std::make_shared<ExpoCameraViewJSIBinder>()},
         {kT3ComposerEditorName, std::make_shared<T3ComposerEditorJSIBinder>()},
+        {kEnrichedMarkdownName, std::make_shared<EnrichedMarkdownJSIBinder>()},
+        {kEnrichedMarkdownTextName, std::make_shared<EnrichedMarkdownJSIBinder>()},
     };
+  }
+
+  std::unique_ptr<rnoh::TurboModuleFactoryDelegate> createTurboModuleFactoryDelegate() override {
+    return std::make_unique<RNSVGSvgViewTurboModuleFactory>();
   }
 
   rnoh::EventEmitRequestHandlers createEventEmitRequestHandlers() override {

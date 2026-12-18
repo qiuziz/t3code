@@ -1,3 +1,4 @@
+import { IosTheme } from '../pages/components/IosTheme';
 import { ComponentBuilderContext, Descriptor, RNComponentContext, RNOHPackage, RNViewBase } from '@rnoh/react-native-openharmony';
 import { Content } from '@ohos.arkui.node';
 import { RNSSplitHost } from './generated/components/RNSSplitHost';
@@ -239,6 +240,7 @@ struct OriginalWorkspaceSplitHost {
       if (this.primary !== undefined) this.willChangeVisibility(this.primary, current?.primaryVisible ?? false, plan.primaryVisible);
       if (this.secondary !== undefined) this.willChangeVisibility(this.secondary, current?.secondaryVisible ?? false, plan.secondaryVisible);
       this.wanted = plan;
+      AppStorage.setOrCreate<boolean>('t3OriginalWideSplitActive', !plan.collapsed && plan.viewportWidth >= 720);
     }
     this.applyLayoutReceipt();
   }
@@ -337,7 +339,7 @@ struct OriginalWorkspaceSplitHost {
   }
 
   @Builder
-  private realColumn(binding: SplitFabricBinding): void {
+  private realColumn(binding: SplitFabricBinding, active: boolean): void {
     Column() {
       RNViewBase({ ctx: this.ctx, tag: binding.slot.tag }) {
         ContentSlot(binding.content)
@@ -345,14 +347,43 @@ struct OriginalWorkspaceSplitHost {
     }
       .width('100%')
       .height('100%')
+      .backgroundColor(binding.slot.role === 'primary'
+        ? (IosTheme.isDark ? '#FF151518' : '#FFF3F2F8')
+        : Color.Transparent)
+      .hitTestBehavior(active ? HitTestMode.Default : HitTestMode.None)
+      .accessibilityLevel(active ? 'auto' : 'no-hide-descendants')
       .onAreaChange((_old: Area, area: Area): void => { this.observeColumnBox(binding, area); })
       .onVisibleAreaChange([0.0, 1.0], (_up: boolean, ratio: number): void => {
         this.observeColumnVisibility(binding, ratio);
       })
   }
 
+  @Builder
+  private secondaryColumn(): void {
+    if (this.secondary !== undefined && this.wanted !== undefined) {
+      Stack() {
+        this.realColumn(this.secondary, this.wanted.secondaryVisible && this.wanted.mode !== 'oneOverSecondary')
+        if (this.wanted.mode === 'oneOverSecondary') {
+          Blank()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(0x29000000)
+            .accessibilityLevel('no')
+            .transition(TransitionEffect.OPACITY.animation({ duration: 180, curve: Curve.EaseOut }))
+            .onClick((): void => { this.handleCommand('hideColumn', ['primary']); })
+        }
+      }
+        .width('100%')
+        .height('100%')
+        .visibility(this.wanted.secondaryVisible ? Visibility.Visible : Visibility.None)
+    }
+  }
+
   private sideBarType(): SideBarContainerType {
-    return this.wanted?.mode === 'oneBesideSecondary' ? SideBarContainerType.Embed : SideBarContainerType.Overlay;
+    if (this.wanted === undefined || this.wanted.collapsed || this.wanted.mode === 'oneOverSecondary') {
+      return SideBarContainerType.Overlay;
+    }
+    return SideBarContainerType.Embed;
   }
   private requestedBarWidth(): number {
     const width = this.wanted?.primaryWidth ?? 0;
@@ -362,35 +393,41 @@ struct OriginalWorkspaceSplitHost {
   build() {
     Stack() {
       if (this.primary !== undefined && this.secondary !== undefined && this.wanted !== undefined) {
-        SideBarContainer(this.sideBarType()) {
-          this.realColumn(this.primary)
-          Stack() {
-            this.realColumn(this.secondary)
-            if (this.wanted.mode === 'oneOverSecondary') {
-              Blank()
-                .width('100%')
-                .height('100%')
-                .backgroundColor(0x29000000)
-                .accessibilityLevel('no')
-                .onClick((): void => { this.handleCommand('hideColumn', ['primary']); })
-            }
+        if (this.sideBarType() === SideBarContainerType.Embed) {
+          SideBarContainer(SideBarContainerType.Embed) {
+            this.realColumn(this.primary, this.wanted.primaryVisible)
+            this.secondaryColumn()
           }
+            .sideBarPosition(this.wanted.trailing ? SideBarPosition.End : SideBarPosition.Start)
+            .showSideBar(this.wanted.primaryVisible)
+            .showControlButton(false)
+            .sideBarWidth(this.requestedBarWidth())
+            .minSideBarWidth(this.requestedBarWidth())
+            .maxSideBarWidth(this.requestedBarWidth())
+            .minContentWidth(this.wanted.mode === 'oneBesideSecondary' ? this.wanted.secondaryWidth : 0)
+            .autoHide(false)
+            .divider(this.wanted.mode === 'oneBesideSecondary' ? { strokeWidth: 0.5, color: IosTheme.isDark ? '#26FFFFFF' : '#1A000000', startMargin: 0, endMargin: 0 } : null)
+            .onChange((visible: boolean): void => { this.sidebarShown(visible); })
             .width('100%')
             .height('100%')
-            .visibility(this.wanted.secondaryVisible ? Visibility.Visible : Visibility.None)
+        } else {
+          SideBarContainer(SideBarContainerType.Overlay) {
+            this.realColumn(this.primary, this.wanted.primaryVisible)
+            this.secondaryColumn()
+          }
+            .sideBarPosition(this.wanted.trailing ? SideBarPosition.End : SideBarPosition.Start)
+            .showSideBar(this.wanted.primaryVisible)
+            .showControlButton(false)
+            .sideBarWidth(this.requestedBarWidth())
+            .minSideBarWidth(this.requestedBarWidth())
+            .maxSideBarWidth(this.requestedBarWidth())
+            .minContentWidth(0)
+            .autoHide(false)
+            .divider(null)
+            .onChange((visible: boolean): void => { this.sidebarShown(visible); })
+            .width('100%')
+            .height('100%')
         }
-          .sideBarPosition(this.wanted.trailing ? SideBarPosition.End : SideBarPosition.Start)
-          .showSideBar(this.wanted.primaryVisible)
-          .showControlButton(false)
-          .sideBarWidth(this.requestedBarWidth())
-          .minSideBarWidth(this.requestedBarWidth())
-          .maxSideBarWidth(this.requestedBarWidth())
-          .minContentWidth(this.wanted.mode === 'oneBesideSecondary' ? this.wanted.secondaryWidth : 0)
-          .autoHide(false)
-          .divider(null)
-          .onChange((visible: boolean): void => { this.sidebarShown(visible); })
-          .width('100%')
-          .height('100%')
       }
     }
       .width('100%')

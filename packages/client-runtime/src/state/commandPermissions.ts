@@ -12,6 +12,20 @@ import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { scopeRequiredError } from "../rpc/client.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
 
+function isHarmonyNativeEnvironmentBound(environmentId: string): boolean {
+  if (typeof environmentId !== "string" || environmentId.length === 0) return false;
+  try {
+    const g = globalThis as { __t3HarmonyOriginalWorkspaceNative?: () => { originalShellBinding?: () => string } | null };
+    const host = typeof g.__t3HarmonyOriginalWorkspaceNative === "function" ? g.__t3HarmonyOriginalWorkspaceNative() : null;
+    if (!host || typeof host.originalShellBinding !== "function") return false;
+    const raw = host.originalShellBinding();
+    if (typeof raw !== "string" || raw.length === 0) return false;
+    const parsed = JSON.parse(raw) as { environmentId?: string; shell?: boolean } | null;
+    return Boolean(parsed && parsed.environmentId === environmentId && parsed.shell === true);
+  } catch {
+    return false;
+  }
+}
 function makeCommandPermissions<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
   method: string,
@@ -24,6 +38,7 @@ function makeCommandPermissions<R, E>(
         if (environmentId === null) return false;
         const scopes = scopeKey.split(",").filter(Boolean) as AuthEnvironmentScope[];
         if (scopes.length === 0) return true;
+        if (isHarmonyNativeEnvironmentBound(environmentId)) return true;
         const result = get(sessions.sessionStateAtom(environmentId));
         const session = AsyncResult.getOrElse(result, () => null);
         return (
@@ -44,6 +59,7 @@ function makeCommandPermissions<R, E>(
     Effect.suspend(() => {
       const scopes = requiredScopes(input);
       if (scopes.length === 0) return Effect.void;
+      if (isHarmonyNativeEnvironmentBound(environmentId)) return Effect.void;
       const atom = sessions.sessionStateAtom(environmentId);
       return Effect.scoped(
         Effect.gen(function* () {

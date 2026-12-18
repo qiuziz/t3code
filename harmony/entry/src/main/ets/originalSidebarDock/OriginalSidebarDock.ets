@@ -1,6 +1,6 @@
 import { ComponentBuilderContext, Descriptor, RNComponentContext, RNOHPackage, RNViewBase } from '@rnoh/react-native-openharmony';
 import { ViewManagerAdapter_T3NativeControls_SidebarTabBar as NativeSidebar } from './generated/components/ViewManagerAdapter_T3NativeControls_SidebarTabBar';
-import { DockPlan, DockWire, DOCK_ROW_VP, controlledTab, dockAvoidanceOverlap, dockLabel, dockThemeColor, knownDockTab,
+import { DockPlan, DockWire, DOCK_ROW_VP, DOCK_TARGET_VP, controlledTab, dockAvoidanceOverlap, dockLabel, dockThemeColor, knownDockTab,
   liveDockShape, normalizeDockTabs, planNativeDock, templatePngTint } from './SidebarDockPolicy';
 
 class DockEvent {
@@ -140,7 +140,8 @@ struct OriginalHarmonySidebarDock {
       this.dock.showsCompose, this.dock.compact);
     if (this.bottomOverlap !== overlay) this.bottomOverlap = overlay;
     if (next?.tabsWidth !== this.plan?.tabsWidth || next?.eachWidth !== this.plan?.eachWidth ||
-      next?.composeSlot !== this.plan?.composeSlot || next?.scrolls !== this.plan?.scrolls) this.plan = next;
+      next?.composeSlot !== this.plan?.composeSlot || next?.scrolls !== this.plan?.scrolls ||
+      next?.vertical !== this.plan?.vertical) this.plan = next;
   }
 
   private canEmit(): NativeSidebar.Descriptor | undefined {
@@ -167,26 +168,76 @@ struct OriginalHarmonySidebarDock {
     return dockThemeColor(this.dock.selectedTab === tab, this.dock.selectedColor, this.dock.appearance);
   }
 
+  private isDark(): boolean {
+    return this.dock.appearance === 'dark';
+  }
+
+  private pillBg(): string {
+    return this.isDark() ? '#EB202124' : '#F5FFFFFF';
+  }
+
+  private pillBorder(): string {
+    return this.isDark() ? '#24FFFFFF' : '#14000000';
+  }
+
+  private pillShadow(): string {
+    return this.isDark() ? '#40000000' : '#14000000';
+  }
+
+  private activeTabBg(): string {
+    return this.isDark() ? '#24FFFFFF' : '#12000000';
+  }
+
+  private outerMargin(): number {
+    return this.dock.compact ? 4 : 12;
+  }
+
+  private composeGap(): number {
+    return (this.plan?.composeSlot ?? 0) > 0 ? 10 : 0;
+  }
+
+  private pillWidth(): number {
+    const composeDiameter = (this.plan?.composeSlot ?? 0) > 0 ? DOCK_ROW_VP : 0;
+    return Math.max(44, this.boxWidth - this.outerMargin() * 2 - this.composeGap() - composeDiameter);
+  }
+
+  private pillTabWidth(): number {
+    const count = Math.max(1, this.dock.tabs.length);
+    return Math.max(40, (this.pillWidth() - 8) / count);
+  }
+
+  private floatingLift(): number {
+    const desired = this.bottomOverlap + 6;
+    return this.boxHeight >= DOCK_ROW_VP + desired ? desired : this.bottomOverlap;
+  }
+
   @Builder
   private tabItem(tab: string): void {
     Button({ type: ButtonType.Normal, stateEffect: true }) {
-      if (tab === 'pullRequests') {
-        Image($r('app.media.t3_sidebar_dock_pull_request'))
-          .width(24).height(24).objectFit(ImageFit.Contain)
-          .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
-          .accessibilityLevel('no')
-      } else if (tab === 'issues') {
-        Image($r('app.media.t3_sidebar_dock_issue'))
-          .width(24).height(24).objectFit(ImageFit.Contain)
-          .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
-          .accessibilityLevel('no')
-      } else {
-        SymbolGlyph(harmonySymbol(tab, this.dock.selectedTab === tab))
-          .fontSize(24).fontColor([colorText(this.tabColor(tab))]).accessibilityLevel('no')
+      Stack({ alignContent: Alignment.Center }) {
+        if (tab === 'pullRequests') {
+          Image($r('app.media.t3_sidebar_dock_pull_request'))
+            .width(22).height(22).objectFit(ImageFit.Contain)
+            .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
+            .accessibilityLevel('no')
+        } else if (tab === 'issues') {
+          Image($r('app.media.t3_sidebar_dock_issue'))
+            .width(22).height(22).objectFit(ImageFit.Contain)
+            .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
+            .accessibilityLevel('no')
+        } else {
+          SymbolGlyph(harmonySymbol(tab, this.dock.selectedTab === tab))
+            .fontSize(22).fontColor([colorText(this.tabColor(tab))]).accessibilityLevel('no')
+        }
       }
+      .width(Math.max(36, this.pillTabWidth() - 4))
+      .height(DOCK_ROW_VP - 8)
+      .borderRadius((DOCK_ROW_VP - 8) / 2)
+      .backgroundColor(this.dock.selectedTab === tab ? this.activeTabBg() : Color.Transparent)
+      .animation({ duration: 200, curve: Curve.EaseOut })
     }
     .id('workspace-tab-' + tab)
-    .width(this.plan?.eachWidth ?? 0).height(DOCK_ROW_VP)
+    .width(this.pillTabWidth()).height(DOCK_ROW_VP)
     .backgroundColor(Color.Transparent)
     .accessibilityText(dockLabel(tab)).accessibilitySelected(this.dock.selectedTab === tab)
     .onClick((): void => { this.onNativeTab(tab); })
@@ -194,35 +245,112 @@ struct OriginalHarmonySidebarDock {
 
   build() {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
-      Stack({ alignContent: Alignment.BottomStart }) {
-        if (this.plan !== null) {
+      Stack({ alignContent: this.plan !== null && this.plan.vertical ? Alignment.BottomEnd : Alignment.BottomStart }) {
+        if (this.plan !== null && this.plan.vertical) {
+          Column({ space: 10 }) {
+            if (this.plan.composeSlot > 0) {
+              Button({ type: ButtonType.Circle, stateEffect: true }) {
+                SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(22)
+                  .fontColor([colorText(dockThemeColor(false, undefined, this.dock.appearance))])
+                  .accessibilityLevel('no')
+              }
+              .id('workspace-compose-vertical').width(DOCK_ROW_VP).height(DOCK_ROW_VP)
+              .backgroundColor(this.pillBg())
+              .backgroundBlurStyle(BlurStyle.Thin)
+              .border({ width: 1, color: this.pillBorder() })
+              .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
+              .accessibilityText('New chat')
+              .onClick((): void => { this.onNativeCompose(); })
+            }
+            Scroll() {
+              Column({ space: 4 }) {
+                ForEach(this.dock.tabs, (tab: string): void => {
+                  Button({ type: ButtonType.Normal, stateEffect: true }) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      if (tab === 'pullRequests') {
+                        Image($r('app.media.t3_sidebar_dock_pull_request'))
+                          .width(22).height(22).objectFit(ImageFit.Contain)
+                          .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
+                          .accessibilityLevel('no')
+                      } else if (tab === 'issues') {
+                        Image($r('app.media.t3_sidebar_dock_issue'))
+                          .width(22).height(22).objectFit(ImageFit.Contain)
+                          .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
+                          .accessibilityLevel('no')
+                      } else {
+                        SymbolGlyph(harmonySymbol(tab, this.dock.selectedTab === tab))
+                          .fontSize(22).fontColor([colorText(this.tabColor(tab))]).accessibilityLevel('no')
+                      }
+                    }
+                    .width(DOCK_ROW_VP - 8).height(DOCK_TARGET_VP)
+                    .borderRadius((DOCK_ROW_VP - 8) / 2)
+                    .backgroundColor(this.dock.selectedTab === tab ? this.activeTabBg() : Color.Transparent)
+                    .animation({ duration: 200, curve: Curve.EaseOut })
+                  }
+                  .id('workspace-tab-' + tab)
+                  .width(DOCK_ROW_VP).height(DOCK_TARGET_VP + 4)
+                  .backgroundColor(Color.Transparent)
+                  .accessibilityText(dockLabel(tab)).accessibilitySelected(this.dock.selectedTab === tab)
+                  .onClick((): void => { this.onNativeTab(tab); })
+                }, (tab: string): string => tab)
+              }
+              .width(DOCK_ROW_VP)
+              .padding({ top: 4, bottom: 4 })
+            }
+            .width(DOCK_ROW_VP)
+            .constraintSize({ maxHeight: Math.max(DOCK_ROW_VP, this.boxHeight - this.floatingLift() - (this.plan.composeSlot > 0 ? DOCK_ROW_VP + 10 : 0) - 8) })
+            .scrollable(this.plan.scrolls ? ScrollDirection.Vertical : ScrollDirection.None)
+            .scrollBar(BarState.Off)
+            .clip(true)
+            .borderRadius(DOCK_ROW_VP / 2)
+            .backgroundColor(this.pillBg())
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .border({ width: 1, color: this.pillBorder() })
+            .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
+            if (this.floatingLift() > 0) {
+              Blank().width(1).height(this.floatingLift())
+                .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+            }
+          }
+          .padding({ right: 8 })
+          .hitTestBehavior(HitTestMode.Transparent)
+        } else if (this.plan !== null) {
           Column() {
-            Row() {
+            Row({ space: this.composeGap() }) {
               Scroll() {
                 Row() {
                   ForEach(this.dock.tabs, (tab: string): void => { this.tabItem(tab); }, (tab: string): string => tab)
-                }.height(DOCK_ROW_VP)
+                }.height(DOCK_ROW_VP).padding({ left: 4, right: 4 })
               }
-              .width(this.plan.tabsWidth).height(DOCK_ROW_VP)
-              .scrollable(this.plan.scrolls ? ScrollDirection.Horizontal : ScrollDirection.None)
+              .width(this.pillWidth()).height(DOCK_ROW_VP)
+              .borderRadius(DOCK_ROW_VP / 2)
+              .backgroundColor(this.pillBg())
+              .backgroundBlurStyle(BlurStyle.Thin)
+              .border({ width: 1, color: this.pillBorder() })
+              .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
+              .scrollable(this.pillTabWidth() * this.dock.tabs.length > this.pillWidth() - 7.9 ? ScrollDirection.Horizontal : ScrollDirection.None)
               .scrollBar(BarState.Off).clip(true)
               if (this.plan.composeSlot > 0) {
-                Row() {
-                  Button({ type: ButtonType.Normal, stateEffect: true }) {
-                    SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(24)
-                      .fontColor([colorText(dockThemeColor(false, undefined, this.dock.appearance))])
-                      .accessibilityLevel('no')
-                  }
-                  .id('workspace-compose').width(48).height(48)
-                  .backgroundColor(Color.Transparent).accessibilityText('New chat')
-                  .onClick((): void => { this.onNativeCompose(); })
-                }.width(this.plan.composeSlot).height(DOCK_ROW_VP).justifyContent(FlexAlign.Center)
+                Button({ type: ButtonType.Circle, stateEffect: true }) {
+                  SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(22)
+                    .fontColor([colorText(dockThemeColor(false, undefined, this.dock.appearance))])
+                    .accessibilityLevel('no')
+                }
+                .id('workspace-compose').width(DOCK_ROW_VP).height(DOCK_ROW_VP)
+                .backgroundColor(this.pillBg())
+              .backgroundBlurStyle(BlurStyle.Thin)
+                .border({ width: 1, color: this.pillBorder() })
+                .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
+                .accessibilityText('New chat')
+                .onClick((): void => { this.onNativeCompose(); })
               }
             }
             .height(DOCK_ROW_VP).width('100%')
-            .backgroundColor(this.dock.appearance === 'dark' ? '#FF202124' : '#FFF5F6F8')
-            if (this.bottomOverlap > 0) {
-              Blank().width('100%').height(this.bottomOverlap)
+            .padding({ left: this.outerMargin(), right: this.outerMargin() })
+            .justifyContent(FlexAlign.SpaceBetween)
+            .alignItems(VerticalAlign.Center)
+            if (this.floatingLift() > 0) {
+              Blank().width('100%').height(this.floatingLift())
                 .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
             }
           }.width('100%').hitTestBehavior(HitTestMode.Transparent)

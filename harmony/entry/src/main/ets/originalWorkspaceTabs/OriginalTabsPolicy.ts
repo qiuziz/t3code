@@ -41,7 +41,7 @@ export function validateOriginalTabs(ownerTag: number, rows: OriginalTabRow[]): 
 }
 
 export function originalBarHeight(hidden: boolean): number {
-  return hidden ? 0 : 48;
+  return hidden ? 0 : 54;
 }
 
 export function presentationIndex(rows: OriginalTabRow[], selectedKey: string, previouslyVisible: TabIdentity | undefined): number {

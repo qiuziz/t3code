@@ -140,6 +140,20 @@ jsi::Value resolveNativeExpoViewConfig(
          "animationSpec"},
         {});
   }
+  if (moduleName == "T3NativeControls" && viewName == "SidebarTabBar") {
+    return makeExpoViewConfig(
+        rt,
+        {"tabs", "selectedTab", "selectedColor", "appearance", "showsCompose", "compact",
+         "accessible", "pointerEvents", "testID"},
+        {{"topSelectionChange", "onSelectionChange"},
+         {"topCompose", "onCompose"}});
+  }
+  if (moduleName == "T3KeyboardCommands" && (viewName.empty() || viewName == "T3KeyboardCommands")) {
+    return makeExpoViewConfig(
+        rt,
+        {"accessible", "pointerEvents", "testID"},
+        {});
+  }
   if (moduleName == "T3NativeControls" && viewName == "PresentationSource") {
     return makeExpoViewConfig(
         rt,

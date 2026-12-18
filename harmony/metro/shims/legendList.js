@@ -10,6 +10,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     scroll: 0,
     scrollLength: 0,
     contentLength: 0,
+    distanceFromEnd: 0,
     isAtEnd: true,
     isAtStart: true,
     isFollowingEnd: true,
@@ -26,6 +27,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
 
   const {
     data,
+    dataKey,
     renderItem,
     keyExtractor,
     getItemType,
@@ -37,17 +39,32 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     contentContainerStyle,
     estimatedItemSize,
     getEstimatedItemSize,
+    getFixedItemSize,
+    estimatedListSize,
     recycleItems,
     maintainScrollAtEnd,
     maintainScrollAtEndThreshold,
     maintainVisibleContentPosition,
     alignItemsAtEnd,
+    initialScrollAtEnd,
     waitForInitialLayout,
     drawDistance,
     suggestEstimatedItemSize,
     enableAverages,
     renderScrollComponent,
+    ScrollViewComponent,
+    applyWorkaroundForContentInsetHitTestBug,
+    anchoredEndSpace,
+    contentInsetEndAdjustment,
+    keyboardOffset,
+    freeze,
+    alwaysRender,
+    scrollsChildToFocus,
+    keyboardLiftBehavior,
+    scrollToOverflowEnabled,
+    onItemSizeChanged,
     onLoad,
+    onReady,
     ...rest
   } = props;
 
@@ -96,13 +113,25 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     };
   }, []);
 
-  const loadedRef = React.useRef(false);
+  const loadedKeyRef = React.useRef(null);
+  const readyKeyRef = React.useRef(null);
+  const onLoadRef = React.useRef(onLoad);
+  const onReadyRef = React.useRef(onReady);
+  onLoadRef.current = onLoad;
+  onReadyRef.current = onReady;
+  const currentKey = dataKey !== undefined && dataKey !== null ? String(dataKey) : "__default__";
+  const hasData = safeData.length > 0;
   React.useEffect(function () {
-    if (!loadedRef.current && typeof onLoad === "function") {
-      loadedRef.current = true;
-      try { onLoad({ elapsedTimeInMs: 0 }); } catch {}
+    const token = currentKey + ":" + (hasData ? "1" : "0");
+    if (loadedKeyRef.current !== token && typeof onLoadRef.current === "function") {
+      loadedKeyRef.current = token;
+      try { onLoadRef.current({ elapsedTimeInMs: 0 }); } catch {}
     }
-  }, [onLoad]);
+    if (readyKeyRef.current !== token && typeof onReadyRef.current === "function") {
+      readyKeyRef.current = token;
+      try { onReadyRef.current(); } catch {}
+    }
+  }, [currentKey, hasData]);
 
   const notifyListeners = React.useCallback(function () {
     listenersRef.current.forEach(function (cb) {
@@ -123,6 +152,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         const y = ne.contentOffset.y || 0;
         const h = ne.layoutMeasurement.height || 0;
         const ch = ne.contentSize.height || 0;
+        const dist = Math.max(0, ch - (y + h));
         const endThresholdRatio = typeof maintainScrollAtEndThreshold === "number" ? maintainScrollAtEndThreshold : 0.1;
         const endThresholdPx = Math.max(24, h * endThresholdRatio);
         const startThresholdRatio = typeof onStartReachedThreshold === "number" ? onStartReachedThreshold : 0.2;
@@ -135,6 +165,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
           scroll: y,
           scrollLength: h,
           contentLength: ch,
+          distanceFromEnd: dist,
           totalSize: ch,
           isAtStart: isAtStart,
           isAtEnd: isAtEnd,

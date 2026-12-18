@@ -9,10 +9,12 @@ class CompactLifecyclePayload {}
 class CompactBodyMeasure {
   public viewportWidth: number;
   public viewportHeight: number;
+  public headerHeight: number;
   public viewportSequence: number;
-  constructor(width: number, height: number, sequence: number) {
+  constructor(width: number, height: number, headerHeight: number, sequence: number) {
     this.viewportWidth = width;
     this.viewportHeight = height;
+    this.headerHeight = headerHeight;
     this.viewportSequence = sequence;
   }
 }
@@ -54,34 +56,60 @@ struct CompactStackDestination {
   private shown: boolean = false;
   private lastBackAt: number = -1000;
 
+  private isHeaderInteractive(): boolean {
+    const screen = liveScreen(this.ctx, this.owner, this.destination.identity);
+    return this.isTop() && screen?.rawProps.activityMode === 'attached';
+  }
+
   private canDispatchBack(): boolean {
     const screen = liveScreen(this.ctx, this.owner, this.destination.identity);
     return this.shown && this.isTop() && screen?.rawProps.activityMode === 'attached';
   }
 
   private forwardOriginalBack(): void {
-    if (!this.canDispatchBack()) return;
+    if (!this.isHeaderInteractive()) return;
     const now = Date.now();
     const elapsed = now - this.lastBackAt;
     if (elapsed >= 0 && elapsed < 200) return;
     this.lastBackAt = now;
-    // Route/history/route removal prevention remains in React Navigation.
-    // Do not mix RN BackHandler with a native pop or dismissal event.
+    const screen = liveScreen(this.ctx, this.owner, this.destination.identity);
+    if (this.routeDepth() > 1 && screen !== undefined) {
+      // V5 iOS stack listens to RNSStackScreen dismiss / nativeDismissPrevented rather than hardwareBackPress.
+      if (screen.rawProps.preventNativeDismiss === true) {
+        this.getEmitter()?.emit('nativeDismissPrevented', new CompactLifecyclePayload());
+      } else {
+        this.getEmitter()?.emit('dismiss', new CompactDismissPayload(true));
+      }
+      return;
+    }
     this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', new CompactLifecyclePayload());
   }
 
-  private updateBody(real: Area): void {
+  private commitViewport(width: number, height: number, headerHeight: number): void {
     const tag = this.destination.identity.tag;
     if (liveScreen(this.ctx, this.owner, this.destination.identity) === undefined) return;
-    const width = Number(real.width);
-    const height = Number(real.height);
+    const topInset = Number.isFinite(headerHeight) && headerHeight > 0 && headerHeight <= 1024 ? headerHeight : 0;
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
       width > 32768 || height > 32768 ||
-      (this.lastViewport?.viewportWidth === width && this.lastViewport?.viewportHeight === height)) return;
+      (this.lastViewport?.viewportWidth === width && this.lastViewport?.viewportHeight === height &&
+        this.lastViewport?.headerHeight === topInset)) return;
     const screen = this.ctx.descriptorRegistry.getDescriptor<CompactScreenWithViewport>(tag);
     const next = Math.max(screen.state.viewportSequence ?? 0, this.lastViewport?.viewportSequence ?? 0) + 1;
-    this.lastViewport = new CompactBodyMeasure(width, height, next);
+    this.lastViewport = new CompactBodyMeasure(width, height, topInset, next);
     this.ctx.rnInstance.updateState(RNSStackScreen.NAME, tag, this.lastViewport);
+  }
+
+  private updateBody(real: Area): void {
+    this.commitViewport(Number(real.width), Number(real.height), this.headerHeight);
+  }
+
+  private updateHeaderHeight(height: number): void {
+    const nextHeight = Number.isFinite(height) && height > 0 && height <= 1024 ? height : 0;
+    if (this.headerHeight === nextHeight) return;
+    this.headerHeight = nextHeight;
+    if (this.lastViewport !== undefined) {
+      this.commitViewport(this.lastViewport.viewportWidth, this.lastViewport.viewportHeight, nextHeight);
+    }
   }
 
   private getEmitter(): RNSStackScreen.EventEmitter | undefined {
@@ -105,10 +133,10 @@ struct CompactStackDestination {
         OriginalV5NativeHeader({
           ctx: this.ctx, owner: this.owner, screenTag: this.destination.identity.tag,
           screenKey: this.destination.identity.screenKey,
-          isCurrent: (): boolean => this.canDispatchBack(),
+          isCurrent: (): boolean => this.isHeaderInteractive(),
           nativeDepth: this.routeDepth,
           requestBack: (): void => { this.forwardOriginalBack(); },
-          reserveBodyTop: (height: number): void => { this.headerHeight = height; },
+          reserveBodyTop: (height: number): void => { this.updateHeaderHeight(height); },
         })
       }.width('100%').height('100%')
     }
@@ -236,12 +264,13 @@ struct OriginalCompactStackHost {
     }
     // API 13 supports the real native suffix operations, not setPathStack.
     // Nonanimated here; custom/interactive animation is a separate integration gate.
+    const animateTransition = before.length > 0 && renderSlots.length > 0;
     for (let i = before.length; i > prefix; i--) {
-      this.nativePath.pop(false);
+      this.nativePath.pop(animateTransition && i === prefix + 1);
     }
     for (let i = prefix; i < renderSlots.length; i++) {
       const slot = renderSlots[i];
-      this.nativePath.pushPathByName(slot.identity.screenKey, slot, false);
+      this.nativePath.pushPathByName(slot.identity.screenKey, slot, animateTransition && i === renderSlots.length - 1);
     }
     if (!observedPathEquals(this.nativePath.getAllPathName(), desired)) {
       throw new Error('Original compact stack native path did not commit');

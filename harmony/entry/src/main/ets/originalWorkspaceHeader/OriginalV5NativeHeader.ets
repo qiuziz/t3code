@@ -38,16 +38,41 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
   if (key.includes('square.and.pencil') || label.includes('new task') || label.includes('new thread') || label.includes('new chat') || label.includes('compose')) return $r('sys.symbol.square_and_pencil');
   if (key === 'plus' || key.includes('plus') || label.includes('add')) return $r('sys.symbol.plus');
   if (key.includes('magnifyingglass') || label.includes('search') || label.includes('搜索')) return $r('sys.symbol.magnifyingglass');
+  if (key.includes('arrow.up.left.and.arrow.down.right') || label.includes('maximize')) return $r('sys.symbol.arrow_up_left_and_arrow_down_right');
+  if (key.includes('arrow.down.right.and.arrow.up.left') || label.includes('minimize')) return $r('sys.symbol.arrow_down_right_and_arrow_up_left');
   if (key.includes('sidebar.left') || key.includes('sidebar.leading') || label.includes('sidebar') || label.includes('侧边')) return $r('sys.symbol.open_sidebar');
   if (key.includes('sidebar.right') || label.includes('inspector')) return $r('sys.symbol.open_sidebar');
   if (key.includes('ellipsis') || label.includes('more')) return $r('sys.symbol.dot_grid_1x2');
   if (key.includes('xmark') || label.includes('close') || label.includes('关闭')) return $r('sys.symbol.xmark');
   if (key.includes('arrow.clockwise') || label.includes('refresh')) return $r('sys.symbol.arrow_clockwise');
   if (key.includes('checkmark') || label.includes('done')) return $r('sys.symbol.checkmark');
-  if (key.includes('line.3.horizontal') || label.includes('filter')) return $r('sys.symbol.dot_grid_1x2');
-  if (key.includes('chevron.left') || label.includes('back')) return $r('sys.symbol.arrow_left');
+  if (key.includes('slider.horizontal') || label.includes('filter')) return $r('sys.symbol.slider_horizontal_2');
+  if (key.includes('line.3.horizontal')) return $r('sys.symbol.line_3_horizontal');
+  if (key.includes('keyboard') || key.includes('chevron.down')) return $r('sys.symbol.chevron_down');
+  if (key.includes('chevron.left') || label.includes('back')) return $r('sys.symbol.chevron_left');
+  if (key.includes('chevron.right')) return $r('sys.symbol.chevron_right');
+  if (key.includes('square.and.arrow.up') || label.includes('share')) return $r('sys.symbol.share');
+  if (key.includes('pin')) return $r('sys.symbol.pin');
+  if (key.includes('archive')) return $r('sys.symbol.archivebox');
+  if (key.includes('bell')) return $r('sys.symbol.bell');
+  if (key.includes('link')) return $r('sys.symbol.link');
+  if (key.includes('doc.on.doc') || label.includes('copy')) return $r('sys.symbol.doc_filled_on_doc');
+  if (key.includes('folder')) return $r('sys.symbol.folder');
+  if (key.includes('clock')) return $r('sys.symbol.clock');
+  if (key.includes('info')) return $r('sys.symbol.info_circle');
+  if (key.includes('trash') || label.includes('delete')) return $r('sys.symbol.trash');
+  if (key.includes('star')) return $r('sys.symbol.star');
+  if (key.includes('eye')) return $r('sys.symbol.eye');
   if (key.includes('doc') || label.includes('file')) return $r('sys.symbol.doc_text');
   return undefined;
+}
+
+function estimateTextButtonWidth(title: string): number {
+  let units = 0;
+  for (let i = 0; i < title.length; i++) {
+    units += title.charCodeAt(i) > 0x7f ? 1.85 : 1.0;
+  }
+  return Math.min(180, Math.max(CONTROL_VP, Math.ceil(units * 9 + 32)));
 }
 
 class HeaderSlot {
@@ -58,8 +83,9 @@ class HeaderSlot {
   public disabled: boolean;
   public height: number;
   public iconName: string;
+  public originX: number;
   public content?: Content;
-  constructor(row: HeaderRowInput, mode: string, width: number, content?: Content, iconName: string = '') {
+  constructor(row: HeaderRowInput, mode: string, width: number, content?: Content, iconName: string = '', originX: number = 0) {
     this.tag = row.tag;
     this.mode = mode;
     this.title = row.title;
@@ -67,6 +93,7 @@ class HeaderSlot {
     this.disabled = row.disabled;
     this.height = row.actualHeight;
     this.iconName = iconName;
+    this.originX = originX;
     this.content = content;
   }
 }
@@ -82,12 +109,12 @@ class HeaderShape {
   public tint: string = '#FF171717';
   public title: string = '';
   public subtitle: string = '';
-  public titleSize: number = 18;
+  public titleSize: number = 17;
   public titleFamily: string = '';
-  public fontWeight: FontWeight = FontWeight.Medium;
+  public fontWeight: FontWeight = FontWeight.Bold;
   public subtitleSize: number = 12;
   public titleColor: string = '#FF171717';
-  public subtitleColor: string = '#FF555555';
+  public subtitleColor: string = '#FF6E6E73';
   public background: string = '#00000000';
   public leading: HeaderSlot[] = [];
   public trailing: HeaderSlot[] = [];
@@ -113,6 +140,7 @@ function itemInput(item: RNSStackHeaderItemIOS.Descriptor): HeaderRowInput {
     title: p.title ?? '', hasReactChild: item.childrenTags.length !== 0,
     actualWidth: bounded(item.layoutMetrics.frame.size.width), actualHeight: bounded(item.layoutMetrics.frame.size.height),
     reactsToPress: p.respondsToOnPress === true, disabled: p.disabled === true,
+    hasIcon: extractIconName(p.icon as Object | undefined).length > 0,
     hasMenu: p.menu != null || p.menuRepresentation != null, searches: p.searchBarPlacement === true,
     spacerSizing: '', spacerWidth: 0,
   };
@@ -122,7 +150,7 @@ function spacerInput(item: RNSStackHeaderItemSpacerIOS.Descriptor): HeaderRowInp
   return {
     tag: item.tag, owner: item.parentTag ?? 0, component: item.type, placement: p.placement ?? 'trailing',
     title: '', hasReactChild: false, actualWidth: 0, actualHeight: 0,
-    reactsToPress: false, disabled: false, hasMenu: false, searches: false,
+    reactsToPress: false, disabled: false, hasIcon: false, hasMenu: false, searches: false,
     spacerSizing: p.sizing ?? 'flexible', spacerWidth: typeof p.width === 'number' ? p.width : -1,
   };
 }
@@ -138,6 +166,7 @@ export struct OriginalV5NativeHeader {
   public requestBack!: () => void;
   public reserveBodyTop!: ReserveHeight;
   @StorageProp('t3SafeAreaTopVp') private topSafeAreaVp: number = 0;
+  @StorageProp('t3OriginalWideSplitActive') @Watch('onWideSplitChange') private wideSplitActive: boolean = false;
   @State private header: HeaderShape = new HeaderShape();
   @State private layout: HeaderPlan = { left: 0, middle: 0, right: 0, margin: 0, back: 0 };
   private localWidth: number = 0;
@@ -160,6 +189,10 @@ export struct OriginalV5NativeHeader {
     this.timer = -1;
     for (const off of this.subscriptions.values()) off();
     this.subscriptions.clear();
+  }
+
+  private onWideSplitChange(): void {
+    this.schedule(true);
   }
 
   private schedule(keepRetry: boolean): void {
@@ -270,20 +303,58 @@ export struct OriginalV5NativeHeader {
           content = this.ctx.getContentForTag(tag);
           if (content === undefined) { pending = true; continue; }
         }
-        const width = mode === 'react' ? input.actualWidth :
-          (mode === 'fixed' ? Math.min(128, input.spacerWidth) : (mode === 'flexible' ? 0 : CONTROL_VP));
         let iconName = '';
+        let originX = 0;
         if (child.type === RNSStackHeaderItemIOS.NAME) {
           const itemDesc = reg.getDescriptor<RNSStackHeaderItemIOS.Descriptor>(tag);
           iconName = extractIconName(itemDesc.rawProps.icon as Object | undefined);
+          if (iconName.length === 0 && input.searches) iconName = 'magnifyingglass';
+          const ox = itemDesc.layoutMetrics.frame.origin.x;
+          if (Number.isFinite(ox)) originX = ox;
         }
-        const slot = new HeaderSlot(input, mode, width, content, iconName);
+        const isTextOnlyButton = mode === 'button' && headerButtonSymbol(iconName, input.title) === undefined;
+        const width = mode === 'react' ? input.actualWidth :
+          (mode === 'fixed' ? Math.min(128, input.spacerWidth) :
+            (mode === 'flexible' ? 0 :
+              (isTextOnlyButton ? estimateTextButtonWidth(input.title) : CONTROL_VP)));
+        const slot = new HeaderSlot(input, mode, width, content, iconName, originX);
         switch (input.placement) {
           case 'leading': shape.leading.push(slot); break;
           case 'trailing': shape.trailing.push(slot); break;
           case 'title': if (shape.customTitle === undefined) shape.customTitle = slot; break;
           case 'subtitle': if (shape.customSubtitle === undefined) shape.customSubtitle = slot; break;
         }
+      }
+      // Deduplicate compose buttons when both leading/trailing or multiple trailing items declare square.and.pencil.
+      const isComposeSlot = (s: HeaderSlot): boolean => {
+        if (s.mode !== 'button') return false;
+        const k = s.iconName.toLowerCase();
+        const t = s.title.toLowerCase();
+        return k.includes('square.and.pencil') || t.includes('new task') || t.includes('new thread') || t.includes('new chat') || t.includes('compose');
+      };
+      const trailingHasCompose = shape.trailing.some((s: HeaderSlot): boolean => isComposeSlot(s));
+      if (trailingHasCompose) {
+        shape.leading = shape.leading.filter((s: HeaderSlot): boolean => !isComposeSlot(s));
+        let seenTrailingCompose = false;
+        const dedupedTrailing: HeaderSlot[] = [];
+        for (let i = shape.trailing.length - 1; i >= 0; i--) {
+          const item = shape.trailing[i];
+          if (isComposeSlot(item)) {
+            if (seenTrailingCompose) continue;
+            seenTrailingCompose = true;
+          }
+          dedupedTrailing.unshift(item);
+        }
+        shape.trailing = dedupedTrailing;
+      }
+      // In widefold split mode, Settings lives in the floating vertical tab rail on the right;
+      // drop the redundant gearshape button from the left sidebar header.
+      const isWideSplit = this.wideSplitActive;
+      if (isWideSplit) {
+        const isGearSlot = (s: HeaderSlot): boolean =>
+          s.mode === 'button' && (s.iconName.toLowerCase().includes('gear') || s.title.toLowerCase().includes('setting'));
+        shape.leading = shape.leading.filter((s: HeaderSlot): boolean => !isGearSlot(s));
+        shape.trailing = shape.trailing.filter((s: HeaderSlot): boolean => !isGearSlot(s));
       }
     }
     for (const tag of this.subscriptions.keys()) {
@@ -305,8 +376,10 @@ export struct OriginalV5NativeHeader {
   }
 
   private replan(): void {
-    const left = this.header.leading.reduce((n: number, s: HeaderSlot): number => n + s.width, 0);
-    const right = this.header.trailing.reduce((n: number, s: HeaderSlot): number => n + s.width, 0);
+    const leftGap = this.header.leading.length > 1 ? (this.header.leading.length - 1) * 6 : 0;
+    const rightGap = this.header.trailing.length > 1 ? (this.header.trailing.length - 1) * 6 : 0;
+    const left = this.header.leading.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + leftGap;
+    const right = this.header.trailing.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + rightGap;
     const hasCenter = this.header.title !== '' || this.header.subtitle !== '' ||
       this.header.customTitle !== undefined || this.header.customSubtitle !== undefined;
     const plan = layoutHeaderRow(this.localWidth, left, right, this.header.showBack, hasCenter);
@@ -342,19 +415,43 @@ export struct OriginalV5NativeHeader {
   @Builder
   private reactContent(slot: HeaderSlot, cap: number, heightCap: number): void {
     if (slot.content !== undefined && cap > 0) {
-      Stack() {
+      Stack({ alignContent: Alignment.Start }) {
         RNViewBase({ ctx: this.ctx, tag: slot.tag }) {
           ContentSlot(slot.content)
         }
-      }.width(Math.min(slot.width, cap)).height(Math.min(slot.height, heightCap)).clip(true)
+      }
+      .width(cap).height(Math.min(slot.height, heightCap))
+      .offset({ x: slot.originX < 0 ? -slot.originX : 0, y: 0 })
     }
   }
 
+  private isDarkHeader(): boolean {
+    const hex = this.header.tint;
+    if (hex.length !== 9 || !hex.startsWith('#')) return false;
+    const r = Number.parseInt(hex.slice(3, 5), 16);
+    const g = Number.parseInt(hex.slice(5, 7), 16);
+    const b = Number.parseInt(hex.slice(7, 9), 16);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return false;
+    return (r * 299 + g * 587 + b * 114) / 1000 > 140;
+  }
+
+  private headerPillBg(): string {
+    return this.isDarkHeader() ? '#75222428' : '#85FFFFFF';
+  }
+
+  private headerPillBorder(): string {
+    return this.isDarkHeader() ? '#33FFFFFF' : '#B8FFFFFF';
+  }
+
+  private headerPillShadow(): string {
+    return this.isDarkHeader() ? '#45000000' : '#18000000';
+  }
+
   @Builder
-  private side(slots: HeaderSlot[], width: number): void {
+  private side(slots: HeaderSlot[], width: number, align: Alignment): void {
     if (width > 0) {
       Scroll() {
-        Row() {
+        Row({ space: 6 }) {
           ForEach(slots, (slot: HeaderSlot): void => {
             if (slot.mode === 'react') {
               this.reactContent(slot, slot.width, TOP_ROW_VP)
@@ -362,28 +459,44 @@ export struct OriginalV5NativeHeader {
               Blank().width(slot.width).height(1)
             } else if (slot.mode === 'button') {
               if (headerButtonSymbol(slot.iconName, slot.title) !== undefined) {
-                Button({ type: ButtonType.Normal, stateEffect: true }) {
-                  SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
-                    .fontSize(20).fontColor([this.header.tint])
-                }
-                .width(slot.width).height(CONTROL_VP)
-                .backgroundColor(Color.Transparent)
-                .enabled(!slot.disabled).accessibilityText(slot.title)
-                .onClick((): void => { this.press(slot.tag); })
+                Stack({ alignContent: Alignment.Center }) {
+                  Button({ type: ButtonType.Circle, stateEffect: true }) {
+                    SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
+                      .fontSize(20).fontColor([this.header.tint])
+                  }
+                  .width(38).height(38)
+                  .backgroundColor(this.headerPillBg())
+                  .backgroundBlurStyle(BlurStyle.Thin)
+                  .border({ width: 0.8, color: this.headerPillBorder() })
+                  .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
+                  .enabled(!slot.disabled).accessibilityText(slot.title)
+                  .onClick((): void => { this.press(slot.tag); })
+                }.width(slot.width).height(CONTROL_VP)
               } else {
-                Button(slot.title)
-                  .height(CONTROL_VP).fontSize(13)
-                  .fontColor(this.header.tint).backgroundColor(Color.Transparent)
+                Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                  Text(slot.title)
+                    .fontSize(15).fontWeight(FontWeight.Medium)
+                    .fontColor(this.header.tint)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                  .height(36)
+                  .constraintSize({ minWidth: slot.width })
+                  .padding({ left: 14, right: 14 })
+                  .backgroundColor(this.headerPillBg())
+                  .backgroundBlurStyle(BlurStyle.Thin)
+                  .border({ width: 0.8, color: this.headerPillBorder() })
+                  .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
                   .enabled(!slot.disabled).accessibilityText(slot.title)
                   .onClick((): void => { this.press(slot.tag); })
               }
             }
             // A flexible spacer is zero in a tight strip; it cannot hide a React item to create a fake slot.
           }, (slot: HeaderSlot): string => String(slot.tag))
-        }.height('100%')
+        }.height('100%').alignItems(VerticalAlign.Center)
       }
       .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-      .width(width).height('100%').clip(true)
+      .width(width).height('100%').align(align).clip(true)
     }
   }
 
@@ -391,13 +504,19 @@ export struct OriginalV5NativeHeader {
     Row() {
       if (this.header.visible && this.localWidth > 0) {
         if (this.header.showBack) {
-          Button({ type: ButtonType.Normal, stateEffect: true }) {
-            SymbolGlyph($r('sys.symbol.arrow_left')).fontSize(21).fontColor([this.header.tint])
-          }
-          .width(this.layout.back).height(CONTROL_VP).backgroundColor(Color.Transparent)
-          .accessibilityText(this.header.backLabel).onClick((): void => { this.back(); })
+          Stack({ alignContent: Alignment.Center }) {
+            Button({ type: ButtonType.Circle, stateEffect: true }) {
+              SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(20).fontColor([this.header.tint])
+            }
+            .width(38).height(38)
+            .backgroundColor(this.headerPillBg())
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .border({ width: 0.8, color: this.headerPillBorder() })
+            .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
+            .accessibilityText(this.header.backLabel).onClick((): void => { this.back(); })
+          }.width(this.layout.back).height(CONTROL_VP)
         }
-        this.side(this.header.leading, this.layout.left)
+        this.side(this.header.leading, this.layout.left, Alignment.Start)
         Column() {
           if (this.header.customTitle !== undefined) {
             this.reactContent(this.header.customTitle, this.layout.middle,
@@ -415,8 +534,8 @@ export struct OriginalV5NativeHeader {
               .fontColor(this.header.subtitleColor)
           }
         }
-        .width(this.layout.middle).height('100%').justifyContent(FlexAlign.Center).clip(true)
-        this.side(this.header.trailing, this.layout.right)
+        .width(this.layout.middle).height('100%').justifyContent(FlexAlign.Center).alignItems(this.header.customTitle !== undefined ? HorizontalAlign.Start : HorizontalAlign.Center).clip(true)
+        this.side(this.header.trailing, this.layout.right, Alignment.End)
       }
     }
     .height(this.header.visible ? TOP_ROW_VP + this.topSafeAreaVp : 0).width('100%')

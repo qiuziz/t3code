@@ -206,19 +206,29 @@ struct OriginalLegacyPushDestination {
         if (this.showHeader) {
           Row() {
             if (this.headerBack) {
-              Button({ type: ButtonType.Normal, stateEffect: true }) {
-                SymbolGlyph($r('sys.symbol.arrow_left')).fontSize(22).fontColor([this.accent])
-              }
-              .width(48).height(48).backgroundColor(Color.Transparent)
-              .accessibilityText('Back')
-              .onClick((): void => { this.requestHeaderBack(); })
+              Stack({ alignContent: Alignment.Center }) {
+                Button({ type: ButtonType.Circle, stateEffect: true }) {
+                  SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(20).fontColor([this.accent])
+                }
+                .width(40).height(40)
+                .backgroundColor('#18808080')
+                .backgroundBlurStyle(BlurStyle.Thin)
+                .border({ width: 1, color: '#1F808080' })
+                .accessibilityText('Back')
+                .onClick((): void => { this.requestHeaderBack(); })
+              }.width(44).height(44)
             }
             Text(this.title)
-              .fontColor(this.titleColor).fontSize(this.titleSize).fontWeight(FontWeight.Medium)
+              .fontColor(this.titleColor).fontSize(this.titleSize).fontWeight(FontWeight.Bold)
+              .textAlign(TextAlign.Center)
               .textOverflow({ overflow: TextOverflow.Ellipsis }).maxLines(1).layoutWeight(1)
-              .padding({ left: this.headerBack ? 0 : 16, right: 16 })
+              .padding({ left: this.headerBack ? 4 : 16, right: this.headerBack ? 48 : 16 })
           }
-          .width('100%').height(56).backgroundColor(this.headerBackground)
+          .width('100%').height(52)
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(this.headerBackground)
+          .backgroundBlurStyle(BlurStyle.Thin)
+          .border({ width: { bottom: 0.5 }, color: '#1A808080' })
           .onAreaChange((_old: Area, current: Area): void => {
             this.measuredHeaderHeight = dimension(current.height);
             this.reportHeaderHeight();
@@ -358,16 +368,6 @@ struct OriginalLegacyEnvelopeHost {
       }
     }
     const request = ready ? legacyRoutePlan(this.tag, rows) : null;
-    const hf = host.layoutMetrics.frame;
-    let chain = '';
-    let cur: number = host.parentTag ?? 0;
-    for (let i = 0; i < 6 && cur > 0; i++) {
-      const pd = reg.getDescriptor(cur);
-      if (pd === undefined) { chain += '->' + cur + '(undef)'; break; }
-      const pf = pd.layoutMetrics.frame;
-      chain += '->' + cur + ':' + pd.type + '(' + Math.round(pf.origin.x) + ',' + Math.round(pf.origin.y) + ',' + Math.round(pf.size.width) + 'x' + Math.round(pf.size.height) + ')';
-      cur = pd.parentTag ?? 0;
-    }
     if (request === null) { this.waitForRealSlots(); return; }
 
     const slots: LegacyDestinationSlot[] = [];
@@ -382,9 +382,12 @@ struct OriginalLegacyEnvelopeHost {
     // Reuse the CPF native one-to-one destination topology, but only commit
     // React-ordered suffixes. No UIKit gesture emulation or optimistic pop.
     if (!this.observeCurrentPaths(this.presented)) return;
-    for (let i = this.presented.length; i > prefix; i--) this.nav.pop(false);
+    const animateTransition = this.presented.length > 0 && slots.length > 0;
+    for (let i = this.presented.length; i > prefix; i--) {
+      this.nav.pop(animateTransition && i === prefix + 1);
+    }
     for (let i = prefix; i < slots.length; i++) {
-      this.nav.pushPathByName(slots[i].identity.pathName, slots[i], false);
+      this.nav.pushPathByName(slots[i].identity.pathName, slots[i], animateTransition && i === slots.length - 1);
     }
     if (this.observeCurrentPaths(request)) this.presented = request;
   }

@@ -117,4 +117,4 @@ module.exports = Promise.all([generateMobileThirdPartyLicenses(), prepareStreamS
       extraThemes,
       polyfills: { rem: 14 },
     }),
-);
+).then((cfg) => (process.env.T3_HARMONY_METRO === "1" ? require("../../harmony/metro/apply-harmony-metro.cjs")(cfg) : cfg));
