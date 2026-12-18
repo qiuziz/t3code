@@ -23,6 +23,7 @@ import { createOriginalExpoPublicMetadataModule } from './originalRuntime/Origin
 import { createOriginalGtLocaleModule } from './originalRuntime/OriginalGtLocaleModule';
 import { createOriginalFileCollationModule } from './originalRuntime/OriginalFileCollationModule';
 import { createOriginalExpoClipboardModule } from './originalRuntime/OriginalExpoClipboardModule';
+import { createOriginalShareModule } from './originalRuntime/OriginalShareModule';
 
 class OriginalOwnedRuntimePackage extends RNOHPackage {
   getUITurboModuleFactoryByNameMap(): Map<string, (context: UITurboModuleContext) => UITurboModule | null> {
@@ -33,6 +34,7 @@ class OriginalOwnedRuntimePackage extends RNOHPackage {
       ['GtReactNative', createOriginalGtLocaleModule],
       ['T3OriginalFileCollation', createOriginalFileCollationModule],
       ['ExpoClipboard', createOriginalExpoClipboardModule],
+      ['ShareModule', createOriginalShareModule],
     ]);
   }
 }

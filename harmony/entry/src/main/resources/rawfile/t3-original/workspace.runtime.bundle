@@ -588948,7 +588948,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   function runAtomCommand(registry, command, input) {
     var options = arguments.length > 3 && arguments[3] !== undefined ? arguments[3] : {};
     var reporter = arguments.length > 4 && arguments[4] !== undefined ? arguments[4] : console;
-    return settleAtEdge(Effect.suspend(() => command.run(registry, input)), Object.assign({}, options, {
+    return settleAtEdge(Effect.suspend(() => typeof command.runPromise === "function" ? Effect.promise(() => command.runPromise(registry, input)) : command.run(registry, input)), Object.assign({}, options, {
       label: options.label ?? command.label
     }), reporter);
   }
@@ -592997,7 +592997,9 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   // A first frame or foreground transition cannot open, visit, or select a thread.
   var originalWorkspaceData = (0, _originalWorkspaceProjectionTs.makeOriginalWorkspaceProjection)({
     originalShellBinding: () => native()?.originalShellBinding() ?? "",
-    readOriginalShell: (environmentId, generation) => native()?.readOriginalShell(environmentId, generation) ?? ""
+    readOriginalShell: (environmentId, generation) => native()?.readOriginalShell(environmentId, generation) ?? "",
+    readOriginalThread: (environmentId, threadId) => native()?.readOriginalThread?.(environmentId, threadId) ?? Promise.resolve(""),
+    readOriginalThreadHistory: (environmentId, threadId, cursor) => native()?.readOriginalThreadHistory?.(environmentId, threadId, cursor) ?? Promise.resolve("")
   }, _appsMobileSrcStateAtomRegistry.appAtomRegistry);
   var release = (0, _originalWorkspacePollingTs.installOriginalWorkspacePolling)(originalWorkspaceData, _reactNative.AppState);
   (0, _appsMobileSrcLibFoundationFastRefresh.disposeOnFoundationReplace)(typeof module === "undefined" ? undefined : module.hot, release);
@@ -593053,6 +593055,8 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   };
   var emptyDetail = _effectReactivity.AsyncResult.success(_t3toolsClientRuntimeStateThreads.EMPTY_ENVIRONMENT_THREAD_STATE);
   var detailCodec = Schema.decodeUnknownSync(Schema.toCodecJson(_t3toolsContracts.OrchestrationV2ThreadDetailSnapshot));
+  var boundedCodec = Schema.decodeUnknownSync(Schema.toCodecJson(_t3toolsContracts.OrchestrationV2ThreadBoundedSnapshot));
+  var historyPageCodec = Schema.decodeUnknownSync(Schema.toCodecJson(_t3toolsContracts.OrchestrationV2ThreadHistoryPage));
   var same = (a, b) => a !== null && b !== null && a.environmentId === b.environmentId && a.generation === b.generation;
   function readLease(native) {
     try {
@@ -593061,14 +593065,75 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       var value = JSON.parse(bytes);
       if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
       var row = value;
-      if (Object.keys(row).length !== 5 || typeof row.environmentId !== "string" || !/^[A-Za-z0-9_:.~-]{1,160}$/.test(row.environmentId) || row.environmentId === "." || row.environmentId === ".." || typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation <= 0 || row.shell !== true || row.thread !== false || row.history !== false) return null;
+      var keyCount = Object.keys(row).length;
+      if (keyCount !== 5 && keyCount !== 6 || typeof row.environmentId !== "string" || !/^[A-Za-z0-9_:.~-]{1,160}$/.test(row.environmentId) || row.environmentId === "." || row.environmentId === ".." || typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation <= 0 || row.shell !== true || typeof row.thread !== "boolean" || typeof row.history !== "boolean") return null;
+      var seq = typeof row.snapshotSequence === "number" && Number.isSafeInteger(row.snapshotSequence) ? row.snapshotSequence : -1;
       return {
         environmentId: _t3toolsContracts.EnvironmentId.make(row.environmentId),
-        generation: row.generation
+        generation: row.generation,
+        snapshotSequence: seq
       };
     } catch {
       return null;
     }
+  }
+  function decodeNativeThreadSnapshot(rawJson) {
+    if (typeof rawJson !== "string" || rawJson.length === 0) return null;
+    var parsed = JSON.parse(rawJson);
+    var snap = null;
+    try {
+      snap = boundedCodec(parsed);
+    } catch {
+      snap = detailCodec(parsed);
+    }
+    var projection = snap.projection;
+    if (snap.turnItemsOmitLocalVisible === true && Array.isArray(projection.visibleTurnItems)) {
+      var seen = new Set(projection.turnItems.map(item => String(item.id)));
+      var leading = [];
+      for (var i = 0; i < projection.visibleTurnItems.length; i++) {
+        var row = projection.visibleTurnItems[i];
+        if (row && row.visibility === "local" && row.item && !seen.has(String(row.item.id))) {
+          seen.add(String(row.item.id));
+          leading.push(row.item);
+        }
+      }
+      if (leading.length > 0) {
+        projection = Object.assign({}, projection, {
+          turnItems: [...leading, ...projection.turnItems]
+        });
+      }
+    }
+    return {
+      sequence: snap.snapshotSequence,
+      projection: (0, _t3toolsClientRuntimeStateOrchestrationV2Projection.restoreCachedProjectionVisibility)(projection),
+      historyCursor: snap.historyCursor ?? null,
+      hasMoreHistory: snap.hasMoreHistory === true,
+      latestLocalTurnOrdinal: snap.latestLocalTurnOrdinal ?? null
+    };
+  }
+  function mergeNativeHistoryPage(projection, page) {
+    var existingKeys = new Set(projection.visibleTurnItems.map(row => `${row.sourceThreadId}:${row.sourceItemId}`));
+    var addedVisible = [];
+    var turnItemById = new Map(projection.turnItems.map(item => [String(item.id), item]));
+    for (var i = 0; i < page.items.length; i++) {
+      var row = page.items[i];
+      var key = `${row.sourceThreadId}:${row.sourceItemId}`;
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        addedVisible.push(row);
+      }
+      if (row.visibility === "local" && row.item && !turnItemById.has(String(row.item.id))) {
+        turnItemById.set(String(row.item.id), row.item);
+      }
+    }
+    var mergedVisible = [...addedVisible, ...projection.visibleTurnItems].map((row, position) => row.position === position ? row : Object.assign({}, row, { position }));
+    var existingSubagents = new Set(projection.subagents.map(agent => agent.id));
+    var addedSubagents = (page.subagents ?? []).filter(agent => !existingSubagents.has(agent.id));
+    return Object.assign({}, projection, {
+      turnItems: [...turnItemById.values()],
+      visibleTurnItems: mergedVisible,
+      subagents: addedSubagents.length > 0 ? [...addedSubagents, ...projection.subagents] : projection.subagents
+    });
   }
   function loadPreloaded(preloaded) {
     try {
@@ -593118,17 +593183,148 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       if (snapshot === null || ![...snapshot.threads, ...snapshot.archivedThreads].some(row => row.id === detail.threadId && row.deletedAt === null)) return emptyDetail;
       return detail.result;
     });
-    var noThread = _effectReactivity.Atom.make(emptyDetail);
+    var threadStateAtoms = new Map();
+    var threadViewAtoms = new Map();
+    var threadLoadedGen = new Map();
+    var threadInFlight = new Set();
+    var threadHistoryInFlight = new Set();
+    function threadKey(environmentId, threadId) {
+      return `${environmentId}\0${threadId}`;
+    }
+    function getThreadBackingAtom(key) {
+      var existing = threadStateAtoms.get(key);
+      if (existing) return existing;
+      var created = _effectReactivity.Atom.make(emptyDetail).pipe(_effectReactivity.Atom.keepAlive);
+      threadStateAtoms.set(key, created);
+      return created;
+    }
+    function clearNativeThreads() {
+      threadLoadedGen.clear();
+      threadInFlight.clear();
+      threadHistoryInFlight.clear();
+      threadStateAtoms.forEach(atom => registry.set(atom, emptyDetail));
+    }
+    function ensureThreadLoaded(environmentId, threadId, generation) {
+      if (typeof native.readOriginalThread !== "function") return;
+      var key = threadKey(environmentId, threadId);
+      if (threadLoadedGen.get(key) === generation || threadInFlight.has(key)) return;
+      threadInFlight.add(key);
+      var backing = getThreadBackingAtom(key);
+      void Promise.resolve(native.readOriginalThread(environmentId, threadId)).then(rawJson => {
+        threadInFlight.delete(key);
+        var currentDisplayed = registry.get(displayed);
+        if (disposed || currentDisplayed === null || currentDisplayed.environmentId !== environmentId || currentDisplayed.generation !== generation) return;
+        try {
+          var decoded = decodeNativeThreadSnapshot(rawJson);
+          if (decoded === null || decoded.projection.thread.id !== threadId) return;
+          threadLoadedGen.set(key, generation);
+          var state = Object.assign({}, _t3toolsClientRuntimeStateThreads.EMPTY_ENVIRONMENT_THREAD_STATE, {
+            sequence: decoded.sequence,
+            data: Option.some(decoded.projection),
+            status: "ready",
+            error: Option.none(),
+            history: {
+              historyCursor: decoded.historyCursor,
+              hasMoreHistory: decoded.hasMoreHistory,
+              loading: false,
+              error: null,
+              expanded: false,
+              latestLocalTurnOrdinal: decoded.latestLocalTurnOrdinal
+            }
+          });
+          registry.set(backing, _effectReactivity.AsyncResult.success(state));
+        } catch {}
+      }, () => {
+        threadInFlight.delete(key);
+      });
+    }
+    function loadEarlierHistory(environmentId, threadId) {
+      if (typeof native.readOriginalThreadHistory !== "function") return Promise.resolve();
+      var currentDisplayed = registry.get(displayed);
+      if (disposed || currentDisplayed === null || currentDisplayed.environmentId !== environmentId) return Promise.resolve();
+      var key = threadKey(environmentId, threadId);
+      if (threadHistoryInFlight.has(key)) return Promise.resolve();
+      var backing = threadStateAtoms.get(key);
+      if (!backing) return Promise.resolve();
+      var currentResult = registry.get(backing);
+      var currentState = _effectReactivity.AsyncResult.getOrElse(currentResult, () => _t3toolsClientRuntimeStateThreads.EMPTY_ENVIRONMENT_THREAD_STATE);
+      if (Option.isNone(currentState.data) || !currentState.history.hasMoreHistory || currentState.history.historyCursor === null) {
+        return Promise.resolve();
+      }
+      var cursor = currentState.history.historyCursor;
+      var generation = currentDisplayed.generation;
+      threadHistoryInFlight.add(key);
+      registry.set(backing, _effectReactivity.AsyncResult.success(Object.assign({}, currentState, {
+        history: Object.assign({}, currentState.history, {
+          loading: true,
+          error: null
+        })
+      })));
+      return Promise.resolve(native.readOriginalThreadHistory(environmentId, threadId, cursor)).then(rawJson => {
+        threadHistoryInFlight.delete(key);
+        var nowDisplayed = registry.get(displayed);
+        if (disposed || nowDisplayed === null || nowDisplayed.environmentId !== environmentId || nowDisplayed.generation !== generation) return;
+        var latestState = _effectReactivity.AsyncResult.getOrElse(registry.get(backing), () => _t3toolsClientRuntimeStateThreads.EMPTY_ENVIRONMENT_THREAD_STATE);
+        if (Option.isNone(latestState.data)) return;
+        try {
+          if (typeof rawJson !== "string" || rawJson.length === 0) throw new Error("empty-history-page");
+          var page = historyPageCodec(JSON.parse(rawJson));
+          var mergedProjection = mergeNativeHistoryPage(latestState.data.value, page);
+          registry.set(backing, _effectReactivity.AsyncResult.success(Object.assign({}, latestState, {
+            sequence: Math.max(latestState.sequence, page.snapshotSequence),
+            data: Option.some(mergedProjection),
+            history: Object.assign({}, latestState.history, {
+              historyCursor: page.hasMoreHistory ? page.nextCursor : null,
+              hasMoreHistory: page.hasMoreHistory,
+              loading: false,
+              error: null,
+              expanded: true
+            })
+          })));
+        } catch {
+          registry.set(backing, _effectReactivity.AsyncResult.success(Object.assign({}, latestState, {
+            history: Object.assign({}, latestState.history, {
+              loading: false
+            })
+          })));
+        }
+      }, () => {
+        threadHistoryInFlight.delete(key);
+        var latestState = _effectReactivity.AsyncResult.getOrElse(registry.get(backing), () => _t3toolsClientRuntimeStateThreads.EMPTY_ENVIRONMENT_THREAD_STATE);
+        registry.set(backing, _effectReactivity.AsyncResult.success(Object.assign({}, latestState, {
+          history: Object.assign({}, latestState.history, {
+            loading: false
+          })
+        })));
+      });
+    }
     var environmentThreads = {
       stateAtom(environmentId, threadId) {
-        return detail !== null && detailValueAtom !== null && environmentId === detail.lease.environmentId && threadId === detail.threadId ? detailValueAtom : noThread;
+        if (detail !== null && detailValueAtom !== null && environmentId === detail.lease.environmentId && threadId === detail.threadId) return detailValueAtom;
+        var key = threadKey(environmentId, threadId);
+        var existingView = threadViewAtoms.get(key);
+        if (existingView) return existingView;
+        var backing = getThreadBackingAtom(key);
+        var view = _effectReactivity.Atom.make(get => {
+          var currentDisplayed = get(displayed);
+          if (currentDisplayed === null || currentDisplayed.environmentId !== environmentId) return emptyDetail;
+          var snapshot = Option.getOrNull(get(stateValueAtom(environmentId)).snapshot);
+          if (snapshot === null || ![...snapshot.threads, ...snapshot.archivedThreads].some(row => row.id === threadId && row.deletedAt === null)) return emptyDetail;
+          ensureThreadLoaded(environmentId, threadId, currentDisplayed.generation);
+          return get(backing);
+        });
+        threadViewAtoms.set(key, view);
+        return view;
       }
     };
     var active = false;
     var disposed = false;
     var run = 0;
     var pending = null;
-    var hide = () => registry.set(displayed, null);
+    var hide = () => {
+      clearNativeThreads();
+      registry.set(displayed, null);
+    };
     function checkOnce() {
       return _checkOnce.apply(this, arguments);
     }
@@ -593143,7 +593339,19 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
           source.revoke();
           return false;
         }
-        if (same(witness, seen)) return true; // one tiny native read per refresh tick, no 2 MiB repeat
+        if (same(witness, seen)) {
+          if (witness.snapshotSequence <= (seen.snapshotSequence ?? -1)) return true; // one tiny native read per refresh tick, no 2 MiB repeat
+          var incRevision = run;
+          var incAvailable = yield source.refresh();
+          if (!active || disposed || run !== incRevision) return false;
+          var latestWitness = readLease(native);
+          if (!same(witness, latestWitness)) {
+            source.revoke();
+            return false;
+          }
+          if (incAvailable) registry.set(displayed, latestWitness);
+          return incAvailable;
+        }
         hide();
         var revision = run;
         var available = yield source.refresh();
@@ -593188,6 +593396,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       environmentCatalog,
       environmentShell,
       environmentThreads,
+      loadEarlierHistory,
       poll,
       resume,
       pause,
@@ -644917,9 +645126,9 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       var json = native.originalShellBinding();
       if (typeof json !== "string" || !json.length || json.length > 512) return null;
       var value = JSON.parse(json);
-      if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 5) return null;
+      if (!value || typeof value !== "object" || Array.isArray(value) || (Object.keys(value).length !== 5 && Object.keys(value).length !== 6)) return null;
       var row = value;
-      if (row.shell !== true || row.thread !== false || row.history !== false || typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation < 1 || typeof row.environmentId !== "string" || !/^[A-Za-z0-9_:.~-]{1,160}$/.test(row.environmentId) || row.environmentId === "." || row.environmentId === "..") return null;
+      if (row.shell !== true || typeof row.thread !== "boolean" || typeof row.history !== "boolean" || typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation < 1 || typeof row.environmentId !== "string" || !/^[A-Za-z0-9_:.~-]{1,160}$/.test(row.environmentId) || row.environmentId === "." || row.environmentId === "..") return null;
       return {
         environmentId: _t3toolsContracts.EnvironmentId.make(row.environmentId),
         generation: row.generation
@@ -711867,7 +712076,13 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
 
   var threadFamilies = (0, _t3toolsClientRuntimeStateThreads.createThreadFamilyAtoms)(_connectionRuntime.connectionAtomRuntime, _shell.environmentShell.stateAtom);
   var olderSettledThreads = (0, _t3toolsClientRuntimeStateThreads.createOlderSettledThreadAtoms)(_connectionRuntime.connectionAtomRuntime, _shell.environmentShell.stateAtom);
-  var threadEnvironment = (0, _t3toolsClientRuntimeStateThreads.createThreadEnvironmentAtoms)(_connectionRuntime.connectionAtomRuntime, threadFamilies.snapshotAtom, _shell.environmentShell.statusAtom, _shell.environmentShell.commandHistoryAtom);
+  var _baseThreadEnvironment = (0, _t3toolsClientRuntimeStateThreads.createThreadEnvironmentAtoms)(_connectionRuntime.connectionAtomRuntime, threadFamilies.snapshotAtom, _shell.environmentShell.statusAtom, _shell.environmentShell.commandHistoryAtom);
+  var threadEnvironment = Object.assign({}, _baseThreadEnvironment, {
+    loadEarlierHistory: {
+      label: _baseThreadEnvironment.loadEarlierHistory?.label ?? "load earlier thread history",
+      runPromise: (_registry, req) => _t3HarmonyInternalOriginalNativeOwnerReadOnlyData.originalWorkspaceData.loadEarlierHistory(req.environmentId, req.input.threadId)
+    }
+  });
   var environmentThreads = _t3HarmonyInternalOriginalNativeOwnerReadOnlyData.originalWorkspaceData.environmentThreads;
   var environmentThreadDetails = (0, _t3toolsClientRuntimeStateThreads.createEnvironmentThreadDetailAtoms)(environmentThreads.stateAtom);
   var environmentThreadShells = (0, _t3toolsClientRuntimeStateThreads.createEnvironmentThreadShellAtoms)({
