@@ -44,12 +44,20 @@
       var json = native.originalShellBinding();
       if (typeof json !== "string" || !json.length || json.length > 512) return null;
       var value = JSON.parse(json);
-      if (!value || typeof value !== "object" || Array.isArray(value) || (Object.keys(value).length !== 5 && Object.keys(value).length !== 6)) return null;
+      var keyCount = value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value).length : 0;
+      if (keyCount < 5 || keyCount > 7) return null;
       var row = value;
       if (row.shell !== true || typeof row.thread !== "boolean" || typeof row.history !== "boolean" || typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation < 1 || typeof row.environmentId !== "string" || !/^[A-Za-z0-9_:.~-]{1,160}$/.test(row.environmentId) || row.environmentId === "." || row.environmentId === "..") return null;
+      var cachedLabels = typeof globalThis !== "undefined" ? globalThis.__t3HarmonyEnvironmentLabels : null;
+      var rawLabel = typeof row.label === "string" && row.label.trim().length > 0 && row.label.trim().length <= 120 ? row.label.trim() : "";
+      if (!rawLabel && cachedLabels && typeof cachedLabels.get === "function") {
+        var fromCache = cachedLabels.get(row.environmentId);
+        if (typeof fromCache === "string" && fromCache.trim().length > 0) rawLabel = fromCache.trim();
+      }
       return {
         environmentId: _t3toolsContracts.EnvironmentId.make(row.environmentId),
-        generation: row.generation
+        generation: row.generation,
+        label: rawLabel
       };
     } catch {
       return null;
@@ -63,7 +71,7 @@
     // process-local view key. This target must never be handed to a driver.
     var target = new _t3toolsClientRuntimeConnection.BearerConnectionTarget({
       environmentId: owner.environmentId,
-      label: owner.environmentId,
+      label: owner.label && owner.label.length > 0 ? owner.label : owner.environmentId,
       connectionId: "native-shell:" + owner.generation
     });
     var entries = new Map([[owner.environmentId, {
@@ -182,7 +190,9 @@
           if (sequence !== -1) clear();
           return false;
         }
-        if (result.value.snapshotSequence === sequence) return true;
+        var currentSeed = registry.get(seed);
+        var currentLabel = currentSeed && currentSeed.owner && typeof currentSeed.owner.label === "string" ? currentSeed.owner.label : "";
+        if (result.value.snapshotSequence === sequence && start.label === currentLabel) return true;
         var next = project(start, result.value, ++revision);
         sequence = result.value.snapshotSequence;
         registry.set(seed, next);

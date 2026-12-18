@@ -60,7 +60,7 @@
       if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
       var row = value;
       var keyCount = Object.keys(row).length;
-      if (keyCount !== 5 && keyCount !== 6 || typeof row.environmentId !== "string" || !/^[A-Za-z0-9_:.~-]{1,160}$/.test(row.environmentId) || row.environmentId === "." || row.environmentId === ".." || typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation <= 0 || row.shell !== true || typeof row.thread !== "boolean" || typeof row.history !== "boolean") return null;
+      if ((keyCount < 5 || keyCount > 7) || typeof row.environmentId !== "string" || !/^[A-Za-z0-9_:.~-]{1,160}$/.test(row.environmentId) || row.environmentId === "." || row.environmentId === ".." || typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation <= 0 || row.shell !== true || typeof row.thread !== "boolean" || typeof row.history !== "boolean") return null;
       var seq = typeof row.snapshotSequence === "number" && Number.isSafeInteger(row.snapshotSequence) ? row.snapshotSequence : -1;
       return {
         environmentId: _t3toolsContracts.EnvironmentId.make(row.environmentId),

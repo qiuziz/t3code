@@ -63,7 +63,12 @@ function readHarmonyNativeLease(environmentId) {
     if (typeof raw !== "string" || raw.length === 0) return null;
     var parsed = JSON.parse(raw);
     if (!parsed || parsed.environmentId !== environmentId || parsed.shell !== true) return null;
-    return { host: host, generation: parsed.generation || 1 };
+    var label = typeof parsed.label === "string" && parsed.label.trim().length > 0 ? parsed.label.trim() : "";
+    if (!label && typeof globalThis !== "undefined" && globalThis.__t3HarmonyEnvironmentLabels && typeof globalThis.__t3HarmonyEnvironmentLabels.get === "function") {
+      var cachedLabel = globalThis.__t3HarmonyEnvironmentLabels.get(environmentId);
+      if (typeof cachedLabel === "string" && cachedLabel.trim().length > 0) label = cachedLabel.trim();
+    }
+    return { host: host, generation: parsed.generation || 1, label: label };
   } catch (_err) {
     return null;
   }
@@ -121,7 +126,17 @@ var originalBlockedConnectionLayer = Layer.effect(tag, Effect.gen(function* () {
         if (cachedConfig !== null) return Effect.succeed(cachedConfig);
         return callNativeRpc("server.getConfig", {}).pipe(
           Effect.tap(function (cfg) {
-            return Effect.sync(function () { cachedConfig = cfg; });
+            return Effect.sync(function () {
+              cachedConfig = cfg;
+              var envLabel = cfg && cfg.environment && typeof cfg.environment.label === "string" ? cfg.environment.label.trim() : "";
+              if (envLabel.length > 0 && envLabel.length <= 120) {
+                if (typeof globalThis !== "undefined") {
+                  if (!globalThis.__t3HarmonyEnvironmentLabels) globalThis.__t3HarmonyEnvironmentLabels = new Map();
+                  globalThis.__t3HarmonyEnvironmentLabels.set(environmentId, envLabel);
+                }
+                if (supervisor && supervisor.target) supervisor.target.label = envLabel;
+              }
+            });
           })
         );
       });
@@ -141,7 +156,7 @@ var originalBlockedConnectionLayer = Layer.effect(tag, Effect.gen(function* () {
       var supervisor = {
         target: {
           environmentId: environmentId,
-          label: environmentId,
+          label: bound.label && bound.label.length > 0 ? bound.label : environmentId,
           connectionId: "native-rpc:" + bound.generation
         },
         session: sessionRef,

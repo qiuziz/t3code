@@ -3,7 +3,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import preferences from '@ohos.data.preferences';
 
 export type RendererBootMode = 'arkts' | 'rn';
-type StoredRendererBoot = 'arkts' | 'arkts-armed' | 'arkts-recovery' | 'rn-armed' | 'rn-starting' | 'rn-ready';
+type StoredRendererBoot = 'arkts' | 'arkts-armed' | 'arkts-recovery' | 'rn-armed' | 'rn-starting' | 'rn-ready-booting' | 'rn-ready';
 
 const PREFERENCE_FILE: string = 't3_renderer_boot_v1';
 const BOOT_KEY: string = 'boot';
@@ -145,10 +145,13 @@ export class RendererBootPreference {
       await this.restoreArkts();
       return new RendererBootChoice('arkts', 0, false, true);
     }
-    if (stored === 'rn-armed' || stored === 'rn-ready') {
+    if (stored === 'rn-armed' || stored === 'rn-ready' || stored === 'rn-ready-booting') {
+      const nextGuard: StoredRendererBoot = stored === 'rn-ready' ? 'rn-ready-booting' : 'rn-starting';
       try {
         // This disk guard must finish before the caller mounts any RN UI.
-        await this.write('rn-starting');
+        // An already-proven rn-ready boot tolerates one interrupted launch (e.g. force-stop)
+        // before falling back to ArkTS on a second consecutive failure.
+        await this.write(nextGuard);
       } catch (_caught) {
         await this.restoreArkts();
         return new RendererBootChoice('arkts', 0, stored === 'rn-armed', true);
@@ -195,7 +198,7 @@ export class RendererBootPreference {
     const prefs: preferences.Preferences = await this.getPrefs();
     const raw = await prefs.get(BOOT_KEY, 'arkts');
     if (raw === 'arkts' || raw === 'arkts-armed' || raw === 'arkts-recovery' || raw === 'rn-armed' ||
-      raw === 'rn-starting' || raw === 'rn-ready') {
+      raw === 'rn-starting' || raw === 'rn-ready-booting' || raw === 'rn-ready') {
       return raw;
     }
     throw new Error('Invalid renderer preference');
