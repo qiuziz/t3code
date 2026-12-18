@@ -1,6 +1,6 @@
 import { ComponentBuilderContext, Descriptor, RNComponentContext, RNOHPackage, RNViewBase } from '@rnoh/react-native-openharmony';
 import { ViewManagerAdapter_T3NativeControls_SidebarTabBar as NativeSidebar } from './generated/components/ViewManagerAdapter_T3NativeControls_SidebarTabBar';
-import { DockPlan, DockWire, DOCK_ROW_VP, controlledTab, dockAvoidanceOverlap, dockLabel, dockThemeColor, knownDockTab,
+import { DockPlan, DockWire, DOCK_ROW_VP, DOCK_TARGET_VP, controlledTab, dockAvoidanceOverlap, dockLabel, dockThemeColor, knownDockTab,
   liveDockShape, normalizeDockTabs, planNativeDock, templatePngTint } from './SidebarDockPolicy';
 
 class DockEvent {
@@ -244,7 +244,7 @@ struct OriginalHarmonySidebarDock {
 
   build() {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
-      Stack({ alignContent: this.plan?.vertical === true ? Alignment.BottomEnd : Alignment.BottomStart }) {
+      Stack({ alignContent: this.plan !== null && this.plan.vertical ? Alignment.BottomEnd : Alignment.BottomStart }) {
         if (this.plan !== null && this.plan.vertical) {
           Column({ space: 10 }) {
             if (this.plan.composeSlot > 0) {
