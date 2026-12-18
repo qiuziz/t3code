@@ -1,6 +1,6 @@
 #include "OriginalExpoClipboard088.h"
+#include "RNOH/ArkTSTurboModule.h"
 #include "RNOH/TaskExecutor/TaskExecutor.h"
-#include "RNOH/TurboModule.h"
 #include <utility>
 
 namespace t3::harmony::original {
@@ -8,56 +8,36 @@ namespace {
 namespace jsi = facebook::jsi;
 constexpr auto kModuleName = "ExpoClipboard";
 
-// ExpoClipboard 58 eagerly requires the module. Admit that import and describe
-// only the actual capability of this build: no native paste control, no paste
-// access or observation. The original JS explicitly throws UnavailabilityError
-// for absent read/write/has methods. Do not add fake successful methods, query
-// the clipboard, or enable the original browser message's clipboard write.
-class OriginalExpoClipboardUnavailable final : public rnoh::TurboModule {
+class OriginalExpoClipboardModule final : public rnoh::ArkTSTurboModule {
  public:
-  explicit OriginalExpoClipboardUnavailable(rnoh::ArkTSTurboModule::Context context)
-      : TurboModule(context,kModuleName), owner_(context.safeInstance), executor_(context.taskExecutor) {
-    methodMap_["getConstants"] = {0, +[](jsi::Runtime& rt, facebook::react::TurboModule& base,
-                                        const jsi::Value*, size_t count) -> jsi::Value {
-      auto& self = static_cast<OriginalExpoClipboardUnavailable&>(base);
-      self.requireCurrentOwner(rt);
-      if (count != 0) throw jsi::JSError(rt,"ExpoClipboard constants take no arguments");
-      jsi::Object result(rt);
-      result.setProperty(rt,"isPasteButtonAvailable",false);
-      return jsi::Value(std::move(result));
-    }};
-    // The original addClipboardListener method directly invokes addListener
-    // without an availability check. Reject explicitly, not with a no-op
-    // subscription. Reading/writing methods intentionally remain absent.
-    methodMap_["addListener"] = {2, +[](jsi::Runtime& rt, facebook::react::TurboModule& base,
+  OriginalExpoClipboardModule(Context context, const std::string& name)
+      : ArkTSTurboModule(std::move(context), name) {
+    methodMap_ = {
+        ARK_METHOD_METADATA(getConstants, 0),
+        ARK_ASYNC_METHOD_METADATA(getStringAsync, 1),
+        ARK_ASYNC_METHOD_METADATA(setStringAsync, 2),
+        ARK_ASYNC_METHOD_METADATA(hasStringAsync, 0),
+        ARK_ASYNC_METHOD_METADATA(getUrlAsync, 0),
+        ARK_ASYNC_METHOD_METADATA(setUrlAsync, 1),
+        ARK_ASYNC_METHOD_METADATA(hasUrlAsync, 0),
+    };
+    methodMap_["addListener"] = {2, +[](jsi::Runtime& rt, facebook::react::TurboModule&,
                                         const jsi::Value*, size_t) -> jsi::Value {
-      auto& self = static_cast<OriginalExpoClipboardUnavailable&>(base);
-      self.requireCurrentOwner(rt);
-      throw jsi::JSError(rt,"ExpoClipboard.addClipboardListener is unavailable on this Harmony build");
+      throw jsi::JSError(rt, "ExpoClipboard.addClipboardListener is unavailable on this Harmony build");
     }};
   }
-
- private:
-  void requireCurrentOwner(jsi::Runtime& runtime) {
-    const auto executor = executor_.lock();
-    const auto instance = owner_.lock();
-    if (!executor || !executor->isOnTaskThread(rnoh::TaskThread::JS) || !instance ||
-        (runtime_ && runtime_ != &runtime)) {
-      throw jsi::JSError(runtime,"ExpoClipboard requires its current owner's React runtime");
-    }
-    runtime_ = &runtime; // identity only, never dereferenced or exported.
-  }
-
-  rnoh::RNInstance::SafeWeak owner_;
-  rnoh::TaskExecutor::Weak executor_;
-  jsi::Runtime* runtime_ = nullptr;
 };
 
 class OriginalExpoClipboardFactory final : public rnoh::TurboModuleFactoryDelegate {
  public:
-  SharedTurboModule createTurboModule(Context context,const std::string& name) const override {
-    if (name != kModuleName || !context.taskExecutor || !context.jsInvoker) return nullptr;
-    return std::make_shared<OriginalExpoClipboardUnavailable>(std::move(context));
+  SharedTurboModule createTurboModule(Context context, const std::string& name) const override {
+    if (name != kModuleName || !context.taskExecutor ||
+        !context.taskExecutor->isOnTaskThread(rnoh::TaskThread::JS) ||
+        !context.safeInstance.lock() || !context.arkTSTurboModuleInstanceRef ||
+        context.turboModuleThread != rnoh::TaskThread::MAIN) {
+      return nullptr;
+    }
+    return std::make_shared<OriginalExpoClipboardModule>(std::move(context), name);
   }
 };
 
