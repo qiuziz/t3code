@@ -184,4 +184,5 @@
       }
     }]);
   }();
+  AssetSourceResolver.pickScale = pickScale;
   module.exports = AssetSourceResolver;

@@ -41,5 +41,18 @@
   var _t3HarmonyInternalOriginalNativeOwnerNoJsTransport = require("./noJsTransport.js");
   // Derived from the SHA-verified original iOS mobile source.
 
-  var runtime = ManagedRuntime.make(Layer.merge(Persistence.layer, _t3HarmonyInternalOriginalNativeOwnerNoJsTransport.layerNoOriginalJsTransport));
+  var _effectSecureRandom = require("effect/crypto/SecureRandom");
+  var _secureRandomLayer = Layer.succeed(
+    _effectSecureRandom.SecureRandom,
+    _effectSecureRandom.make(function (size) {
+      var bytes = new Uint8Array(size);
+      if (typeof globalThis !== "undefined" && globalThis.crypto && typeof globalThis.crypto.getRandomValues === "function") {
+        globalThis.crypto.getRandomValues(bytes);
+      } else {
+        for (var i = 0; i < size; i++) bytes[i] = (Math.random() * 256) | 0;
+      }
+      return bytes;
+    })
+  );
+  var runtime = ManagedRuntime.make(Layer.mergeAll(Persistence.layer, _t3HarmonyInternalOriginalNativeOwnerNoJsTransport.layerNoOriginalJsTransport, _secureRandomLayer));
   var layer = Layer.effectContext(runtime.contextEffect);

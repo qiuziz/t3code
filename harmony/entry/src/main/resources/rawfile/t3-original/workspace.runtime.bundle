@@ -92479,20 +92479,19 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   // Extracted clean Harmony source module (compiled by Metro)
   /**
-     * Copyright (c) 2026 Huawei Technologies Co., Ltd.
-     *
-     * This source code is licensed under the MIT license found in the
-     * LICENSE-MIT file in the root directory of this source tree.
-     *
-     * @format
-     */
+   * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+   *
+   * This source code is licensed under the MIT license found in the
+   * LICENSE-MIT file in the root directory of this source tree.
+   *
+   * @format
+   */
 
   "use strict";
 
   var AssetSourceResolver = require(_dependencyMap[0]);
-  var _require = require(_dependencyMap[1]),
-    pickScale = _require.pickScale;
-  var AssetRegistry = require(_dependencyMap[2]);
+  var pickScale = AssetSourceResolver.pickScale;
+  var AssetRegistry = require(_dependencyMap[1]);
   var customSourceTransformer;
   var serverURL;
   var scriptURL;
@@ -92501,14 +92500,30 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     if (global.nativeExtensions && global.nativeExtensions.SourceCode) {
       return global.nativeExtensions.SourceCode;
     }
-    return require(_dependencyMap[3]).default;
+    try {
+      var mod = require(_dependencyMap[2], "react-native/Libraries/NativeModules/specs/NativeSourceCode");
+      return mod && mod.default || mod || null;
+    } catch (_e) {
+      return null;
+    }
   }
   function getSourceCodeScriptURL() {
-    if (sourceCodeScriptURL) {
+    if (sourceCodeScriptURL !== undefined) {
       return sourceCodeScriptURL;
     }
-    var sourceCode = getNativeSourceCode();
-    sourceCodeScriptURL = sourceCode.getConstants().scriptURL;
+    try {
+      var sourceCode = getNativeSourceCode();
+      if (sourceCode && typeof sourceCode.getConstants === "function") {
+        var constants = sourceCode.getConstants();
+        sourceCodeScriptURL = constants && constants.scriptURL || null;
+      } else if (sourceCode && typeof sourceCode.scriptURL === "string") {
+        sourceCodeScriptURL = sourceCode.scriptURL;
+      } else {
+        sourceCodeScriptURL = null;
+      }
+    } catch (_e) {
+      sourceCodeScriptURL = null;
+    }
     return sourceCodeScriptURL;
   }
   function getDevServerURL() {
@@ -92558,7 +92573,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   resolveAssetSource.pickScale = pickScale;
   resolveAssetSource.setCustomSourceTransformer = setCustomSourceTransformer;
   module.exports = resolveAssetSource;
-},736,[737,239,743,243]);
+},736,[737,743,239]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   // Extracted clean Harmony source module (compiled by Metro)
   "use strict";
@@ -92746,6 +92761,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }
     }]);
   }();
+  AssetSourceResolver.pickScale = pickScale;
   module.exports = AssetSourceResolver;
 },737,[738,739,249,244,206]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
@@ -92806,24 +92822,10 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
 },742,[741]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   // Extracted clean Harmony source module (compiled by Metro)
-  /**
-     * Copyright (c) 2026 Huawei Technologies Co., Ltd.
-     *
-     * This source code is licensed under the MIT license found in the
-     * LICENSE-MIT file in the root directory of this source tree.
-     *
-     * @format
-     */
-
   "use strict";
 
-  // Delegate storage to the standard registry so that both the harmony resolver
-  // (resolveAssetSource.harmony) and any consumer that reads the standard
-  // `@react-native/assets-registry/registry` (e.g. third-party code importing the
-  // absolute `react-native/Libraries/Image/resolveAssetSource`) share a single
-  // `assets` array and asset id space. We only enrich the asset with bundle owner
-  // metadata; the underlying push/lookup stays in the standard registry.
-  var baseRegistry = require(_dependencyMap[0]);
+  var rawRegistry = require(_dependencyMap[0]);
+  var baseRegistry = rawRegistry && typeof rawRegistry.getAssetByID === "function" ? rawRegistry : rawRegistry && rawRegistry.AssetRegistry && typeof rawRegistry.AssetRegistry.getAssetByID === "function" ? rawRegistry.AssetRegistry : rawRegistry;
   function getBundleUrl() {
     return global.__RNOH_EXECUTING_MODULE_BUNDLE_URL__ || global.__RNOH_CURRENT_BUNDLE_URL__;
   }
@@ -92832,8 +92834,6 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   }
   function getAssetRoot(bundleKey) {
     var roots = global.__RNOH_BUNDLE_ASSET_ROOT_BY_URL__;
-    // Plain-object lookups must not fall through to inherited properties
-    // (e.g. 'toString') when a key misses.
     return bundleKey && roots && Object.prototype.hasOwnProperty.call(roots, bundleKey) ? roots[bundleKey] : undefined;
   }
   function registerAsset(asset) {
@@ -92850,10 +92850,15 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   function getAssetByID(assetId) {
     return baseRegistry.getAssetByID(assetId);
   }
-  module.exports = Object.assign({}, baseRegistry, {
-    registerAsset,
-    getAssetByID
+  var api = Object.assign({}, baseRegistry, {
+    registerAsset: registerAsset,
+    getAssetByID: getAssetByID
   });
+  api.AssetRegistry = {
+    registerAsset: registerAsset,
+    getAssetByID: getAssetByID
+  };
+  module.exports = api;
 },743,[241]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
@@ -222529,9 +222534,19 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   var _t3HarmonyInternalOriginalNativeOwnerNoJsTransport = require(_dependencyMap[3]);
   // Derived from the SHA-verified original iOS mobile source.
 
-  var runtime = ManagedRuntime.make(Layer.merge(Persistence.layer, _t3HarmonyInternalOriginalNativeOwnerNoJsTransport.layerNoOriginalJsTransport));
+  var _effectSecureRandom = require(_dependencyMap[4]);
+  var _secureRandomLayer = Layer.succeed(_effectSecureRandom.SecureRandom, _effectSecureRandom.make(function (size) {
+    var bytes = new Uint8Array(size);
+    if (typeof globalThis !== "undefined" && globalThis.crypto && typeof globalThis.crypto.getRandomValues === "function") {
+      globalThis.crypto.getRandomValues(bytes);
+    } else {
+      for (var i = 0; i < size; i++) bytes[i] = Math.random() * 256 | 0;
+    }
+    return bytes;
+  }));
+  var runtime = ManagedRuntime.make(Layer.mergeAll(Persistence.layer, _t3HarmonyInternalOriginalNativeOwnerNoJsTransport.layerNoOriginalJsTransport, _secureRandomLayer));
   var layer = Layer.effectContext(runtime.contextEffect);
-},1549,[1530,1550,1552,2156]);
+},1549,[1530,1550,1552,2156,1566]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 

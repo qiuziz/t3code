@@ -1,4 +1,5 @@
 #include "RNOH/PackageProvider.h"
+#include "RNOH/TurboModule.h"
 #include "RNOH/ArkJS.h"
 #include "PairedProjectionPackage.h"
 #include "originalRuntime/OriginalReanimated048AppPlatform.h"
@@ -636,6 +637,33 @@ class OriginalPassthroughComponentInstanceFactoryDelegate final : public rnoh::C
   }
 };
 
+
+class RNSVGSvgViewTurboModule final : public rnoh::TurboModule {
+ public:
+  explicit RNSVGSvgViewTurboModule(rnoh::ArkTSTurboModule::Context context)
+      : TurboModule(context, "RNSVGSvgViewModule") {
+    methodMap_["toDataURL"] = {3, +[](facebook::jsi::Runtime& rt, facebook::react::TurboModule&,
+                                      const facebook::jsi::Value* args, size_t count) -> facebook::jsi::Value {
+      if (count >= 3 && args[2].isObject() && args[2].asObject(rt).isFunction(rt)) {
+        args[2].asObject(rt).asFunction(rt).call(rt, facebook::jsi::String::createFromUtf8(rt, ""));
+      } else if (count >= 2 && args[1].isObject() && args[1].asObject(rt).isFunction(rt)) {
+        args[1].asObject(rt).asFunction(rt).call(rt, facebook::jsi::String::createFromUtf8(rt, ""));
+      }
+      return facebook::jsi::Value::undefined();
+    }};
+  }
+};
+
+class RNSVGSvgViewTurboModuleFactory final : public rnoh::TurboModuleFactoryDelegate {
+ public:
+  SharedTurboModule createTurboModule(Context context, const std::string& name) const override {
+    if (name == "RNSVGSvgViewModule") {
+      return std::make_shared<RNSVGSvgViewTurboModule>(std::move(context));
+    }
+    return nullptr;
+  }
+};
+
 class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
  public:
   explicit OriginalPassthroughViewsCppPackage(Context ctx) : Package(ctx) {}
@@ -686,6 +714,10 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         {kEnrichedMarkdownName, std::make_shared<EnrichedMarkdownJSIBinder>()},
         {kEnrichedMarkdownTextName, std::make_shared<EnrichedMarkdownJSIBinder>()},
     };
+  }
+
+  std::unique_ptr<rnoh::TurboModuleFactoryDelegate> createTurboModuleFactoryDelegate() override {
+    return std::make_unique<RNSVGSvgViewTurboModuleFactory>();
   }
 
   rnoh::EventEmitRequestHandlers createEventEmitRequestHandlers() override {
