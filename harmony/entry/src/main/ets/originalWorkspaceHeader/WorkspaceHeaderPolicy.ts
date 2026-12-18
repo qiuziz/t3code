@@ -15,6 +15,7 @@ export interface HeaderRowInput {
   actualHeight: number;
   reactsToPress: boolean;
   disabled: boolean;
+  hasIcon: boolean;
   hasMenu: boolean;
   searches: boolean;
   spacerSizing: string;
@@ -46,7 +47,8 @@ export function classifiesHeaderRow(config: number, input: HeaderRowInput): stri
     return input.actualWidth > 0 && input.actualHeight > 0 &&
       Number.isFinite(input.actualWidth) && Number.isFinite(input.actualHeight) ? 'react' : 'pending';
   }
-  if (!side || input.searches || input.hasMenu || input.title.trim().length === 0) return 'not-supported';
+  if (!side || input.hasMenu) return 'not-supported';
+  if (input.title.trim().length === 0 && !input.hasIcon && !input.searches) return 'not-supported';
   if (input.reactsToPress || input.disabled) return 'button';
   return 'not-supported';
 }
