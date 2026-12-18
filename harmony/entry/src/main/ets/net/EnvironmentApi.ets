@@ -33,6 +33,8 @@ export interface ReadFileResult {
 export interface ThreadHistoryItem {
   id: string;
   kind: string;
+  /** A V2 history page already carries the projected item, including its message body. */
+  projectedItem?: object;
 }
 
 export interface ThreadHistoryPage {
@@ -69,10 +71,15 @@ interface RawReadFileResult {
   exists?: boolean;
 }
 
+interface RawHistoryTurnItem {
+  id?: string;
+  type?: string;
+}
+
 interface RawHistoryItem {
   id?: string;
   kind?: string;
-  item?: RawHistoryNestedItem;
+  item?: RawHistoryTurnItem;
 }
 
 interface RawHistoryNestedItem {
@@ -144,24 +151,31 @@ export function parseReadFileResult(raw: object): ReadFileResult {
 }
 
 function parseHistoryItem(raw: object): ThreadHistoryItem | null {
-  const wire: RawHistoryItem = raw as RawHistoryItem;
-  const id: string = typeof wire.id === 'string' ? wire.id : '';
-  let kind: string = typeof wire.kind === 'string' ? wire.kind : '';
-  if (kind.length === 0 && wire.item !== undefined && typeof wire.item.type === 'string') {
-    kind = wire.item.type;
+  if (raw === null || typeof raw !== 'object') {
+    return null;
   }
+  const wire: RawHistoryItem = raw as RawHistoryItem;
+  const item: RawHistoryTurnItem | undefined = wire.item;
+  // The outer OrchestrationV2ProjectedTurnItem has no id. Its embedded item
+  // is already authorized by this thread-history response, including for
+  // inherited items; do not reopen the source thread to get its body.
+  if (item !== undefined && item !== null && typeof item.id === 'string' &&
+    item.id.length > 0 && typeof item.type === 'string' && item.type.length > 0) {
+    return { id: item.id, kind: item.type, projectedItem: item };
+  }
+  const id: string = typeof wire.id === 'string' ? wire.id : '';
   if (id.length === 0) {
     return null;
   }
-  if (kind.length === 0) {
-    kind = 'unknown';
-  }
+  const kind: string = typeof wire.kind === 'string' && wire.kind.length > 0
+    ? wire.kind
+    : (item !== undefined && item !== null && typeof item.type === 'string' ? item.type : 'unknown');
   return { id: id, kind: kind };
 }
 
 export function parseThreadHistoryPage(raw: object): ThreadHistoryPage {
   const body: RawHistoryPage = raw as RawHistoryPage;
-  const wireItems: object[] = body.items !== undefined ? body.items : [];
+  const wireItems: object[] = Array.isArray(body.items) ? body.items : [];
   const items: ThreadHistoryItem[] = [];
   for (let index: number = 0; index < wireItems.length; index++) {
     const parsed: ThreadHistoryItem | null = parseHistoryItem(wireItems[index]);
@@ -212,17 +226,52 @@ export class EnvironmentApi {
     return headers;
   }
 
+  async pairedSessionState(): Promise<object> {
+    const url: string = endpointUrl(this.env.httpBaseUrl, '/api/auth/session');
+    const headers: Record<string, string> = this.authGetHeaders();
+    if (this.env.tokenType.toLowerCase() === 'dpop') {
+      const signer = this.env.dpop;
+      if (signer === undefined) throw new Error('This connection cannot verify session permissions.');
+      headers['authorization'] = `DPoP ${this.env.accessToken}`;
+      headers['dpop'] = await signer.createProof({ method: 'GET', url: url, accessToken: this.env.accessToken });
+    }
+    return await this.http.getJson(url, headers);
+  }
+
+  async guestShareSessionState(): Promise<object> {
+    return await this.http.getJson(endpointUrl(this.env.httpBaseUrl, '/api/auth/session'), this.authGetHeaders());
+  }
+
+  async triageSessionState(): Promise<object> {
+    const url: string = endpointUrl(this.env.httpBaseUrl, '/api/auth/session');
+    const headers: Record<string, string> = this.authGetHeaders();
+    if (this.env.tokenType.toLowerCase() === 'dpop') {
+      const signer = this.env.dpop;
+      if (signer === undefined) throw new Error('This connection cannot check triage permissions.');
+      headers['authorization'] = `DPoP ${this.env.accessToken}`;
+      headers['dpop'] = await signer.createProof({ method: 'GET', url: url, accessToken: this.env.accessToken });
+    }
+    return await this.http.getJson(url, headers);
+  }
+
+  async guestShareLinkState(): Promise<object> {
+    return await this.http.getJson(endpointUrl(this.env.httpBaseUrl, '/api/connect/link-state'), this.authGetHeaders());
+  }
+
   /**
    * The shell seed. Both trims are sent because the untrimmed snapshot for a busy account is
    * several MB and the device cannot hold it; trimmed it is ~185 KB and lists the newest
    * threads, with the rest counted in `olderSettled`.
    */
-  async shellSnapshot(): Promise<object> {
+  shellSnapshotTarget(): string {
     const query: Record<string, string> = {};
     query['omitIdleSubagents'] = '1';
     query['omitOlderSettled'] = '1';
-    const url: string = endpointUrl(this.env.httpBaseUrl, '/api/orchestration/shell', query);
-    return await this.http.getJson(url, this.authGetHeaders());
+    return endpointUrl(this.env.httpBaseUrl, '/api/orchestration/shell', query);
+  }
+
+  async shellSnapshot(): Promise<object> {
+    return await this.http.getJson(this.shellSnapshotTarget(), this.authGetHeaders());
   }
 
   /** Bound for a later milestone; no caller reaches it yet. */
@@ -238,7 +287,7 @@ export class EnvironmentApi {
     return await this.http.getJson(url, this.authGetHeaders());
   }
 
-  /** Bound for a later milestone; no caller reaches it yet. */
+  /** The cursor is opaque and scoped to this environment and thread. */
   async threadHistory(threadId: string, cursor: string, view?: string): Promise<ThreadHistoryPage> {
     const trimmed: string = threadId.trim();
     if (trimmed.length === 0) {

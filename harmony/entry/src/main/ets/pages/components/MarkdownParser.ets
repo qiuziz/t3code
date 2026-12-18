@@ -1,4 +1,4 @@
-export type MarkdownBlockKind = 'paragraph' | 'heading' | 'code' | 'blockquote' | 'list' | 'table';
+export type MarkdownBlockKind = 'paragraph' | 'heading' | 'code' | 'blockquote' | 'list' | 'table' | 'image' | 'hr';
 
 export interface MarkdownInlineSpan {
   text: string;
@@ -10,6 +10,8 @@ export interface MarkdownInlineSpan {
   linkTarget: string;
   /** External http(s)/mailto link: render the label in link colour. */
   isExternalLink: boolean;
+  /** Strikethrough (~~text~~). */
+  isStrike?: boolean;
 }
 
 export type TableAlign = 'left' | 'center' | 'right';
@@ -73,15 +75,25 @@ export function parseInlineSpans(input: string): MarkdownInlineSpan[] {
       const endBold: number = input.indexOf('**', cursor + 2);
       if (endBold > cursor + 2) {
         flushPlain();
-        spans.push({
-          text: input.substring(cursor + 2, endBold),
-          isCode: false,
-          isBold: true,
-          isFileLink: false,
-          linkTarget: '',
-          isExternalLink: false,
-        });
+        // iOS renders GitHub-flavoured Markdown (md4c via EnrichedMarkdownText.tsx:203-209), where links and
+        // code nest inside strong; the strong style and the link style both apply (EnrichedMarkdownText.tsx:99-104).
+        for (const span of parseInlineSpans(input.substring(cursor + 2, endBold))) {
+          span.isBold = true;
+          spans.push(span);
+        }
         cursor = endBold + 2;
+        continue;
+      }
+    }
+    if (ch === '~' && cursor + 1 < input.length && input.charAt(cursor + 1) === '~') {
+      const endStrike: number = input.indexOf('~~', cursor + 2);
+      if (endStrike > cursor + 2) {
+        flushPlain();
+        for (const span of parseInlineSpans(input.substring(cursor + 2, endStrike))) {
+          span.isStrike = true;
+          spans.push(span);
+        }
+        cursor = endStrike + 2;
         continue;
       }
     }
@@ -91,6 +103,36 @@ export function parseInlineSpans(input: string): MarkdownInlineSpan[] {
         flushPlain();
         spans.push(linkToSpan(link));
         cursor = link.end;
+        continue;
+      }
+    }
+    if ((ch === 'h' || ch === 'H') &&
+      (input.startsWith('https://', cursor) || input.startsWith('http://', cursor))) {
+      let endUrl: number = cursor;
+      while (endUrl < input.length) {
+        const uc: string = input.charAt(endUrl);
+        if (uc === ' ' || uc === '\t' || uc === '\n' || uc === '\r' ||
+          uc === ')' || uc === ']' || uc === '>' || uc === '"' || uc === "'" ||
+          uc === '，' || uc === '。' || uc === '；' || uc === '）' || uc === '】') {
+          break;
+        }
+        endUrl += 1;
+      }
+      while (endUrl > cursor && (input.charAt(endUrl - 1) === '.' || input.charAt(endUrl - 1) === ',' || input.charAt(endUrl - 1) === ';')) {
+        endUrl -= 1;
+      }
+      if (endUrl > cursor + 8) {
+        const rawUrl: string = input.substring(cursor, endUrl);
+        flushPlain();
+        spans.push({
+          text: rawUrl,
+          isCode: false,
+          isBold: false,
+          isFileLink: false,
+          linkTarget: rawUrl,
+          isExternalLink: true,
+        });
+        cursor = endUrl;
         continue;
       }
     }
@@ -457,6 +499,44 @@ export function parseMarkdownBlocks(rawText: string): MarkdownBlock[] {
 
     if (trimmed.length === 0) {
       flushParagraph();
+      i += 1;
+      continue;
+    }
+
+    if (/^([-*_])\s*\1\s*\1[\s\1]*$/.test(trimmed)) {
+      flushParagraph();
+      blocks.push({
+        kind: 'hr',
+        text: '',
+        language: '',
+        level: 0,
+        items: [],
+        headers: [],
+        aligns: [],
+        rows: [],
+      });
+      i += 1;
+      continue;
+    }
+
+    const mdImgMatch: RegExpMatchArray | null = trimmed.match(/^!\[([^\]]*)\]\(\s*<?([^>\)]+?)>?\s*\)$/);
+    if (mdImgMatch !== null) {
+      flushParagraph();
+      const altText: string = mdImgMatch[1].trim();
+      const dest: string = mdImgMatch[2].trim();
+      const lowerDest: string = dest.toLowerCase();
+      const isVideo: boolean = lowerDest.endsWith('.mp4') || lowerDest.endsWith('.mov') ||
+        lowerDest.endsWith('.webm') || lowerDest.endsWith('.m4v');
+      blocks.push({
+        kind: 'image',
+        text: altText,
+        language: isVideo ? 'video' : 'image',
+        level: 0,
+        items: [dest],
+        headers: [],
+        aligns: [],
+        rows: [],
+      });
       i += 1;
       continue;
     }

@@ -1,6 +1,7 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { ThreadMessage, ThreadSummary } from './ThreadStore';
+import { writeExactRendererCheckpoint } from './RendererLocalCheckpoint';
 
 /**
  * Cold-start cache for the last rendered environment state. iOS hydrates the thread
@@ -15,6 +16,11 @@ const MAX_SERIALIZED_LENGTH: number = 4 * 1024 * 1024;
 const MAX_THREAD_ROWS: number = 80;
 const MAX_THREAD_MESSAGES: number = 200;
 
+export interface RendererLoadedThreadCache {
+  threadId: string;
+  messages: ThreadMessage[];
+}
+
 export interface RecentThreadSnapshot {
   schemaVersion: number;
   environmentId: string;
@@ -26,6 +32,8 @@ export interface RecentThreadSnapshot {
   selectedProjectTitle: string;
   selectedStatus: string;
   messages: ThreadMessage[];
+  // Local-only handoff after backing out of detail on a phone; never an ArkTS route to restore.
+  rendererLoadedThread?: RendererLoadedThreadCache;
 }
 
 export class RecentThreads {
@@ -69,7 +77,7 @@ export class RecentThreads {
     }
   }
 
-  save(snapshot: RecentThreadSnapshot): void {
+  save(snapshot: RecentThreadSnapshot, verifyForRendererRestart: boolean = false): boolean {
     try {
       const rows: ThreadSummary[] = snapshot.threads.length > MAX_THREAD_ROWS
         ? snapshot.threads.slice(0, MAX_THREAD_ROWS)
@@ -88,11 +96,13 @@ export class RecentThreads {
         selectedProjectTitle: snapshot.selectedProjectTitle,
         selectedStatus: snapshot.selectedStatus,
         messages: messages,
+        rendererLoadedThread: snapshot.rendererLoadedThread,
       };
       const json: string = JSON.stringify(bounded);
       if (json.length > MAX_SERIALIZED_LENGTH) {
-        return;
+        return false;
       }
+      if (verifyForRendererRestart) { return writeExactRendererCheckpoint(this.filePath, json); }
       const file: fs.File = fs.openSync(
         this.filePath,
         fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC,
@@ -102,8 +112,10 @@ export class RecentThreads {
       } finally {
         fs.closeSync(file);
       }
+      return true;
     } catch (_caught) {
       // A cache write that fails (quota, sandbox) must not disturb the live thread.
+      return false;
     }
   }
 

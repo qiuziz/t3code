@@ -281,7 +281,9 @@ export struct ThreadHtmlWebPreview {
   @State private loadError: string = '';
   @State private loading: boolean = false;
   @State private previewHeight: number = DEFAULT_HTML_HEIGHT;
+  @State private fullscreenOpen: boolean = false;
   private controller: webview.WebviewController = new webview.WebviewController();
+  private fullscreenController: webview.WebviewController = new webview.WebviewController();
   private requestEpoch: number = 0;
   private fitEpoch: number = 0;
   private mcpProxy: HarmonyMcpProxy = new HarmonyMcpProxy((payload: string): void => {
@@ -867,6 +869,17 @@ export struct ThreadHtmlWebPreview {
               .width(14)
               .height(14)
               .color(IosTheme.FOREGROUND_MUTED);
+          } else if (this.previewUrl.length > 0) {
+            Text('Expand')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(IosTheme.PRIMARY)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(8)
+              .backgroundColor(IosTheme.SUBTLE_BG)
+              .onClick(() => {
+                this.fullscreenOpen = true;
+              });
           }
         }
         .width('100%')
@@ -915,6 +928,51 @@ export struct ThreadHtmlWebPreview {
       }
     }
     .width('100%')
-    .alignContent(Alignment.Center);
+    .alignContent(Alignment.Center)
+    .bindSheet($$this.fullscreenOpen, this.FullscreenPreviewSheet(), {
+      height: SheetSize.LARGE,
+      showClose: false,
+      backgroundColor: IosTheme.SCREEN_BG,
+      onDisappear: (): void => {
+        this.fullscreenOpen = false;
+      },
+    });
+  }
+
+  @Builder
+  private FullscreenPreviewSheet() {
+    Column() {
+      Row({ space: 10 }) {
+        Text(this.title.length > 0 ? this.title : this.cardKindLabel())
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(IosTheme.FOREGROUND)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        Text('Close')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(IosTheme.PRIMARY)
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .onClick(() => {
+            this.fullscreenOpen = false;
+          });
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 12, bottom: 10 });
+      Divider().strokeWidth('1px').color(IosTheme.BORDER_SUBTLE);
+      if (this.previewUrl.length > 0) {
+        Web({ src: this.previewUrl, controller: this.fullscreenController })
+          .width('100%')
+          .layoutWeight(1)
+          .javaScriptAccess(true)
+          .domStorageAccess(true)
+          .backgroundColor(IosTheme.SCREEN_BG);
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(IosTheme.SCREEN_BG);
   }
 }

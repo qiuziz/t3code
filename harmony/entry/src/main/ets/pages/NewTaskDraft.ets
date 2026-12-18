@@ -1,3 +1,4 @@
+import { threadBodyFontVp, THREAD_SYSTEM_FONT_SCALE_KEY } from './components/ThreadChromePresentation';
 import { KeyCode } from '@kit.InputKit';
 import {
   ComposerModelControl,
@@ -74,6 +75,7 @@ export struct NewTaskDraft {
    * project-root launch.
    */
   @Prop workspaceLaunchSupported: boolean = false;
+  @Prop triageProjectLocked: boolean = false;
 
   @State draftText: string = '';
   @State failureMessage: string = '';
@@ -81,6 +83,7 @@ export struct NewTaskDraft {
   @State voiceBusy: boolean = false;
   @State voiceError: string = '';
   @State editorFocused: boolean = false;
+  @StorageProp(THREAD_SYSTEM_FONT_SCALE_KEY) threadSystemFontScale: number = 1;
   /** One sheet host: 'model' or 'branch'; empty while closed. */
   @State activeSheet: string = '';
   @State sheetVisible: boolean = false;
@@ -121,11 +124,17 @@ export struct NewTaskDraft {
   resolveClient: () => RpcClient | null = (): RpcClient | null => null;
 
   onSelectProject: () => void = (): void => {};
+  /** iOS DraftEnvironmentControl onChooseEnvironment (NewTaskDraftScreen.tsx:775-781). */
+  onChooseEnvironment: () => void = (): void => {};
+  @Prop canChooseEnvironment: boolean = false;
   onBrowseWorkspace: () => void = (): void => {};
   onSelectModel: (selection: ModelSelectionPayload) => void =
     (_selection: ModelSelectionPayload): void => {};
   onToggleFavoriteModel: (option: ModelOptionItem) => void =
     (_option: ModelOptionItem): void => {};
+  onToggleHiddenModel: (option: ModelOptionItem) => void =
+    (_option: ModelOptionItem): void => {};
+  onRefreshModelCatalog: () => void = (): void => {};
   onUpdateRuntimeMode: (mode: string) => void = (_mode: string): void => {};
   onSubmit: (text: string) => Promise<void> = async (_text: string): Promise<void> => {};
   /**
@@ -427,8 +436,8 @@ export struct NewTaskDraft {
       modelOptions: this.modelOptions,
       currentSelection: this.effectiveModelSelection(),
       currentRuntimeMode: this.runtimeMode,
+      prompt: this.draftText,
       onSelectModel: (selection: object): void => {
-        this.sheetVisible = false;
         this.onSelectModel(selection as ModelSelectionPayload);
       },
       onUpdateRuntimeMode: (mode: string): void => {
@@ -436,6 +445,17 @@ export struct NewTaskDraft {
       },
       onToggleFavorite: (option: ModelOptionItem): void => {
         this.onToggleFavoriteModel(option);
+      },
+      onToggleHidden: (option: ModelOptionItem): void => {
+        this.onToggleHiddenModel(option);
+      },
+      onRefreshCatalog: (): void => {
+        this.onRefreshModelCatalog();
+      },
+      onPromptChange: (text: string): void => {
+        this.draftText = text;
+        this.lastEmittedDraftText = text;
+        this.onDraftTextChange(text);
       },
       onClose: (): void => {
         this.sheetVisible = false;
@@ -587,7 +607,9 @@ export struct NewTaskDraft {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .constraintSize({ maxWidth: 180 });
-      NativeIcon({ name: NativeIcons.CHEVRON_DOWN, glyphSize: 11, color: IosTheme.FOREGROUND_MUTED });
+      if (!this.triageProjectLocked) {
+        NativeIcon({ name: NativeIcons.CHEVRON_DOWN, glyphSize: 11, color: IosTheme.FOREGROUND_MUTED });
+      }
     }
     .padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .borderRadius(15)
@@ -618,7 +640,12 @@ export struct NewTaskDraft {
       .backgroundColor(IosTheme.SUBTLE_BG)
       .border({ width: 1, color: IosTheme.BORDER })
       .alignItems(VerticalAlign.Center)
-      .accessibilityText(`Environment ${this.environmentLabel}`);
+      .accessibilityText(`Environment ${this.environmentLabel}`)
+      .onClick((): void => {
+        if (this.canChooseEnvironment) {
+          this.onChooseEnvironment();
+        }
+      });
     }
   }
 
@@ -726,7 +753,8 @@ export struct NewTaskDraft {
 
         TextArea({ placeholder: 'Ask anything', text: $$this.draftText, controller: this.draftController })
           .layoutWeight(1)
-          .fontSize(15)
+          .fontSize(threadBodyFontVp(this.threadSystemFontScale))
+          .placeholderFont({ size: threadBodyFontVp(this.threadSystemFontScale) })
           .fontColor(IosTheme.FOREGROUND)
           .placeholderColor(IosTheme.FOREGROUND_MUTED)
           .backgroundColor(Color.Transparent)
@@ -758,6 +786,7 @@ export struct NewTaskDraft {
           ComposerModelControl({
             modelOption: this.activeModelOption(),
             selection: this.effectiveModelSelection(),
+            prompt: this.draftText,
             disabled: this.submitting,
             usesLargeControls: this.usesLargeControls,
             compactMode: true,
@@ -817,6 +846,7 @@ export struct NewTaskDraft {
             ComposerModelControl({
               modelOption: this.activeModelOption(),
               selection: this.effectiveModelSelection(),
+              prompt: this.draftText,
               disabled: this.submitting,
               usesLargeControls: this.usesLargeControls,
               // Expanded toolbar matches iOS: provider + model · traits (compactMode false).
@@ -873,7 +903,7 @@ export struct NewTaskDraft {
         .onClick(() => {
           this.onDismiss();
         });
-        Text('New thread')
+        Text(this.triageProjectLocked ? 'Triage' : 'New thread')
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
           .fontColor(IosTheme.FOREGROUND);

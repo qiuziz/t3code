@@ -4,8 +4,10 @@
  */
 
 import { ThreadSummary } from '../../state/ThreadStore';
+import { ThreadListProviderPresentation } from '../../model/ThreadProviderPresentation';
 import { UnsentTaskDraft } from '../../state/UnsentDraftsStore';
 import { IosTheme } from './IosTheme';
+import { ThreadSwipePolicy } from './ThreadListSwipePolicy';
 
 export const SETTLED_INITIAL_COUNT: number = 10;
 export const SETTLED_PAGE_COUNT: number = 25;
@@ -43,10 +45,10 @@ export interface ThreadMetadata {
   lastErrorClass: string;
   /** The provider instance the shell named; empty when it named none. */
   providerInstanceId: string;
-  /** The provider name the row shows under the title. */
-  providerLabel: string;
-  /** The initials the provider chip draws. */
-  providerBadgeText: string;
+  /** Display data resolved by the thread's own environment store. */
+  providerIdentity: ThreadListProviderPresentation | null;
+  /** Shell pull request links JSON (ThreadSummary.pullRequestsJson); empty when none. */
+  pullRequestsJson?: string;
   /** The status the row badges on, after the iOS row-status downgrades. */
   status: ThreadListStatusKind;
   /**
@@ -75,6 +77,8 @@ export interface RowTrailingSlot {
 export interface FilterOption {
   key: string;
   label: string;
+  /** NativeIcons name of the environment's machine (iOS home-list-filter-menu icon). */
+  icon?: string;
 }
 
 export interface ThreadFilterOptionsResult {
@@ -100,6 +104,7 @@ export interface SnoozePresetOption {
 export interface ThreadListEntry {
   kind: ThreadListEntryKind;
   renderKey: string;
+  swipePresentation?: ThreadSwipePolicy;
   sectionKind: ThreadListSectionKind;
   sectionLabel: string;
   sectionCount: number;
@@ -455,9 +460,9 @@ export function resolveThreadStatusBadge(status: ThreadListStatusKind): ThreadSt
     case 'request':
       return { kind: status, label: 'Request', color: IosTheme.FUCHSIA, showLabel: true };
     case 'working':
-      return { kind: status, label: '', color: IosTheme.SKY, showLabel: false };
+      return { kind: status, label: 'Working', color: IosTheme.SKY, showLabel: true };
     case 'waiting':
-      return { kind: status, label: '', color: IosTheme.FOREGROUND_TERTIARY, showLabel: false };
+      return { kind: status, label: 'Waiting', color: IosTheme.FOREGROUND_TERTIARY, showLabel: true };
     case 'failed':
       return { kind: status, label: 'Failed', color: IosTheme.DANGER_FG, showLabel: true };
     case 'limited':
@@ -467,102 +472,6 @@ export function resolveThreadStatusBadge(status: ThreadListStatusKind): ThreadSt
     default:
       return { kind: 'ready', label: '', color: IosTheme.FOREGROUND_TERTIARY, showLabel: false };
   }
-}
-
-/**
- * The provider name the row shows. The shell snapshot carries the instance id
- * only, so the id doubles as the name.
- */
-export function formatProviderLabel(providerInstanceId: string): string {
-  return providerInstanceId.trim();
-}
-
-function isProviderWordChar(code: number): boolean {
-  if (code >= 0x30 && code <= 0x39) {
-    return true;
-  }
-  if (code >= 0x41 && code <= 0x5a) {
-    return true;
-  }
-  if (code >= 0x61 && code <= 0x7a) {
-    return true;
-  }
-  if (code >= 0x00c0 && code <= 0x024f) {
-    return true;
-  }
-  if (code >= 0x2e80 && code <= 0x9fff) {
-    return true;
-  }
-  if (code >= 0xf900 && code <= 0xfaff) {
-    return true;
-  }
-  if (code >= 0xff00 && code <= 0xffef) {
-    return true;
-  }
-  // An apostrophe inside a word keeps the word together, like "Theo's Codex".
-  return code === 0x27 || code === 0x2019;
-}
-
-/** Splits a provider name into words on punctuation and camel-case humps. */
-function splitProviderWords(label: string): string[] {
-  const words: string[] = [];
-  let current: string = '';
-  for (let i: number = 0; i < label.length; i++) {
-    const code: number = label.charCodeAt(i);
-    const isUpper: boolean = code >= 0x41 && code <= 0x5a;
-    const prevIsLower: boolean = i > 0 && label.charCodeAt(i - 1) >= 0x61 && label.charCodeAt(i - 1) <= 0x7a;
-    if (isUpper && prevIsLower && current.length > 0) {
-      words.push(current);
-      current = '';
-    }
-    if (isProviderWordChar(code)) {
-      current += label.charAt(i);
-    } else if (current.length > 0) {
-      words.push(current);
-      current = '';
-    }
-  }
-  if (current.length > 0) {
-    words.push(current);
-  }
-  return words;
-}
-
-/**
- * Up to two initials for the provider chip. Punctuation and camel-case humps
- * split words, so "Codex (hub)" reads CH and "ClaudeProx" reads CP.
- */
-export function formatProviderBadgeText(label: string): string {
-  const words: string[] = splitProviderWords(label);
-  if (words.length === 0) {
-    return '';
-  }
-  if (words.length === 1) {
-    return words[0].substring(0, 2).toUpperCase();
-  }
-  return (words[0].substring(0, 1) + words[1].substring(0, 1)).toUpperCase();
-}
-
-/** A stable chip color so one provider always reads the same. */
-export function resolveProviderBadgeColor(label: string): string {
-  const palette: string[] = [
-    '#2563EB',
-    '#EA580C',
-    '#16A34A',
-    '#7C3AED',
-    '#0891B2',
-    '#DB2777',
-    '#B45309',
-    '#4F46E5',
-  ];
-  if (label.length === 0) {
-    return palette[0];
-  }
-  let hash: number = 0;
-  for (let i: number = 0; i < label.length; i++) {
-    hash = (hash * 31 + label.charCodeAt(i)) % 100000;
-  }
-  return palette[Math.abs(hash) % palette.length];
 }
 
 /**
@@ -589,7 +498,8 @@ export function resolveRowTrailingSlot(metadata: ThreadMetadata, nowMs: number):
       showBadge: false,
       badgeLabel: '',
       badgeColor: badge.color,
-      timeText: metadata.durationText,
+      // iOS ThreadRowStatus (thread-list-v2-items.tsx:185-190, 303-316): "Working"/"Waiting" then the timer.
+      timeText: metadata.durationText.length > 0 ? badge.label + ' ' + metadata.durationText : badge.label,
     };
   }
   return {
@@ -683,48 +593,148 @@ function shortWeekdayName(day: number): string {
   }
 }
 
+export interface SnoozePresetSetting {
+  kind: string;
+  minutes?: number;
+  day?: string;
+  time?: string;
+}
+
+/** iOS DEFAULT_SNOOZE_PRESETS (packages/contracts/src/settings.ts:148-154). */
+export const DEFAULT_SNOOZE_PRESETS: SnoozePresetSetting[] = [
+  { kind: 'after', minutes: 60 },
+  { kind: 'after', minutes: 180 },
+  { kind: 'at', day: 'today', time: '18:00' },
+  { kind: 'at', day: 'tomorrow', time: '09:00' },
+  { kind: 'at', day: 'monday', time: '09:00' },
+];
+
+const SNOOZE_WEEKDAYS: string[] = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const SNOOZE_WEEKDAY_LABELS: string[] = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function snoozeDurationLabel(minutes: number): string {
+  if (minutes % (24 * 60) === 0) {
+    const days: number = minutes / (24 * 60);
+    return days === 1 ? 'In 1 day' : 'In ' + days + ' days';
+  }
+  if (minutes % 60 === 0) {
+    const hours: number = minutes / 60;
+    return hours === 1 ? 'In 1 hour' : 'In ' + hours + ' hours';
+  }
+  return minutes === 1 ? 'In 1 minute' : 'In ' + minutes + ' minutes';
+}
+
 /**
- * Computes the four preset wake-up timestamps in ISO-8601 UTC (`toISOString()`).
+ * The snooze menu from the environment's snoozePresets setting (iOS resolveSnoozePresets,
+ * packages/client-runtime/src/state/threadSettled.ts:234-402): soonest first, one row per wake minute,
+ * then Indefinitely.
  */
-export function buildSnoozePresetOptions(nowMs: number = Date.now()): SnoozePresetOption[] {
-  const oneHourDate: Date = new Date(nowMs + 60 * 60 * 1000);
-  const threeHoursDate: Date = new Date(nowMs + 3 * 60 * 60 * 1000);
+export function buildSnoozePresetOptions(nowMs: number = Date.now(),
+  presets: SnoozePresetSetting[] | undefined = undefined): SnoozePresetOption[] {
+  const settings: SnoozePresetSetting[] = presets !== undefined && presets.length > 0 ? presets : DEFAULT_SNOOZE_PRESETS;
+  const now: Date = new Date(nowMs);
+  const out: SnoozePresetOption[] = [];
+  for (let i: number = 0; i < settings.length; i++) {
+    const setting: SnoozePresetSetting = settings[i];
+    let wake: Date;
+    let daysAhead: number = 0;
+    let id: string;
+    if (setting.kind === 'after') {
+      const minutes: number = setting.minutes ?? 0;
+      if (minutes <= 0) {
+        continue;
+      }
+      wake = new Date(nowMs + minutes * 60000);
+      id = 'after:' + minutes;
+    } else if (setting.kind === 'at') {
+      const time: string = setting.time ?? '';
+      const day: string = setting.day ?? '';
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+        continue;
+      }
+      if (day === 'today') {
+        daysAhead = 0;
+      } else if (day === 'tomorrow') {
+        daysAhead = 1;
+      } else {
+        const weekday: number = SNOOZE_WEEKDAYS.indexOf(day);
+        if (weekday < 0) {
+          continue;
+        }
+        daysAhead = (weekday - now.getDay() + 7) % 7 || 7;
+      }
+      wake = new Date(nowMs);
+      wake.setDate(wake.getDate() + daysAhead);
+      wake.setHours(Number(time.slice(0, 2)), Number(time.slice(3)), 0, 0);
+      if (wake.getTime() <= nowMs) {
+        continue;
+      }
+      id = 'at:' + day + ':' + time;
+    } else {
+      continue;
+    }
+    let label: string;
+    if (setting.kind === 'after') {
+      label = snoozeDurationLabel(setting.minutes ?? 0);
+    } else if (daysAhead === 0) {
+      const hour: number = Number((setting.time ?? '00:00').slice(0, 2));
+      label = hour < 12 ? 'This morning' : (hour < 17 ? 'This afternoon' : 'This evening');
+    } else if (daysAhead === 1) {
+      label = 'Tomorrow';
+    } else if (setting.day === 'monday') {
+      label = 'Next week';
+    } else if (setting.day === 'today' || setting.day === 'tomorrow') {
+      label = '';
+    } else {
+      const weekday: number = SNOOZE_WEEKDAYS.indexOf(setting.day ?? '');
+      label = (daysAhead === 7 ? 'Next ' : '') + SNOOZE_WEEKDAY_LABELS[weekday];
+    }
+    const labelNamesDay: boolean = setting.kind === 'at' && !(daysAhead > 1 && setting.day === 'monday');
+    const timeText: string = formatClockLabel(wake);
+    out.push({
+      id: id,
+      label: label,
+      whenLabel: labelNamesDay || wake.toDateString() === now.toDateString()
+        ? timeText
+        : shortWeekdayName(wake.getDay()) + ' ' + timeText,
+      snoozedUntil: wake.toISOString(),
+    });
+  }
+  out.sort((a: SnoozePresetOption, b: SnoozePresetOption): number =>
+    Math.floor(Date.parse(a.snoozedUntil) / 60000) - Math.floor(Date.parse(b.snoozedUntil) / 60000));
+  const seen: number[] = [];
+  const deduped: SnoozePresetOption[] = [];
+  for (let i: number = 0; i < out.length; i++) {
+    const minute: number = Math.floor(Date.parse(out[i].snoozedUntil) / 60000);
+    if (seen.indexOf(minute) < 0) {
+      seen.push(minute);
+      deduped.push(out[i]);
+    }
+  }
+  deduped.push({ id: 'indefinite', label: 'Indefinitely', whenLabel: '', snoozedUntil: '9999-12-31T23:59:59.000Z' });
+  return deduped;
+}
 
-  const tomorrowDate: Date = new Date(nowMs);
-  tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-  tomorrowDate.setHours(9, 0, 0, 0);
-
-  const nextWeekDate: Date = new Date(nowMs);
-  const daysUntilMonday: number = (1 - nextWeekDate.getDay() + 7) % 7 || 7;
-  nextWeekDate.setDate(nextWeekDate.getDate() + daysUntilMonday);
-  nextWeekDate.setHours(9, 0, 0, 0);
-
-  return [
-    {
-      id: 'after:60',
-      label: '1 hour',
-      whenLabel: formatClockLabel(oneHourDate),
-      snoozedUntil: oneHourDate.toISOString(),
-    },
-    {
-      id: 'after:180',
-      label: '3 hours',
-      whenLabel: formatClockLabel(threeHoursDate),
-      snoozedUntil: threeHoursDate.toISOString(),
-    },
-    {
-      id: 'at:tomorrow:09:00',
-      label: 'Tomorrow 9:00 AM',
-      whenLabel: `${shortWeekdayName(tomorrowDate.getDay())} 09:00`,
-      snoozedUntil: tomorrowDate.toISOString(),
-    },
-    {
-      id: 'at:monday:09:00',
-      label: 'Next week',
-      whenLabel: `${shortWeekdayName(nextWeekDate.getDay())} 09:00`,
-      snoozedUntil: nextWeekDate.toISOString(),
-    },
-  ];
+/**
+ * Time until a snoozed thread wakes, as the snoozed list row shows it (iOS snoozeWakeLabel,
+ * packages/client-runtime/src/state/threadSettled.ts:426-444): now / Nm / Nh / Nd, ∞ when indefinite.
+ */
+export function snoozeWakeLabel(snoozedUntil: string, nowMs: number = Date.now()): string {
+  const wakeMs: number = Date.parse(snoozedUntil);
+  if (!Number.isNaN(wakeMs) && wakeMs >= Date.parse('9999-12-31T23:59:59.000Z')) {
+    return '∞';
+  }
+  if (Number.isNaN(wakeMs) || wakeMs <= nowMs) {
+    return 'now';
+  }
+  const minutes: number = Math.max(1, Math.floor(wakeMs / 60000) - Math.floor(nowMs / 60000));
+  if (minutes < 60) {
+    return minutes + 'm';
+  }
+  if (minutes < 24 * 60) {
+    return Math.ceil(minutes / 60) + 'h';
+  }
+  return Math.ceil(minutes / (24 * 60)) + 'd';
 }
 
 /**
@@ -739,12 +749,12 @@ export function extractThreadMetadata(
   const projectTitle: string = asNonEmptyString(thread.projectTitle);
   const projectLabel: string = projectTitle.length > 0 ? projectTitle : projectId;
   const projectKey: string = projectId.length > 0 ? projectId : projectLabel;
-  const environmentKey: string = asNonEmptyString(thread.environmentId);
+  const rawEnvironmentKey: string = asNonEmptyString(thread.environmentId);
   const rawEnvironmentLabel: string = asNonEmptyString(thread.environmentLabel);
   const fallbackHost: string = asNonEmptyString(fallbackHostLabel);
   const environmentLabel: string = rawEnvironmentLabel.length > 0 ? rawEnvironmentLabel : fallbackHost;
+  const environmentKey: string = rawEnvironmentKey.length > 0 ? rawEnvironmentKey : fallbackHost;
   const providerInstanceId: string = asNonEmptyString(thread.providerInstanceId);
-  const providerLabel: string = formatProviderLabel(providerInstanceId);
 
   const rawStatus: ThreadListStatusKind = resolveRuntimeStatus(thread);
   const status: ThreadListStatusKind = resolveRowStatus(thread);
@@ -777,8 +787,8 @@ export function extractThreadMetadata(
     lastError: asNonEmptyString(thread.lastError),
     lastErrorClass: asNonEmptyString(thread.lastErrorClass),
     providerInstanceId: providerInstanceId,
-    providerLabel: providerLabel,
-    providerBadgeText: formatProviderBadgeText(providerLabel),
+    providerIdentity: thread.providerPresentation ?? null,
+    pullRequestsJson: thread.pullRequestsJson ?? '',
     status: badgeStatus,
     rawStatus: rawStatus,
     recede: badgeStatus === 'working' || badgeStatus === 'waiting',
@@ -940,8 +950,15 @@ function buildThreadRenderKey(
   isSelected: boolean,
   isLastInSection: boolean,
 ): string {
+  // A shell event bumps updatedAt/activityAt on every streamed delta. Keying on them remounted
+  // the row about once a second while a thread worked (rows flashed and shifted). Key on what
+  // the row draws instead: the metadata minus activityAt (its label is timeKey).
+  const activityAt: string = meta.activityAt;
+  meta.activityAt = '';
+  const drawn: string = JSON.stringify(meta);
+  meta.activityAt = activityAt;
   return (
-    `${prefix}:${sectionKind}:${variant}:${pane}:${t.id}:${t.title}:${t.status}:${t.updatedAt}:` +
+    `${prefix}:${sectionKind}:${variant}:${pane}:${t.id}:${t.title}:${t.status}:${drawn}:` +
     `${t.pinnedAt}:${t.settledOverride}:${t.snoozedUntil}:${t.snoozedAt}:${t.lastVisitedAt}:` +
     `${t.latestRunCompletedAt}:${t.archivedAt}:${t.providerInstanceId}:${t.lastError}:` +
     `${meta.environmentLabel}:${timeKey}:${meta.status}:${isSelected ? '1' : '0'}:${isLastInSection ? '0' : '1'}`
@@ -991,6 +1008,7 @@ function buildThreadEntry(
 
 function filterUnsentDrafts(
   drafts: UnsentTaskDraft[] | undefined,
+  selectedEnvironmentKey: string,
   selectedProjectKey: string,
   foldedQuery: string,
   fallbackHostLabel: string,
@@ -1001,6 +1019,10 @@ function filterUnsentDrafts(
   const out: UnsentTaskDraft[] = [];
   for (let i: number = 0; i < drafts.length; i++) {
     const draft: UnsentTaskDraft = drafts[i];
+    // iOS useThreadListV2 pendingTasks: environmentId === null || pendingTask.environmentId === environmentId.
+    if (selectedEnvironmentKey.length > 0 && (draft.environmentId ?? '') !== selectedEnvironmentKey) {
+      continue;
+    }
     if (selectedProjectKey.length > 0) {
       const matchesId: boolean = draft.projectId === selectedProjectKey;
       const matchesTitle: boolean = draft.projectId.length === 0 && draft.projectTitle === selectedProjectKey;
@@ -1038,7 +1060,7 @@ function buildUnsentEntries(
     kind: 'section',
     renderKey: `section:unsent:${expanded ? '1' : '0'}:${drafts.length}`,
     sectionKind: 'unsent',
-    sectionLabel: expanded ? 'Unsent' : `Unsent (${drafts.length})`,
+    sectionLabel: 'Unsent',
     sectionCount: drafts.length,
     sectionExpanded: expanded,
     thread: null,
@@ -1103,7 +1125,7 @@ function buildShelfEntries(
     kind: 'section',
     renderKey: `section:${sectionKind}:${expanded ? '1' : '0'}:${sectionCount}`,
     sectionKind: sectionKind,
-    sectionLabel: expanded ? label : `${label} (${sectionCount})`,
+    sectionLabel: label,
     sectionCount: sectionCount,
     sectionExpanded: expanded,
     thread: null,
@@ -1161,6 +1183,7 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
 
   const filteredDrafts: UnsentTaskDraft[] = filterUnsentDrafts(
     input.unsentDrafts,
+    input.selectedEnvironmentKey,
     input.selectedProjectKey,
     foldedQuery,
     fallbackHostLabel,
@@ -1264,13 +1287,39 @@ export function buildThreadListEntries(input: ThreadListBuildInput): ThreadListB
     }
   }
 
-  pinned.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
-  active.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
-  working.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
-  snoozed.sort((a: ThreadWithMeta, b: ThreadWithMeta) => {
-    return parseTimestampMs(a.meta.snoozedUntil) - parseTimestampMs(b.meta.snoozedUntil);
+  const compareIdTieBreak = (a: ThreadWithMeta, b: ThreadWithMeta): number => {
+    const idCmp: number = a.thread.id.localeCompare(b.thread.id);
+    if (idCmp !== 0) {
+      return idCmp;
+    }
+    return a.thread.environmentId.localeCompare(b.thread.environmentId);
+  };
+  const compareUpdatedDescStable = (a: ThreadWithMeta, b: ThreadWithMeta): number => {
+    const diff: number = compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt);
+    return diff !== 0 ? diff : compareIdTieBreak(a, b);
+  };
+  // Mirrors iOS sortWorkingThreadsBySend: order by last user send / creation time (not streaming updatedAt)
+  // so running threads stay stable instead of jumping on every streamed token or tool update.
+  const workingSendTimestampMs = (t: ThreadSummary): number => {
+    const createdMs: number = parseTimestampMs(t.createdAt ?? '');
+    const authoredIso: string =
+      (t.latestUserAuthoredMessageAt !== undefined && t.latestUserAuthoredMessageAt.length > 0)
+        ? t.latestUserAuthoredMessageAt
+        : (t.latestUserMessageAt.length > 0 ? t.latestUserMessageAt : t.latestRunRequestedAt);
+    const sendMs: number = parseTimestampMs(authoredIso);
+    return Math.max(createdMs, sendMs);
+  };
+  pinned.sort(compareUpdatedDescStable);
+  active.sort(compareUpdatedDescStable);
+  working.sort((a: ThreadWithMeta, b: ThreadWithMeta): number => {
+    const diff: number = workingSendTimestampMs(b.thread) - workingSendTimestampMs(a.thread);
+    return diff !== 0 ? diff : compareIdTieBreak(a, b);
   });
-  settled.sort((a: ThreadWithMeta, b: ThreadWithMeta) => compareIsoDesc(a.thread.updatedAt, b.thread.updatedAt));
+  snoozed.sort((a: ThreadWithMeta, b: ThreadWithMeta): number => {
+    const diff: number = parseTimestampMs(a.meta.snoozedUntil) - parseTimestampMs(b.meta.snoozedUntil);
+    return diff !== 0 ? diff : compareIdTieBreak(a, b);
+  });
+  settled.sort(compareUpdatedDescStable);
 
   const unloadedSettledCount: number =
     input.unloadedSettledCount !== undefined && input.unloadedSettledCount > 0
@@ -1360,7 +1409,9 @@ function isWorkingThread(item: ThreadWithMeta): boolean {
   if (hasPendingApprovals(thread) || hasPendingUserInput(thread)) {
     return false;
   }
-  const runtimeLive: boolean = WORKING_RUNTIME_STATUSES.indexOf(thread.runtimeStatus) >= 0;
+  // iOS isThreadWorking (threadInbox.ts:23-30): a runtime parked at idle (waiting on background work) is working.
+  const runtimeLive: boolean = WORKING_RUNTIME_STATUSES.indexOf(thread.runtimeStatus) >= 0 ||
+    thread.runtimeStatus === 'idle';
   const runLive: boolean =
     thread.activeRunId.length > 0 &&
     thread.activeRunId === thread.latestRunId &&

@@ -1,0 +1,469 @@
+import { ComponentBuilderContext, Descriptor, RNOHPackage, RNComponentContext, RNViewBase } from '@rnoh/react-native-openharmony';
+import { Content } from '@ohos.arkui.node';
+import { RNSStackScreen } from '../originalCompactStack/generated/components/RNSStackScreen';
+import { RNSStackHeaderConfigIOS } from './generated/components/RNSStackHeaderConfigIOS';
+import { RNSStackHeaderItemIOS } from './generated/components/RNSStackHeaderItemIOS';
+import { RNSStackHeaderItemSpacerIOS } from './generated/components/RNSStackHeaderItemSpacerIOS';
+import { CONTROL_VP, TOP_ROW_VP, HeaderPlan, HeaderRowInput, classifiesHeaderRow,
+  headerBackAvailable, headerPressAllowed, layoutHeaderRow } from './WorkspaceHeaderPolicy';
+
+type EventDrop = () => void;
+type CurrentCheck = () => boolean;
+type DepthLookup = () => number;
+type ReserveHeight = (height: number) => void;
+
+class StandardChrome {
+  public backgroundColor?: number;
+  public titleFontColor?: number;
+  public titleFontSize?: number;
+  public titleFontFamily?: string;
+  public titleFontWeight?: string;
+  public subtitleFontColor?: number;
+  public subtitleFontSize?: number;
+}
+interface HeaderIconProp {
+  name?: string;
+}
+
+function extractIconName(icon: Object | undefined): string {
+  if (icon === undefined || icon === null) return '';
+  const prop = icon as HeaderIconProp;
+  return typeof prop.name === 'string' ? prop.name : '';
+}
+
+function headerButtonSymbol(iconName: string, title: string): Resource | undefined {
+  const key = iconName.toLowerCase();
+  const label = title.toLowerCase();
+  if (key.includes('gear') || label.includes('setting') || label.includes('设置')) return $r('sys.symbol.gearshape');
+  if (key.includes('square.and.pencil') || label.includes('new task') || label.includes('new thread') || label.includes('new chat') || label.includes('compose')) return $r('sys.symbol.square_and_pencil');
+  if (key === 'plus' || key.includes('plus') || label.includes('add')) return $r('sys.symbol.plus');
+  if (key.includes('magnifyingglass') || label.includes('search') || label.includes('搜索')) return $r('sys.symbol.magnifyingglass');
+  if (key.includes('sidebar.left') || key.includes('sidebar.leading') || label.includes('sidebar') || label.includes('侧边')) return $r('sys.symbol.open_sidebar');
+  if (key.includes('sidebar.right') || label.includes('inspector')) return $r('sys.symbol.open_sidebar');
+  if (key.includes('ellipsis') || label.includes('more')) return $r('sys.symbol.dot_grid_1x2');
+  if (key.includes('xmark') || label.includes('close') || label.includes('关闭')) return $r('sys.symbol.xmark');
+  if (key.includes('arrow.clockwise') || label.includes('refresh')) return $r('sys.symbol.arrow_clockwise');
+  if (key.includes('checkmark') || label.includes('done')) return $r('sys.symbol.checkmark');
+  if (key.includes('line.3.horizontal') || label.includes('filter')) return $r('sys.symbol.dot_grid_1x2');
+  if (key.includes('chevron.left') || label.includes('back')) return $r('sys.symbol.arrow_left');
+  if (key.includes('doc') || label.includes('file')) return $r('sys.symbol.doc_text');
+  return undefined;
+}
+
+class HeaderSlot {
+  public tag: number;
+  public mode: string;
+  public title: string;
+  public width: number;
+  public disabled: boolean;
+  public height: number;
+  public iconName: string;
+  public content?: Content;
+  constructor(row: HeaderRowInput, mode: string, width: number, content?: Content, iconName: string = '') {
+    this.tag = row.tag;
+    this.mode = mode;
+    this.title = row.title;
+    this.width = width;
+    this.disabled = row.disabled;
+    this.height = row.actualHeight;
+    this.iconName = iconName;
+    this.content = content;
+  }
+}
+class HeaderShape {
+  public configTag: number = 0;
+  public visible: boolean = false;
+  public transparent: boolean = false;
+  public showBack: boolean = false;
+
+  public hasDeclaredCustomTitle: boolean = false;
+  public hasDeclaredCustomSubtitle: boolean = false;
+  public backLabel: string = 'Back';
+  public tint: string = '#FF171717';
+  public title: string = '';
+  public subtitle: string = '';
+  public titleSize: number = 18;
+  public titleFamily: string = '';
+  public fontWeight: FontWeight = FontWeight.Medium;
+  public subtitleSize: number = 12;
+  public titleColor: string = '#FF171717';
+  public subtitleColor: string = '#FF555555';
+  public background: string = '#00000000';
+  public leading: HeaderSlot[] = [];
+  public trailing: HeaderSlot[] = [];
+  public customTitle?: HeaderSlot;
+  public customSubtitle?: HeaderSlot;
+}
+class EmptyHeaderEvent {}
+
+function bounded(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 && value <= 32768 ? value : 0;
+}
+function fontSize(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 && value <= 72 ? value : fallback;
+}
+function rgba(color: number | undefined, fallback: string): string {
+  return color === undefined || !Number.isFinite(color) ? fallback : '#' + (color >>> 0).toString(16).padStart(8, '0');
+}
+
+function itemInput(item: RNSStackHeaderItemIOS.Descriptor): HeaderRowInput {
+  const p = item.rawProps;
+  return {
+    tag: item.tag, owner: item.parentTag ?? 0, component: item.type, placement: p.placement ?? 'trailing',
+    title: p.title ?? '', hasReactChild: item.childrenTags.length !== 0,
+    actualWidth: bounded(item.layoutMetrics.frame.size.width), actualHeight: bounded(item.layoutMetrics.frame.size.height),
+    reactsToPress: p.respondsToOnPress === true, disabled: p.disabled === true,
+    hasMenu: p.menu != null || p.menuRepresentation != null, searches: p.searchBarPlacement === true,
+    spacerSizing: '', spacerWidth: 0,
+  };
+}
+function spacerInput(item: RNSStackHeaderItemSpacerIOS.Descriptor): HeaderRowInput {
+  const p = item.rawProps;
+  return {
+    tag: item.tag, owner: item.parentTag ?? 0, component: item.type, placement: p.placement ?? 'trailing',
+    title: '', hasReactChild: false, actualWidth: 0, actualHeight: 0,
+    reactsToPress: false, disabled: false, hasMenu: false, searches: false,
+    spacerSizing: p.sizing ?? 'flexible', spacerWidth: typeof p.width === 'number' ? p.width : -1,
+  };
+}
+
+@Component
+export struct OriginalV5NativeHeader {
+  public ctx!: RNComponentContext;
+  public owner: number = 0;
+  public screenTag: number = 0;
+  public screenKey: string = '';
+  public isCurrent!: CurrentCheck;
+  public nativeDepth!: DepthLookup;
+  public requestBack!: () => void;
+  public reserveBodyTop!: ReserveHeight;
+  @StorageProp('t3SafeAreaTopVp') private topSafeAreaVp: number = 0;
+  @State private header: HeaderShape = new HeaderShape();
+  @State private layout: HeaderPlan = { left: 0, middle: 0, right: 0, margin: 0, back: 0 };
+  private localWidth: number = 0;
+  private nativeHeight: number = 0;
+  private lastReportedHeight: number = 0;
+  private subscriptions: Map<number, EventDrop> = new Map();
+  private timer: number = -1;
+  private mounted: boolean = false;
+  private retry: boolean = false;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.watch(this.screenTag);
+    this.schedule(true);
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    if (this.timer !== -1) clearTimeout(this.timer);
+    this.timer = -1;
+    for (const off of this.subscriptions.values()) off();
+    this.subscriptions.clear();
+  }
+
+  private schedule(keepRetry: boolean): void {
+    if (keepRetry) this.retry = true;
+    if (!this.mounted || this.timer !== -1) return;
+    this.timer = setTimeout((): void => {
+      this.timer = -1;
+      if (this.mounted) this.readHeader();
+    }, 0);
+  }
+
+  private watch(tag: number): void {
+    if (!this.subscriptions.has(tag)) this.subscriptions.set(tag,
+      this.ctx.descriptorRegistry.subscribeToDescriptorChanges(tag, (_: Descriptor): void => { this.schedule(true); }));
+  }
+
+  private screen(): RNSStackScreen.Descriptor | undefined {
+    const reg = this.ctx.descriptorRegistry;
+    if ((reg.getDescriptor(this.screenTag) === undefined)) return undefined;
+    const screen = reg.getDescriptor<RNSStackScreen.Descriptor>(this.screenTag);
+    return screen.type === RNSStackScreen.NAME && screen.parentTag === this.owner &&
+      screen.rawProps.screenKey === this.screenKey ? screen : undefined;
+  }
+
+  private config(screen: RNSStackScreen.Descriptor): RNSStackHeaderConfigIOS.Descriptor | undefined {
+    const reg = this.ctx.descriptorRegistry;
+    const tags = screen.childrenTags.filter((tag: number): boolean => (reg.getDescriptor(tag) !== undefined) &&
+      reg.getDescriptor(tag)?.type === RNSStackHeaderConfigIOS.NAME);
+    if (tags.length !== 1) return undefined;
+    const header = reg.getDescriptor<RNSStackHeaderConfigIOS.Descriptor>(tags[0]);
+    return header.parentTag === this.screenTag && header.type === RNSStackHeaderConfigIOS.NAME ? header : undefined;
+  }
+
+  private projectConfig(config: RNSStackHeaderConfigIOS.Descriptor): HeaderShape {
+    const p = config.rawProps;
+    const chrome = p.standardAppearance as StandardChrome | undefined;
+    const shape = new HeaderShape();
+    shape.configTag = config.tag;
+    shape.visible = p.hidden !== true;
+    shape.transparent = p.transparent === true;
+    // The foreground/depth requirement is checked again for every Back press.
+    // The layout needs depth even when a destination has just been covered.
+    shape.showBack = headerBackAvailable(!shape.visible, p.backButtonHidden === true, this.nativeDepth(), true);
+    shape.title = p.title ?? '';
+    shape.subtitle = p.subtitle ?? '';
+    shape.backLabel = p.backButtonTitle ?? 'Back';
+    shape.tint = rgba(p.tintColor, shape.tint);
+    shape.background = shape.transparent ? '#00000000' : rgba(chrome?.backgroundColor, shape.background);
+    shape.titleColor = rgba(chrome?.titleFontColor, shape.titleColor);
+    shape.subtitleColor = rgba(chrome?.subtitleFontColor, shape.subtitleColor);
+    shape.titleSize = fontSize(chrome?.titleFontSize, shape.titleSize);
+    shape.subtitleSize = fontSize(chrome?.subtitleFontSize, shape.subtitleSize);
+    shape.titleFamily = chrome?.titleFontFamily ?? '';
+    switch (chrome?.titleFontWeight) {
+      case 'normal': case '400': shape.fontWeight = FontWeight.Normal; break;
+      case 'bold': case '600': case '700': case '800': case '900': shape.fontWeight = FontWeight.Bold; break;
+      default: shape.fontWeight = FontWeight.Medium;
+    }
+    return shape;
+  }
+
+  private keepsOnlyOwnedPreviousSlots(config: RNSStackHeaderConfigIOS.Descriptor): boolean {
+    if (this.header.configTag !== config.tag || this.header.visible !== (config.rawProps.hidden !== true)) return false;
+    const reg = this.ctx.descriptorRegistry;
+    const prior = this.header.leading.concat(this.header.trailing);
+    if (this.header.customTitle !== undefined) prior.push(this.header.customTitle);
+    if (this.header.customSubtitle !== undefined) prior.push(this.header.customSubtitle);
+    return prior.every((slot: HeaderSlot): boolean => config.childrenTags.indexOf(slot.tag) >= 0 &&
+      (reg.getDescriptor(slot.tag) !== undefined) && reg.getDescriptor(slot.tag)?.parentTag === config.tag &&
+      (slot.mode !== 'react' || this.ctx.getContentForTag(slot.tag) === slot.content));
+  }
+
+  private readHeader(): void {
+    const reg = this.ctx.descriptorRegistry;
+    const screen = this.screen();
+    const config = screen === undefined ? undefined : this.config(screen);
+    const used: Set<number> = new Set([this.screenTag]);
+    const seen: Set<number> = new Set();
+    let pending: boolean = false;
+    const shape = config === undefined ? new HeaderShape() : this.projectConfig(config);
+    if (config !== undefined) {
+      this.watch(config.tag);
+      used.add(config.tag);
+      for (const tag of config.childrenTags) {
+        if (seen.has(tag) || tag === this.owner || tag === this.screenTag || tag === config.tag) continue;
+        seen.add(tag);
+        this.watch(tag);
+        used.add(tag);
+        if ((reg.getDescriptor(tag) === undefined)) { pending = true; continue; }
+        const child = reg.getDescriptor(tag);
+        let input: HeaderRowInput;
+        if (child.type === RNSStackHeaderItemIOS.NAME) {
+          input = itemInput(reg.getDescriptor<RNSStackHeaderItemIOS.Descriptor>(tag));
+        } else if (child.type === RNSStackHeaderItemSpacerIOS.NAME) {
+          input = spacerInput(reg.getDescriptor<RNSStackHeaderItemSpacerIOS.Descriptor>(tag));
+        } else {
+          continue; // SearchBar and any unknown native child do not become fake controls.
+        }
+        if (input.owner === config.tag && input.hasReactChild) {
+          if (input.placement === 'title') shape.hasDeclaredCustomTitle = true;
+          if (input.placement === 'subtitle') shape.hasDeclaredCustomSubtitle = true;
+        }
+        const mode = classifiesHeaderRow(config.tag, input);
+        if (mode === 'pending') { pending = true; continue; }
+        if (mode === 'foreign' || mode === 'not-supported') continue;
+        let content: Content | undefined;
+        if (mode === 'react') {
+          content = this.ctx.getContentForTag(tag);
+          if (content === undefined) { pending = true; continue; }
+        }
+        const width = mode === 'react' ? input.actualWidth :
+          (mode === 'fixed' ? Math.min(128, input.spacerWidth) : (mode === 'flexible' ? 0 : CONTROL_VP));
+        let iconName = '';
+        if (child.type === RNSStackHeaderItemIOS.NAME) {
+          const itemDesc = reg.getDescriptor<RNSStackHeaderItemIOS.Descriptor>(tag);
+          iconName = extractIconName(itemDesc.rawProps.icon as Object | undefined);
+        }
+        const slot = new HeaderSlot(input, mode, width, content, iconName);
+        switch (input.placement) {
+          case 'leading': shape.leading.push(slot); break;
+          case 'trailing': shape.trailing.push(slot); break;
+          case 'title': if (shape.customTitle === undefined) shape.customTitle = slot; break;
+          case 'subtitle': if (shape.customSubtitle === undefined) shape.customSubtitle = slot; break;
+        }
+      }
+    }
+    for (const tag of this.subscriptions.keys()) {
+      if (!used.has(tag)) {
+        this.subscriptions.get(tag)?.();
+        this.subscriptions.delete(tag);
+      }
+    }
+    // Missing original custom children aren't replaced with the plain title
+    // on the same commit. Retain the last owned real slots until mutation completes.
+    if (pending && this.retry) {
+      this.retry = false;
+      this.schedule(false);
+      if (config !== undefined && this.keepsOnlyOwnedPreviousSlots(config)) return;
+    }
+    this.header = shape;
+    this.replan();
+    this.reportReservation();
+  }
+
+  private replan(): void {
+    const left = this.header.leading.reduce((n: number, s: HeaderSlot): number => n + s.width, 0);
+    const right = this.header.trailing.reduce((n: number, s: HeaderSlot): number => n + s.width, 0);
+    const hasCenter = this.header.title !== '' || this.header.subtitle !== '' ||
+      this.header.customTitle !== undefined || this.header.customSubtitle !== undefined;
+    const plan = layoutHeaderRow(this.localWidth, left, right, this.header.showBack, hasCenter);
+    if (plan !== null) this.layout = plan;
+  }
+
+  private reportReservation(): void {
+    const height = this.header.visible && !this.header.transparent ? this.nativeHeight : 0;
+    if (height === this.lastReportedHeight) return;
+    this.lastReportedHeight = height;
+    this.reserveBodyTop(height);
+  }
+
+  private press(tag: number): void {
+    if (!this.isCurrent()) return;
+    const screen = this.screen();
+    const config = screen === undefined ? undefined : this.config(screen);
+    const reg = this.ctx.descriptorRegistry;
+    if (config === undefined || config.rawProps.hidden === true || config.childrenTags.indexOf(tag) < 0 ||
+      (reg.getDescriptor(tag) === undefined)) return;
+    const d = reg.getDescriptor<RNSStackHeaderItemIOS.Descriptor>(tag);
+    if (!headerPressAllowed(itemInput(d), config.tag, this.isCurrent())) return;
+    new RNSStackHeaderItemIOS.EventEmitter(this.ctx.rnInstance, tag).emit('headerItemPress', new EmptyHeaderEvent());
+  }
+
+  private back(): void {
+    const screen = this.screen();
+    const config = screen === undefined ? undefined : this.config(screen);
+    if (config !== undefined && headerBackAvailable(config.rawProps.hidden === true,
+      config.rawProps.backButtonHidden === true, this.nativeDepth(), this.isCurrent())) this.requestBack();
+  }
+
+  @Builder
+  private reactContent(slot: HeaderSlot, cap: number, heightCap: number): void {
+    if (slot.content !== undefined && cap > 0) {
+      Stack() {
+        RNViewBase({ ctx: this.ctx, tag: slot.tag }) {
+          ContentSlot(slot.content)
+        }
+      }.width(Math.min(slot.width, cap)).height(Math.min(slot.height, heightCap)).clip(true)
+    }
+  }
+
+  @Builder
+  private side(slots: HeaderSlot[], width: number): void {
+    if (width > 0) {
+      Scroll() {
+        Row() {
+          ForEach(slots, (slot: HeaderSlot): void => {
+            if (slot.mode === 'react') {
+              this.reactContent(slot, slot.width, TOP_ROW_VP)
+            } else if (slot.mode === 'fixed') {
+              Blank().width(slot.width).height(1)
+            } else if (slot.mode === 'button') {
+              if (headerButtonSymbol(slot.iconName, slot.title) !== undefined) {
+                Button({ type: ButtonType.Normal, stateEffect: true }) {
+                  SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
+                    .fontSize(20).fontColor([this.header.tint])
+                }
+                .width(slot.width).height(CONTROL_VP)
+                .backgroundColor(Color.Transparent)
+                .enabled(!slot.disabled).accessibilityText(slot.title)
+                .onClick((): void => { this.press(slot.tag); })
+              } else {
+                Button(slot.title)
+                  .height(CONTROL_VP).fontSize(13)
+                  .fontColor(this.header.tint).backgroundColor(Color.Transparent)
+                  .enabled(!slot.disabled).accessibilityText(slot.title)
+                  .onClick((): void => { this.press(slot.tag); })
+              }
+            }
+            // A flexible spacer is zero in a tight strip; it cannot hide a React item to create a fake slot.
+          }, (slot: HeaderSlot): string => String(slot.tag))
+        }.height('100%')
+      }
+      .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+      .width(width).height('100%').clip(true)
+    }
+  }
+
+  build() {
+    Row() {
+      if (this.header.visible && this.localWidth > 0) {
+        if (this.header.showBack) {
+          Button({ type: ButtonType.Normal, stateEffect: true }) {
+            SymbolGlyph($r('sys.symbol.arrow_left')).fontSize(21).fontColor([this.header.tint])
+          }
+          .width(this.layout.back).height(CONTROL_VP).backgroundColor(Color.Transparent)
+          .accessibilityText(this.header.backLabel).onClick((): void => { this.back(); })
+        }
+        this.side(this.header.leading, this.layout.left)
+        Column() {
+          if (this.header.customTitle !== undefined) {
+            this.reactContent(this.header.customTitle, this.layout.middle,
+              this.header.hasDeclaredCustomSubtitle || this.header.subtitle.length > 0 ? 34 : TOP_ROW_VP)
+          } else if (!this.header.hasDeclaredCustomTitle && this.header.title.length > 0) {
+            Text(this.header.title).width('100%').textAlign(TextAlign.Center).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(this.header.titleSize)
+              .fontFamily(this.header.titleFamily).fontWeight(this.header.fontWeight).fontColor(this.header.titleColor)
+          }
+          if (this.header.customSubtitle !== undefined) {
+            this.reactContent(this.header.customSubtitle, this.layout.middle, 18)
+          } else if (!this.header.hasDeclaredCustomSubtitle && this.header.subtitle.length > 0) {
+            Text(this.header.subtitle).width('100%').textAlign(TextAlign.Center).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(this.header.subtitleSize)
+              .fontColor(this.header.subtitleColor)
+          }
+        }
+        .width(this.layout.middle).height('100%').justifyContent(FlexAlign.Center).clip(true)
+        this.side(this.header.trailing, this.layout.right)
+      }
+    }
+    .height(this.header.visible ? TOP_ROW_VP + this.topSafeAreaVp : 0).width('100%')
+    .padding({ top: this.header.visible ? this.topSafeAreaVp : 0, left: this.layout.margin, right: this.layout.margin })
+    .backgroundColor(this.header.background)
+    .hitTestBehavior(this.header.visible ? HitTestMode.Default : HitTestMode.None)
+    .accessibilityLevel(this.header.visible ? 'auto' : 'no-hide-descendants')
+    .onAreaChange((_old: Area, area: Area): void => {
+      this.localWidth = bounded(Number(area.width));
+      this.nativeHeight = bounded(Number(area.height));
+      this.replan();
+      this.reportReservation();
+    })
+  }
+}
+
+@Component
+struct HeaderMetadataAnchor {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  public nativeName: string = '';
+  aboutToAppear(): void {
+    if (this.ctx.descriptorRegistry.getDescriptor(this.tag).type !== this.nativeName ||
+      this.ctx.getContentForTag(this.tag) === undefined) throw new Error('Invalid original v5 header owner');
+  }
+  build() {
+    Stack().width(0).height(0).visibility(Visibility.None).hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no-hide-descendants')
+  }
+}
+
+@Builder function configAnchor(ctx: ComponentBuilderContext): void {
+  HeaderMetadataAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, nativeName: RNSStackHeaderConfigIOS.NAME })
+}
+@Builder function itemAnchor(ctx: ComponentBuilderContext): void {
+  HeaderMetadataAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, nativeName: RNSStackHeaderItemIOS.NAME })
+}
+@Builder function spacerAnchor(ctx: ComponentBuilderContext): void {
+  HeaderMetadataAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, nativeName: RNSStackHeaderItemSpacerIOS.NAME })
+}
+
+export class OriginalWorkspaceHeaderPackage extends RNOHPackage {
+  override createWrappedCustomRNComponentBuilderByComponentNameMap(): Map<string, WrappedBuilder<[ComponentBuilderContext]>> {
+    const builders: Map<string, WrappedBuilder<[ComponentBuilderContext]>> = new Map();
+    builders.set(RNSStackHeaderConfigIOS.NAME, wrapBuilder(configAnchor));
+    builders.set(RNSStackHeaderItemIOS.NAME, wrapBuilder(itemAnchor));
+    builders.set(RNSStackHeaderItemSpacerIOS.NAME, wrapBuilder(spacerAnchor));
+    return builders;
+  }
+}

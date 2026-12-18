@@ -14,6 +14,7 @@ const METHOD_PULL_REQUESTS_LIST_STATS: string = 'pullRequests.listStats';
 const METHOD_PULL_REQUESTS_INVALIDATE: string = 'pullRequests.invalidate';
 const METHOD_PULL_REQUESTS_DETAIL: string = 'pullRequests.detail';
 const METHOD_PULL_REQUESTS_ACTIVITY: string = 'pullRequests.activity';
+const METHOD_PULL_REQUESTS_STACK: string = 'pullRequests.stack';
 const METHOD_PULL_REQUESTS_COMMENT: string = 'pullRequests.comment';
 const METHOD_PULL_REQUESTS_SUBMIT_REVIEW: string = 'pullRequests.submitReview';
 const METHOD_PULL_REQUESTS_RUN_ACTION: string = 'pullRequests.runAction';
@@ -141,6 +142,8 @@ export interface PullRequestCheckView {
   required: boolean;
   /** Stands for checks the host could not list; nothing waits on it. */
   placeholder: boolean;
+  /** The check's page on the provider; empty when the host gives none (contracts pullRequest.ts:114-124). */
+  url: string;
 }
 
 export interface PullRequestCommentView {
@@ -192,6 +195,8 @@ export interface PullRequestCapabilitiesView {
   canRequestReviewers: boolean;
   canEditDescription: boolean;
   canSetLabels: boolean;
+  /** The host reports stacks (iOS usePullRequestStack.ts:20-22). */
+  stacks: boolean;
 }
 
 /** What this viewer may do; unreported permissions are granted by the server. */
@@ -218,7 +223,7 @@ export interface PullRequestChangedFileView {
   status: string;
   additions: number;
   deletions: number;
-  /** Unified-diff stub for QA fixture / offline preview; empty when host has no patch. */
+  /** Unified-diff text; empty when the host has no patch. */
   patch: string;
 }
 
@@ -253,6 +258,9 @@ export interface PullRequestDetailData {
   autoMergeMethod: string;
   workflowApprovalsRequired: number;
   visibility: string;
+  /** Stack membership from the detail (contracts pullRequest.ts:552-553); 0 when not in a stack. */
+  stackPosition: number;
+  stackSize: number;
   reviewers: PullRequestActorView[];
   labels: PullRequestLabelView[];
   checks: PullRequestCheckView[];
@@ -387,6 +395,7 @@ interface RawPullRequestCheck {
   name?: string;
   status?: string;
   description?: string | null;
+  url?: string | null;
   required?: boolean;
   placeholder?: boolean;
 }
@@ -458,6 +467,7 @@ interface RawPullRequestCapabilities {
   reviewers?: RawPullRequestReviewerCapabilities;
   edit?: RawPullRequestEditCapabilities;
   labels?: boolean;
+  stacks?: boolean;
 }
 
 interface RawPullRequestViewerPermissions {
@@ -505,6 +515,7 @@ interface RawPullRequestDetail {
   autoMergeMethod?: string;
   workflowApprovalsRequired?: number;
   visibility?: string;
+  stack?: RawPullRequestStack | null;
   reviewers?: RawPullRequestActor[];
   labels?: RawPullRequestLabel[];
   checks?: RawPullRequestCheck[];
@@ -784,6 +795,7 @@ function parsePullRequestChecks(raw: RawPullRequestCheck[] | undefined): PullReq
       description: asNullableString(raw[i].description),
       required: asBoolean(raw[i].required),
       placeholder: asBoolean(raw[i].placeholder),
+      url: asNullableString(raw[i].url).trim(),
     });
   }
   return out;
@@ -912,6 +924,7 @@ function parsePullRequestCapabilities(raw: RawPullRequestCapabilities | undefine
     canRequestReviewers: asBoolean(reviewers.request),
     canEditDescription: asBoolean(edit.changeRequest),
     canSetLabels: asBoolean(raw?.labels),
+    stacks: asBoolean(raw?.stacks),
   };
 }
 
@@ -969,6 +982,8 @@ export function parsePullRequestDetail(raw: object): PullRequestDetailData {
     autoMergeMethod: asString(wire.autoMergeMethod),
     workflowApprovalsRequired: asNumber(wire.workflowApprovalsRequired),
     visibility: asString(wire.visibility),
+    stackPosition: wire.stack === undefined || wire.stack === null ? 0 : asNumber(wire.stack.position),
+    stackSize: wire.stack === undefined || wire.stack === null ? 0 : asNumber(wire.stack.size),
     reviewers: actors,
     labels: parsePullRequestLabels(wire.labels),
     checks: parsePullRequestChecks(wire.checks),
@@ -1025,6 +1040,8 @@ export function applyPullRequestActivity(
     autoMergeMethod: detail.autoMergeMethod,
     workflowApprovalsRequired: detail.workflowApprovalsRequired,
     visibility: detail.visibility,
+    stackPosition: detail.stackPosition,
+    stackSize: detail.stackSize,
     reviewers: detail.reviewers,
     labels: detail.labels,
     checks: detail.checks,
@@ -1530,231 +1547,6 @@ export function pullRequestLabelColor(color: string): string {
 }
 
 
-/** Device QA only: inject one clickable PR when AppStorage t3PrQaFixture is true. */
-const PR_QA_FIXTURE_NUMBER: number = 9001;
-const PR_QA_FIXTURE_PROJECT: string = 'qa-fixture';
-const PR_QA_FIXTURE_REPO: string = 'qiuz/t3code-qa-fixture';
-
-interface PrQaFixtureCommentState {
-  id: string;
-  body: string;
-  createdAt: string;
-  kind: string;
-  reviewState: string;
-}
-
-const prQaFixtureCommentsLive: PrQaFixtureCommentState[] = [];
-
-function readPrQaFixtureComments(): PrQaFixtureCommentState[] {
-  if (prQaFixtureCommentsLive.length > 0) {
-    return prQaFixtureCommentsLive.slice();
-  }
-  return readPrQaFixtureCommentsFromStorage();
-}
-
-function readPrQaFixtureCommentsFromStorage(): PrQaFixtureCommentState[] {
-  const out: PrQaFixtureCommentState[] = [];
-  try {
-    const raw: string = AppStorage.get<string>('t3PrQaFixtureComments') ?? '';
-    if (raw.length === 0) {
-      return out;
-    }
-    const lines: string[] = raw.split('\n');
-    for (let i: number = 0; i < lines.length; i++) {
-      const line: string = lines[i];
-      if (line.length === 0) {
-        continue;
-      }
-      const parts: string[] = line.split('\t');
-      if (parts.length < 5) {
-        continue;
-      }
-      out.push({
-        id: parts[0],
-        body: parts[1],
-        createdAt: parts[2],
-        kind: parts[3],
-        reviewState: parts[4],
-      });
-    }
-  } catch (_caught) {
-  }
-  return out;
-}
-
-function writePrQaFixtureComments(items: PrQaFixtureCommentState[]): void {
-  const lines: string[] = [];
-  for (let i: number = 0; i < items.length; i++) {
-    const item: PrQaFixtureCommentState = items[i];
-    lines.push(`${item.id}\t${item.body}\t${item.createdAt}\t${item.kind}\t${item.reviewState}`);
-  }
-  try {
-    AppStorage.setOrCreate('t3PrQaFixtureComments', lines.join('\n'));
-  } catch (_caught) {
-  }
-}
-
-function appendPrQaFixtureComment(item: PrQaFixtureCommentState): void {
-  prQaFixtureCommentsLive.push(item);
-  writePrQaFixtureComments(prQaFixtureCommentsLive.slice());
-}
-
-function isPrQaFixtureEnabled(): boolean {
-  try {
-    return AppStorage.get<boolean>('t3PrQaFixture') === true;
-  } catch (_caught) {
-    return false;
-  }
-}
-
-function makePrQaFixtureEntry(): PullRequestEntryView {
-  const now: string = new Date().toISOString();
-  return {
-    provider: 'github',
-    host: 'github.com',
-    projectId: PR_QA_FIXTURE_PROJECT,
-    projectTitle: 'QA Fixture',
-    repository: PR_QA_FIXTURE_REPO,
-    number: PR_QA_FIXTURE_NUMBER,
-    title: 'R10 QA: Harmony PR write path',
-    url: 'https://github.com/qiuz/t3code-qa-fixture/pull/9001',
-    author: { login: 'qiuz', avatarUrl: '', isBot: false },
-    headBranch: 'feat-harmony-pr-fixture',
-    baseBranch: 'main',
-    state: 'open',
-    isDraft: false,
-    mergeability: 'mergeable',
-    additions: 12,
-    deletions: 3,
-    createdAt: now,
-    updatedAt: now,
-    viewerReviewRequested: true,
-    labels: [{ name: 'qa-fixture', color: '5319E7' }],
-    reviewDecision: 'review-required',
-    checksState: 'passing',
-    visibility: 'private',
-    stackPosition: 0,
-    stackSize: 0,
-  };
-}
-
-function mapPrQaFixtureComments(): PullRequestCommentView[] {
-  const items: PrQaFixtureCommentState[] = prQaFixtureCommentsLive.length > 0 ?
-    prQaFixtureCommentsLive : readPrQaFixtureCommentsFromStorage();
-  const out: PullRequestCommentView[] = [];
-  for (let i: number = 0; i < items.length; i++) {
-    const item: PrQaFixtureCommentState = items[i];
-    out.push({
-      id: item.id,
-      kind: item.kind,
-      author: { login: 'qiuz', avatarUrl: '', isBot: false },
-      body: item.body,
-      createdAt: item.createdAt,
-      path: '',
-      reviewState: item.reviewState,
-    });
-  }
-  return out;
-}
-
-function makePrQaFixtureDetail(entry: PullRequestEntryView): PullRequestDetailData {
-  return {
-    provider: entry.provider,
-    projectId: entry.projectId,
-    projectTitle: entry.projectTitle,
-    workspaceRoot: '',
-    repository: entry.repository,
-    number: entry.number,
-    title: entry.title,
-    body: 'Isolated QA fixture for Harmony review/comment write-path screenshots. Not a real forge PR.',
-    url: entry.url,
-    author: entry.author,
-    state: entry.state,
-    isDraft: entry.isDraft,
-    mergeability: entry.mergeability,
-    baseComparison: 'up-to-date',
-    behindBy: 0,
-    additions: entry.additions,
-    deletions: entry.deletions,
-    changedFiles: 2,
-    headBranch: entry.headBranch,
-    baseBranch: entry.baseBranch,
-    headSha: 'fixtureheadsha0001',
-    createdAt: entry.createdAt,
-    updatedAt: entry.updatedAt,
-    mergedAt: '',
-    closedAt: '',
-    autoMergeEnabled: 'false',
-    autoMergeMethod: '',
-    workflowApprovalsRequired: 0,
-    visibility: entry.visibility,
-    reviewers: [],
-    labels: entry.labels,
-    checks: [{ name: 'ci', status: 'success', description: 'fixture', required: true, placeholder: false }],
-    capabilities: {
-      diff: true,
-      comment: true,
-      actions: ['merge'],
-      mergeMethods: ['squash', 'merge'],
-      updateMethods: [],
-      deleteBranch: false,
-      reviewVerdicts: ['comment', 'approve', 'request-changes'],
-      canReplyToThreads: true,
-      canResolveThreads: false,
-      canRequestReviewers: false,
-      canEditDescription: false,
-      canSetLabels: false,
-    },
-    viewerPermissions: {
-      actions: ['merge'],
-      comment: true,
-      resolve: false,
-      verdicts: ['comment', 'approve', 'request-changes'],
-      requestReviewers: false,
-      updateMethods: [],
-    },
-    mergeCapabilities: { merge: true, squash: true, rebase: false, fastForward: false },
-    comments: mapPrQaFixtureComments(),
-    commentCount: mapPrQaFixtureComments().length,
-    commentsTruncated: false,
-    reviewThreads: [{
-      id: 'qa-thread-1',
-      path: 'harmony/entry/src/main/ets/pages/ThreadFiles.ets',
-      line: 971,
-      side: 'RIGHT',
-      isResolved: false,
-      isOutdated: false,
-      comments: [{
-        id: 'qa-thread-c1',
-        author: { login: 'qiuz', avatarUrl: '', isBot: false },
-        body: 'Fixture inline note: open Files tab to review the stub patch.',
-        createdAt: entry.createdAt,
-      }],
-    }],
-    commits: [
-      { oid: 'fixtureheadsha0001', messageHeadline: 'fixture: deepen PR files path', committedDate: entry.createdAt, author: 'qiuz' },
-      { oid: 'fixtureheadsha0000', messageHeadline: 'fixture: seed QA PR', committedDate: entry.createdAt, author: 'qiuz' },
-    ],
-    changedFileEntries: [
-      {
-        path: 'harmony/entry/src/main/ets/pages/ThreadFiles.ets',
-        status: 'modified',
-        additions: 8,
-        deletions: 2,
-        patch: '@@ -960,6 +960,12 @@\n   private async openPreview(row: FilesRowView): Promise<void> {\n+    if (isMarkdownPreviewPath(row.path)) {\n+      await this.openMarkdownPreview(store, row.path, row.name);\n+      return;\n+    }\n     if (isVideoPreviewPath(row.path)) {\n',
-      },
-      {
-        path: 'docs/qa-fixture-notes.md',
-        status: 'added',
-        additions: 4,
-        deletions: 0,
-        patch: '@@ -0,0 +1,4 @@\n+# QA fixture notes\n+\n+Use Settings → Voice → QA PR fixture, then open PR #9001 → Files.\n',
-      },
-    ],
-  };
-}
-
-
 /** Maps git letter badges from parseUnifiedDiff onto the Files-tab status labels. */
 function diffChangeStatus(changeType: string): string {
   if (changeType === 'A') {
@@ -1804,12 +1596,6 @@ interface PullRequestDiffRequestBody {
   cursor?: string;
 }
 
-
-function isPrQaFixtureRef(ref: PullRequestRefInput): boolean {
-  return ref.projectId === PR_QA_FIXTURE_PROJECT &&
-    ref.repository === PR_QA_FIXTURE_REPO &&
-    ref.number === PR_QA_FIXTURE_NUMBER;
-}
 
 export class PullRequestsStore {
   private readonly client: RpcClient;
@@ -1940,10 +1726,7 @@ export class PullRequestsStore {
         return;
       }
       const page: PullRequestListPage = parsePullRequestListResult(raw);
-      let entries: PullRequestEntryView[] = page.entries;
-      if (isPrQaFixtureEnabled() && entries.length === 0) {
-        entries = [makePrQaFixtureEntry()];
-      }
+      const entries: PullRequestEntryView[] = page.entries;
       this.entries = entries;
       this.viewers = page.viewers;
       this.providers = page.providers;
@@ -1959,12 +1742,7 @@ export class PullRequestsStore {
         return;
       }
       this.loading = false;
-      if (isPrQaFixtureEnabled()) {
-        this.entries = [makePrQaFixtureEntry()];
-        this.errorMessage = '';
-      } else {
-        this.errorMessage = formatErrorMessage(caught as Object);
-      }
+      this.errorMessage = formatErrorMessage(caught as Object);
       this.emitChange();
     }
   }
@@ -2123,10 +1901,6 @@ export class PullRequestsStore {
    * detail usable with an empty conversation rather than failing the whole screen.
    */
   async loadDetail(ref: PullRequestRefInput): Promise<PullRequestDetailData> {
-    if (isPrQaFixtureRef(ref)) {
-      return makePrQaFixtureDetail(makePrQaFixtureEntry());
-    }
-
     const payload: PullRequestRefWire = buildPullRequestRefWire(ref);
     const detailPromise: Promise<object> = this.client.request(METHOD_PULL_REQUESTS_DETAIL, payload);
     const activityPromise: Promise<object | null> = this.loadActivity(payload);
@@ -2238,6 +2012,8 @@ export class PullRequestsStore {
         autoMergeMethod: detail.autoMergeMethod,
         workflowApprovalsRequired: detail.workflowApprovalsRequired,
         visibility: detail.visibility,
+        stackPosition: detail.stackPosition,
+        stackSize: detail.stackSize,
         reviewers: detail.reviewers,
         labels: detail.labels,
         checks: detail.checks,
@@ -2262,16 +2038,6 @@ export class PullRequestsStore {
     if (trimmed.length === 0) {
       throw new Error('Comment body is empty');
     }
-    if (isPrQaFixtureRef(ref)) {
-      appendPrQaFixtureComment({
-        id: `qa-comment-${Date.now()}`,
-        body: trimmed,
-        createdAt: new Date().toISOString(),
-        kind: 'issue',
-        reviewState: '',
-      });
-      return;
-    }
     const payload: PullRequestCommentWire = {
       projectId: ref.projectId,
       repository: ref.repository,
@@ -2291,19 +2057,6 @@ export class PullRequestsStore {
     body: string,
     expectedHeadSha: string = '',
   ): Promise<void> {
-    if (isPrQaFixtureRef(ref)) {
-      const stateLabel: string = verdict === 'approve' ? 'approved' :
-        (verdict === 'request-changes' ? 'changes_requested' : 'commented');
-      const summary: string = body.trim().length > 0 ? body.trim() : `QA review (${verdict})`;
-      appendPrQaFixtureComment({
-        id: `qa-review-${Date.now()}`,
-        body: summary,
-        createdAt: new Date().toISOString(),
-        kind: 'review',
-        reviewState: stateLabel,
-      });
-      return;
-    }
     const drafts: PullRequestReviewCommentDraftWire[] = [];
     const payload: PullRequestSubmitReviewWire = {
       projectId: ref.projectId,
@@ -2327,10 +2080,6 @@ export class PullRequestsStore {
     if (action.action.length === 0) {
       throw new Error('Pull request action is empty');
     }
-    if (isPrQaFixtureRef(ref)) {
-      // Device QA only: accept merge/update actions locally so the Merge sheet is clickable.
-      return;
-    }
     const payload: PullRequestActionWire = {
       projectId: ref.projectId,
       repository: ref.repository,
@@ -2352,6 +2101,35 @@ export class PullRequestsStore {
     await this.client.request(METHOD_PULL_REQUESTS_RUN_ACTION, payload);
   }
 
+  /**
+   * The stack a change request belongs to (`pullRequests.stack`, contracts rpc.ts:1393), or null when
+   * it is in none or the host cannot answer. iOS usePullRequestStack.ts:15-55.
+   */
+  async loadStack(ref: PullRequestRefInput): Promise<PullRequestStackDetailView | null> {
+    try {
+      const raw: object | null = await this.client.request(METHOD_PULL_REQUESTS_STACK, buildPullRequestRefWire(ref));
+      if (raw === null || raw === undefined) {
+        return null;
+      }
+      const wire: RawPullRequestStackDetail = raw as RawPullRequestStackDetail;
+      const layersRaw: RawPullRequestStackLayer[] = Array.isArray(wire.layers) ? wire.layers : [];
+      const layers: PullRequestStackLayerView[] = [];
+      for (let i: number = 0; i < layersRaw.length; i++) {
+        const layer: RawPullRequestStackLayer = layersRaw[i];
+        layers.push({
+          number: asNumber(layer.number),
+          title: asString(layer.title),
+          isDraft: layer.isDraft === true,
+          headBranch: asString(layer.headBranch),
+          state: asString(layer.state),
+        });
+      }
+      return { base: asString(wire.base), layers: layers };
+    } catch (_caught) {
+      return null;
+    }
+  }
+
   private async loadActivity(payload: PullRequestRefWire): Promise<object | null> {
     try {
       return await this.client.request(METHOD_PULL_REQUESTS_ACTIVITY, payload);
@@ -2365,4 +2143,30 @@ export class PullRequestsStore {
     this.requestGeneration++;
     this.changeHandlers = [];
   }
+}
+/** One layer of a pull request stack (contracts pullRequest.ts:562-577). */
+export interface PullRequestStackLayerView {
+  number: number;
+  title: string;
+  isDraft: boolean;
+  headBranch: string;
+  state: string;
+}
+
+export interface PullRequestStackDetailView {
+  base: string;
+  layers: PullRequestStackLayerView[];
+}
+
+interface RawPullRequestStackLayer {
+  number?: number;
+  title?: string;
+  isDraft?: boolean;
+  headBranch?: string;
+  state?: string;
+}
+
+interface RawPullRequestStackDetail {
+  base?: string;
+  layers?: RawPullRequestStackLayer[];
 }

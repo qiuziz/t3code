@@ -1,0 +1,22 @@
+{
+  "forms": [
+    {
+      "name": "T3Activity",
+      "description": "$string:module_desc",
+      "src": "./ets/widget/T3ActivityWidget.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 720,
+        "autoDesignWidth": true
+      },
+      "isDefault": true,
+      "colorMode": "auto",
+      "updateEnabled": true,
+      "updateDuration": 1,
+      "defaultDimension": "2*2",
+      "supportDimensions": [
+        "2*2"
+      ]
+    }
+  ]
+}

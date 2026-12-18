@@ -1,3 +1,12 @@
+import {
+  ProjectSourceInput, ProjectSourceResult, projectSourcePath, projectSourceProblem, projectSourceRemote,
+  projectSourceTitle, ProjectCloneStatusRow, ProjectCloneUpdate, projectCloneUpdateFor,
+} from '../pages/components/ProjectSourceModel';
+import {
+  GuestShareConnectWire, GuestShareResultWire, GuestShareReview, GuestShareSessionWire, GuestShareStateWire,
+  guestShareCanManage, guestShareReview, guestShareReviewState, guestShareTunnel, validateGuestInvite,
+} from '../pages/components/GuestShareModel';
+import { BackgroundWorkItem, BackgroundWorkWire, toBackgroundWork } from '../pages/components/BackgroundWorkModel';
 import { EnvironmentApi, ThreadHistoryItem, ThreadHistoryPage } from '../net/EnvironmentApi';
 import { RpcClient, RpcSubscription } from '../rpc/RpcClient';
 import { EMPTY_PAYLOAD } from '../rpc/RpcFrame';
@@ -10,8 +19,11 @@ import {
 } from '../model/Contracts';
 import { randomUuidV4 } from '../net/Crypto';
 import { formatErrorMessage } from '../model/ViewModels';
+import {
+  ThreadListProviderPresentation, ThreadListProviderVisual, buildThreadListProviderCatalog,
+  resolveThreadListProviderIdentity,
+} from '../model/ThreadProviderPresentation';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { notifyRunCompletedIfBackgrounded } from '../push/CompletionNotifier';
 
 const METHOD_SUBSCRIBE_SHELL: string = 'orchestration.subscribeShell';
 const METHOD_SUBSCRIBE_THREAD: string = 'orchestration.subscribeThread';
@@ -34,7 +46,10 @@ const HISTORY_HYDRATE_BATCH_SIZE: number = 8;
 export interface ThreadSummary {
   id: string;
   title: string;
+  createdAt?: string;
   updatedAt: string;
+  unsettledAt?: string;
+  latestUserAuthoredMessageAt?: string;
   status: string;
   projectId: string;
   projectTitle: string;
@@ -42,8 +57,11 @@ export interface ThreadSummary {
   environmentLabel: string;
   branch: string;
   worktreePath?: string;
-  /** The provider instance the thread runs on; empty when the shell named none. */
+  /** The running instance used by existing thread/routing code. */
   providerInstanceId: string;
+  providerListInstanceId?: string;
+  providerInstanceHistory?: string[];
+  providerPresentation?: ThreadListProviderPresentation;
   pinnedAt: string;
   settledOverride: string;
   settledAt: string;
@@ -56,6 +74,8 @@ export interface ThreadSummary {
   lastErrorClass: string;
   runtimeStatus: string;
   blockedOnThreadWait: boolean;
+  /** iOS shellRuntime parkAtIdle (models.ts:296-300): awaited background work / subagents hold completion. */
+  backgroundWorkHoldsCompletion?: boolean;
   activeRunId: string;
   latestRunId: string;
   latestRunStatus: string;
@@ -68,6 +88,31 @@ export interface ThreadSummary {
   pendingGuestMessageCount: number;
   interactionMode: string;
   hasActionableProposedPlan: boolean;
+  /** Thread pull request links from the shell (contracts orchestrationV2.ts:592-594), for the list PR badge. */
+  pullRequestsJson?: string;
+}
+
+export interface ThreadPullRequestLinkView {
+  host: string;
+  repository: string;
+  number: number;
+  url: string;
+  source: string;
+  state: string;
+  isDraft: boolean;
+  title: string;
+  projectId: string;
+  hasStack: boolean;
+  /** Native stack id (link.stack.id), '' when none. */
+  stackId: string;
+  /** Base-to-top native layer order; absent on caches from older Harmony builds. */
+  stackLayerNumbers?: number[];
+  headBranch: string;
+  baseBranch: string;
+  linkedAt: string;
+  updatedAt: string;
+  landedAt: string;
+  hasSnapshot: boolean;
 }
 
 export interface ProjectScriptSummary {
@@ -85,6 +130,8 @@ export interface ProjectSummary {
   title: string;
   workspaceRoot: string;
   scripts: ProjectScriptSummary[];
+  /** Source-control provider reported by the owning shell. */
+  repositoryProvider?: string;
 }
 
 export interface ProviderOptionSelection {
@@ -102,6 +149,24 @@ export interface ModelSelection {
   options?: ProviderOptionSelection[];
 }
 
+export interface ModelOptionChoice {
+  id: string;
+  label: string;
+  description?: string;
+  isDefault?: boolean;
+}
+
+export interface ModelOptionDescriptor {
+  id: string;
+  label: string;
+  description?: string;
+  type: string;
+  options?: ModelOptionChoice[];
+  defaultValue?: string | boolean;
+  currentValue?: string | boolean;
+  promptInjectedValues?: string[];
+}
+
 /**
  * A pickable model. Carries both the short contract used by the new-task flow
  * and the providerKey/driver fields the thread composer groups by.
@@ -114,12 +179,17 @@ export interface ModelOption {
   providerKey: string;
   providerLabel: string;
   providerDriver: string;
+  providerIconUrl?: string;
   selection: ModelSelection;
   isDefault: boolean;
   isLegacy: boolean;
   unavailable: boolean;
   isUnavailable: boolean;
   isFavorite?: boolean;
+  isHidden?: boolean;
+  canHide?: boolean;
+  supportedRuntimeModes?: string[];
+  optionDescriptors?: ModelOptionDescriptor[];
 }
 
 /** Slash panel row sourced from server.getConfig providers (commands + skills). */
@@ -184,6 +254,24 @@ export interface ThreadMessage {
   subagentTitle?: string;
   /** Subagent status label. */
   subagentStatus?: string;
+  /** Subagent stable id when itemType is subagent. */
+  subagentId?: string;
+  /** Provider turn of a subagent item; iOS groups subagents per provider turn. */
+  providerTurnId?: string;
+  /** Subagent provider driver (claudeAgent, codex, gemini, pi, cursor). */
+  subagentDriver?: string;
+  /** Subagent model display label or slug. */
+  subagentModel?: string;
+  /** Subagent reasoning effort label. */
+  subagentEffort?: string;
+  /** Subagent progress/result detail preview. */
+  subagentDetail?: string;
+  /** Subagent ISO start timestamp. */
+  subagentStartedAt?: string;
+  /** Subagent ISO completion timestamp. */
+  subagentCompletedAt?: string;
+  /** Remote linked machine label when running on a linked environment. */
+  subagentRunsOn?: string;
   /** Official turn-item type for a work row (`command_execution`, `dynamic_tool`, ...). */
   itemType?: string;
   /** The thread the turn item belongs to; inherited rows read from their source thread. */
@@ -207,6 +295,36 @@ export interface ThreadMessage {
   deletions?: number;
   /** The message's ChatAttachment rows, as the wire sent them; absent on older rows. */
   attachments?: ThreadAttachment[];
+  /** assistant_message phase (`commentary` | `final_answer`), when the wire sent one. */
+  phase?: string;
+  /** assistant_message delivery; `async` marks a mid-turn message that is not the turn's answer. */
+  delivery?: string;
+  /** user_message context.records, as the wire sent them (composer quotes and mentions). */
+  contextRecords?: object[];
+  /** user_input_request carried a questionAnswer: iOS shows it as a standalone row (threadFeed.ts:1245-1249). */
+  questionAnswered?: boolean;
+  /** questionAnswer.requestId; iOS hides the matching "async-answer:" prompt (threadFeed.ts:3016-3021, 3078-3081). */
+  answerRequestId?: string;
+  /** iOS getQuestionAnswerPreview, shown after the row title (thread-work-log.tsx:1271-1276, 1408-1417). */
+  answerPreview?: string;
+  /** approval_request.requestKind; a permission approval shows a lock (threadFeed.ts:617-618). */
+  requestKind?: string;
+  /** user_message.inputIntent (contracts orchestrationV2.ts:2136): steer / promoted_queued_to_steer / ... */
+  inputIntent?: string;
+  /** user_message item status "pending": iOS badges a steer "waiting to be read" (ThreadFeed.tsx:2518-2523). */
+  steerUnread?: boolean;
+  /** secret/feedback/handoff/link request status (contracts orchestrationV2.ts:2026-2117). */
+  requestStatus?: string;
+  /** secret label, handoff acceptedLabel, link linkedLabel. */
+  requestLabel?: string;
+  requestReason?: string;
+  requestUrl?: string;
+  requestAccess?: string;
+  requestFailure?: string;
+  /** notification.source.kind (`subagent`, `command`, ...). */
+  notificationSource?: string;
+  /** Child thread a subagent notification opens. */
+  notificationChildThreadId?: string;
 }
 
 /** `packages/contracts` ChatAttachment, as the feed needs it. */
@@ -314,6 +432,13 @@ interface SubscribeShellPayload {
   omitIdleSubagents: boolean;
   omitOlderSettled: boolean;
   afterSequence: number;
+  httpSnapshotFallback?: boolean;
+}
+
+interface CarriedOlderHistory {
+  rows: ThreadMessage[];
+  cursor: string | null;
+  hasMore: boolean;
 }
 
 interface SubscribeThreadPayload {
@@ -462,13 +587,21 @@ interface RawThreadLineage {
   workflowStep?: boolean;
 }
 
+interface RawShellListSelection {
+  instanceId?: string;
+}
+
 interface RawShellThread {
   id?: string;
   title?: string;
+  createdAt?: string;
   updatedAt?: string;
+  unsettledAt?: string | null;
+  latestUserAuthoredMessageAt?: string | null;
   status?: string;
   projectId?: string;
   providerInstanceId?: string;
+  providerInstanceHistory?: string[];
   modelSelection?: object;
   runtimeMode?: string;
   interactionMode?: string;
@@ -495,7 +628,49 @@ interface RawShellThread {
   latestRunCompletedAt?: string | null;
   pendingRuntimeRequest?: RawPendingRuntimeRequest | null;
   pendingGuestMessageCount?: number;
+  pendingBackgroundTasks?: BackgroundWorkWire[];
   hasActionableProposedPlan?: boolean;
+  pullRequests?: RawThreadPullRequestLink[];
+  linkedPullRequest?: RawThreadLinkedPullRequest | null;
+  branchPullRequest?: RawThreadLinkedPullRequest | null;
+}
+
+interface RawThreadLinkedPullRequest {
+  projectId?: string;
+  repository?: string;
+  number?: number;
+  url?: string;
+}
+
+interface RawThreadPullRequestSnapshot {
+  state?: string;
+  isDraft?: boolean;
+  title?: string;
+  headBranch?: string;
+  baseBranch?: string;
+  updatedAt?: string;
+  mergedAt?: string | null;
+  closedAt?: string | null;
+}
+
+interface RawThreadPullRequestLink {
+  host?: string;
+  repository?: string;
+  number?: number;
+  url?: string;
+  source?: string;
+  snapshot?: RawThreadPullRequestSnapshot | null;
+  stack?: RawThreadPullRequestStack | null;
+  linkedAt?: string;
+}
+
+interface RawThreadPullRequestStackLayer {
+  number?: number;
+}
+
+interface RawThreadPullRequestStack {
+  id?: string;
+  layers?: RawThreadPullRequestStackLayer[];
 }
 
 interface RawPendingRuntimeRequest {
@@ -513,7 +688,12 @@ interface RawProjectScript {
   runOnSettle?: boolean;
 }
 
+interface RawProjectRepositoryIdentity {
+  provider?: string;
+}
+
 interface RawShellProject {
+  repositoryIdentity?: RawProjectRepositoryIdentity | null;
   id?: string;
   title?: string;
   workspaceRoot?: string;
@@ -584,10 +764,38 @@ interface RawProviderThreadNativeMetadata {
   modelSelection?: object | null;
 }
 
+interface RawProviderContextUsage {
+  usedTokens?: number;
+  maxTokens?: number;
+}
+
 interface RawProviderThread {
   id?: string;
   providerInstanceId?: string;
   nativeMetadata?: RawProviderThreadNativeMetadata | null;
+  contextUsage?: RawProviderContextUsage | null;
+}
+
+interface RawProviderOptionChoice {
+  id?: string;
+  label?: string;
+  description?: string;
+  isDefault?: boolean;
+}
+
+interface RawProviderOptionDescriptor {
+  id?: string;
+  label?: string;
+  description?: string;
+  type?: string;
+  options?: RawProviderOptionChoice[];
+  defaultValue?: string | boolean;
+  currentValue?: string | boolean;
+  promptInjectedValues?: string[];
+}
+
+interface RawModelCapabilities {
+  optionDescriptors?: RawProviderOptionDescriptor[];
 }
 
 interface RawProviderModelEntry {
@@ -597,6 +805,7 @@ interface RawProviderModelEntry {
   isCustom?: boolean;
   isDefault?: boolean;
   isLegacy?: boolean;
+  capabilities?: RawModelCapabilities;
 }
 
 interface RawProviderAuthEntry {
@@ -608,6 +817,7 @@ interface RawProviderSkillEntry {
   description?: string;
   shortDescription?: string;
   displayName?: string;
+  iconUrl?: string;
   path?: string;
   enabled?: boolean;
   userInvocable?: boolean;
@@ -618,17 +828,32 @@ interface RawProviderSlashCommandEntry {
   description?: string;
 }
 
+interface ProviderWorkspaceRefreshInput {
+  instanceId: string;
+  cwd: string;
+}
+
+interface RawProviderWorkspaceSnapshot {
+  cwd: string;
+  skills?: RawProviderSkillEntry[];
+  slashCommands?: RawProviderSlashCommandEntry[];
+}
+
 interface RawProviderEntry {
   instanceId?: string;
   driver?: string;
   displayName?: string;
+  iconUrl?: string;
+  accentColor?: string;
   enabled?: boolean;
   installed?: boolean;
   availability?: string;
   auth?: RawProviderAuthEntry;
   models?: RawProviderModelEntry[];
+  workspaceSnapshots?: RawProviderWorkspaceSnapshot[];
   skills?: RawProviderSkillEntry[];
   slashCommands?: RawProviderSlashCommandEntry[];
+  supportedRuntimeModes?: string[];
 }
 
 interface RawProviderInstanceEntry {
@@ -666,7 +891,29 @@ interface UpdateSettingsRpcPayload {
   patch: ModelFavoriteSettingsPatch;
 }
 
+interface ModelHiddenToggleEntry {
+  provider: string;
+  model: string;
+  hidden: boolean;
+}
+
+interface ModelHiddenSettingsPatch {
+  setModelsHidden: ModelHiddenToggleEntry[];
+}
+
+interface UpdateHiddenSettingsRpcPayload {
+  patch: ModelHiddenSettingsPatch;
+}
+
+interface SnoozePresetSettingWire {
+  kind?: string;
+  minutes?: number;
+  day?: string;
+  time?: string;
+}
+
 interface RawServerSettingsEntry {
+  environmentIcon?: string | null;
   providerInstances?: Record<string, RawProviderInstanceEntry>;
   projectSettingsOverrides?: Record<string, RawProjectOverrideEntry>;
   // Null means "never configured"; defaults fill missing keys, not null.
@@ -678,6 +925,7 @@ interface RawServerSettingsEntry {
   defaultProjectScripts?: RawProjectScript[];
   projectScriptOverrides?: Record<string, RawProjectScript[] | null>;
   projectSettingsFolded?: boolean;
+  snoozePresets?: SnoozePresetSettingWire[];
 }
 
 interface RawServerConfigEntry {
@@ -686,10 +934,16 @@ interface RawServerConfigEntry {
   environment?: RawStopEnvironment;
 }
 
+interface RawEnvironmentPlatform {
+  os?: string;
+  arch?: string;
+  machine?: string;
+}
+
 interface RawStopEnvironment {
   label?: string;
   serverVersion?: string;
-  platform?: string;
+  platform?: RawEnvironmentPlatform;
   capabilities?: RawStopCapabilities;
 }
 
@@ -697,6 +951,7 @@ interface RawStopCapabilities {
   threadStop?: boolean;
   freshContext?: boolean;
   sideChats?: boolean;
+  triage?: boolean;
 }
 
 interface RawShellStreamItem {
@@ -730,6 +985,7 @@ interface RawConversationMessage {
   scheduledTaskId?: string;
   senderThreadId?: string;
   freshContext?: boolean;
+  context?: Object;
 }
 
 /** `packages/contracts` ChatAttachment, as the wire carries it. */
@@ -746,12 +1002,27 @@ interface RawFailureInfo {
 }
 
 interface RawTurnItem {
+  providerTurnId?: string;
   createdBy?: string;
   creationSource?: string;
   scheduledTaskId?: string;
   senderThreadId?: string;
   freshContext?: boolean;
+  phase?: string;
+  delivery?: string;
+  context?: Object;
+  summary?: string;
+  detail?: string;
+  source?: Object;
   childThreadId?: string;
+  subagentId?: string;
+  driver?: string;
+  providerInstanceId?: string;
+  model?: string | null;
+  modelSelection?: RawSubagentModelSelection | null;
+  progress?: string | null;
+  result?: string | null;
+  remoteChild?: RawSubagentRemoteChild | null;
   id?: string;
   threadId?: string;
   type?: string;
@@ -789,6 +1060,8 @@ interface RawTurnItem {
   appName?: string;
   options?: RawApprovalOption[];
   questions?: RawUserInputQuestion[];
+  /** user_input_request answer (UserInputAttachmentAnswerPayload), contracts orchestrationV2.ts:2183. */
+  questionAnswer?: RawQuestionAnswer;
   responseMode?: string;
   nodeId?: string | null;
   attachments?: object[];
@@ -857,6 +1130,28 @@ interface RawUserInputQuestion {
   required?: boolean;
 }
 
+/** contracts providerPolicy.ts:103-108 UserInputAttachmentAnswerPayload. */
+/** contracts orchestrationV2.ts:2026-2117: the request fields a settled card shows. */
+interface RawRequestItem {
+  label?: string;
+  reason?: string;
+  url?: string;
+  secretStatus?: string;
+  feedbackStatus?: string;
+  handoffStatus?: string;
+  linkStatus?: string;
+  acceptedLabel?: string;
+  linkedLabel?: string;
+  linkedAccess?: string;
+  failure?: string | object;
+}
+
+interface RawQuestionAnswer {
+  requestId?: string;
+  questionTextById?: Record<string, string>;
+  answers?: Record<string, Object>;
+}
+
 interface RawUserInputOption {
   label?: string;
   description?: string;
@@ -908,6 +1203,7 @@ interface RawRequestTurnItem {
 
 interface RawAppThread {
   id?: string;
+  guestShare?: GuestShareStateWire | null;
   title?: string;
   status?: string;
   worktreePath?: string | null;
@@ -918,8 +1214,40 @@ interface RawAppThread {
   activeProviderThreadId?: string | null;
 }
 
+interface RawSubagentRemoteChild {
+  environmentId?: string;
+  threadId?: string;
+  label?: string;
+}
+
+interface RawSubagentModelSelection {
+  model?: string;
+  reasoningEffort?: string;
+  effort?: string;
+}
+
+interface RawSubagent {
+  id?: string;
+  threadId?: string;
+  childThreadId?: string | null;
+  runId?: string | null;
+  title?: string | null;
+  prompt?: string;
+  status?: string;
+  driver?: string;
+  model?: string | null;
+  modelSelection?: RawSubagentModelSelection | null;
+  progress?: string | null;
+  result?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  updatedAt?: string;
+  remoteChild?: RawSubagentRemoteChild | null;
+}
+
 interface RawThreadProjection {
   thread?: RawAppThread;
+  subagents?: RawSubagent[];
   messages?: RawConversationMessage[];
   visibleTurnItems?: RawProjectedTurnItem[];
   turnItems?: RawTurnItem[];
@@ -1034,6 +1362,98 @@ function safeInt(value: number | null | undefined): number {
   return typeof value === 'number' ? value : 0;
 }
 
+/** iOS backgroundWorkHoldsCompletion (orchestrationV2PendingBackgroundWork.ts:102-127). */
+function backgroundTasksHoldCompletion(tasks: BackgroundWorkWire[] | undefined): boolean {
+  if (!Array.isArray(tasks)) {
+    return false;
+  }
+  return tasks.some((task: BackgroundWorkWire): boolean =>
+    task.awaited === true || task.kind === 'subagent' || task.kind === 'background_task');
+}
+
+function threadPullRequestStackLayerNumbers(stack: RawThreadPullRequestStack | null | undefined): number[] {
+  const layers: RawThreadPullRequestStackLayer[] | undefined = stack?.layers;
+  const numbers: number[] = [];
+  if (Array.isArray(layers)) {
+    for (let i: number = 0; i < layers.length; i++) {
+      const n: number | undefined = layers[i]?.number;
+      if (typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && numbers.indexOf(n) < 0) {
+        numbers.push(n);
+      }
+    }
+  }
+  return numbers;
+}
+
+/**
+ * iOS threadPullRequestsOf (source-control-core threadPullRequests.ts:400-418): the links array, or the
+ * legacy single linkedPullRequest. branchPullRequest stands in when no link is visible
+ * (mobile thread-pr-presentation.ts:353-368).
+ */
+function threadPullRequestsJson(raw: RawShellThread): string {
+  const out: ThreadPullRequestLinkView[] = [];
+  const links: RawThreadPullRequestLink[] | undefined = raw.pullRequests;
+  if (links !== undefined) {
+    for (let i: number = 0; i < links.length; i++) {
+      const link: RawThreadPullRequestLink = links[i];
+      const snap: RawThreadPullRequestSnapshot | null | undefined = link.snapshot;
+      out.push({
+        host: safeString(link.host),
+        repository: safeString(link.repository),
+        number: typeof link.number === 'number' ? link.number : 0,
+        url: safeString(link.url),
+        source: safeString(link.source),
+        state: snap !== null && snap !== undefined ? safeString(snap.state) : '',
+        isDraft: snap !== null && snap !== undefined && snap.isDraft === true,
+        title: snap !== null && snap !== undefined ? safeString(snap.title) : '',
+        projectId: '',
+        hasStack: link.stack !== undefined && link.stack !== null,
+        stackId: link.stack !== undefined && link.stack !== null ? safeString(link.stack.id) : '',
+        stackLayerNumbers: threadPullRequestStackLayerNumbers(link.stack),
+        headBranch: snap !== null && snap !== undefined ? safeString(snap.headBranch) : '',
+        baseBranch: snap !== null && snap !== undefined ? safeString(snap.baseBranch) : '',
+        linkedAt: safeString(link.linkedAt),
+        updatedAt: snap !== null && snap !== undefined ? safeString(snap.updatedAt) : '',
+        landedAt: snap !== null && snap !== undefined
+          ? (safeString(snap.mergedAt).length > 0 ? safeString(snap.mergedAt) : safeString(snap.closedAt)) : '',
+        hasSnapshot: snap !== null && snap !== undefined,
+      });
+    }
+  } else if (raw.linkedPullRequest !== undefined && raw.linkedPullRequest !== null) {
+    const legacy: RawThreadLinkedPullRequest = raw.linkedPullRequest;
+    out.push({
+      host: '', repository: safeString(legacy.repository), number: typeof legacy.number === 'number' ? legacy.number : 0,
+      url: safeString(legacy.url), source: 'manual', state: '', isDraft: false, title: '',
+      projectId: safeString(legacy.projectId), hasStack: false,
+      stackId: '', headBranch: '', baseBranch: '', linkedAt: '', updatedAt: '', landedAt: '', hasSnapshot: false,
+    });
+  }
+  let visible: number = 0;
+  for (let i: number = 0; i < out.length; i++) {
+    if (out[i].source !== 'stack-dismissed') {
+      visible++;
+    }
+  }
+  const branch: RawThreadLinkedPullRequest | null | undefined = raw.branchPullRequest;
+  if (visible === 0 && branch !== undefined && branch !== null) {
+    let dismissed: boolean = false;
+    for (let i: number = 0; i < out.length; i++) {
+      if (out[i].source === 'stack-dismissed' && out[i].url === safeString(branch.url)) {
+        dismissed = true;
+      }
+    }
+    if (!dismissed) {
+      out.push({
+        host: '', repository: safeString(branch.repository), number: typeof branch.number === 'number' ? branch.number : 0,
+        url: safeString(branch.url), source: 'branch', state: '', isDraft: false, title: '',
+        projectId: safeString(branch.projectId), hasStack: false,
+        stackId: '', headBranch: '', baseBranch: '', linkedAt: '', updatedAt: '', landedAt: '', hasSnapshot: false,
+      });
+    }
+  }
+  return out.length > 0 ? JSON.stringify(out) : '';
+}
+
 function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShellProject>): ThreadSummary | null {
   if (typeof raw.id !== 'string' || raw.id.length === 0) {
     return null;
@@ -1048,11 +1468,19 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
   const latestRunId: string = safeString(raw.latestRunId);
   const interactionMode: string = safeString(raw.interactionMode);
   // Mirrors shellRuntime: a thread that never ran has no runtime to badge on.
-  const runtimeStatus: string =
-    latestRunId.length > 0 ? safeString(raw.activityRunStatus ?? raw.status) : '';
+  const holdsCompletion: boolean = status !== 'failed' && backgroundTasksHoldCompletion(raw.pendingBackgroundTasks);
+  const runtimeStatus: string = holdsCompletion ? 'idle'
+    : (latestRunId.length > 0 ? safeString(raw.activityRunStatus ?? raw.status) : '');
   const latestRunStatus: string = latestRunId.length > 0
     ? (status === 'idle' ? 'completed' : status)
     : '';
+  const selection: RawShellListSelection | undefined = raw.modelSelection as RawShellListSelection | undefined;
+  const shellInstanceId: string = safeString(raw.providerInstanceId);
+  const selectedInstanceId: string = safeString(selection?.instanceId);
+  // iOS: runtime?.providerInstanceId ?? modelSelection.instanceId. Older shells may omit selection.
+  const providerListInstanceId: string = (latestRunId.length > 0 || holdsCompletion) && shellInstanceId.length > 0
+    ? shellInstanceId
+    : (selectedInstanceId.length > 0 ? selectedInstanceId : shellInstanceId);
   const requestKind: string = raw.pendingRuntimeRequest !== null && raw.pendingRuntimeRequest !== undefined
     ? safeString(raw.pendingRuntimeRequest.kind)
     : '';
@@ -1062,7 +1490,10 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
   return {
     id: raw.id,
     title: title,
+    createdAt: safeString(raw.createdAt),
     updatedAt: updatedAt,
+    unsettledAt: safeString(raw.unsettledAt),
+    latestUserAuthoredMessageAt: safeString(raw.latestUserAuthoredMessageAt),
     status: status,
     projectId: projectId,
     projectTitle: project !== undefined ? safeString(project.title) : '',
@@ -1070,7 +1501,9 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
     environmentLabel: project !== undefined ? safeString(project.environmentLabel) : '',
     branch: safeString(raw.branch),
     worktreePath: safeString(raw.worktreePath),
-    providerInstanceId: safeString(raw.providerInstanceId),
+    providerInstanceId: shellInstanceId,
+    providerListInstanceId: providerListInstanceId,
+    providerInstanceHistory: raw.providerInstanceHistory,
     pinnedAt: safeString(raw.pinnedAt),
     settledOverride: safeString(raw.settledOverride),
     settledAt: safeString(raw.settledAt),
@@ -1083,6 +1516,8 @@ function toThreadSummary(raw: RawShellThread, projectsById: Map<string, RawShell
     lastErrorClass: safeString(raw.lastErrorClass),
     runtimeStatus: runtimeStatus,
     blockedOnThreadWait: safeBool(raw.blockedOnThreadWait),
+    pullRequestsJson: threadPullRequestsJson(raw),
+    backgroundWorkHoldsCompletion: holdsCompletion,
     activeRunId: safeString(raw.activeRunId),
     latestRunId: latestRunId,
     latestRunStatus: latestRunStatus,
@@ -1155,6 +1590,10 @@ function applyMessageAttribution(target: ThreadMessage, raw: Object): void {
   const senderThreadId: string = readOptionalStringField(raw, 'senderThreadId');
   if (senderThreadId.length > 0) {
     target.senderThreadId = senderThreadId;
+  }
+  const inputIntent: string = readOptionalStringField(raw, 'inputIntent');
+  if (inputIntent.length > 0) {
+    target.inputIntent = inputIntent;
   }
   const asTurn: RawTurnItem = raw as RawTurnItem;
   const asMessage: RawConversationMessage = raw as RawConversationMessage;
@@ -1283,24 +1722,6 @@ const INTERRUPTIBLE_RUN_STATUSES: string[] = ['preparing', 'starting', 'running'
 function isWorkingRunStatus(status: string): boolean {
   return WORKING_RUN_STATUSES.indexOf(status) >= 0;
 }
-
-/** List-row working states used for background completion alerts. */
-const COMPLETION_WORKING_STATUSES: string[] = ['preparing', 'queued', 'starting', 'running', 'waiting'];
-
-function threadSummaryLooksWorking(summary: ThreadSummary): boolean {
-  if (COMPLETION_WORKING_STATUSES.indexOf(summary.runtimeStatus) >= 0) {
-    return true;
-  }
-  if (COMPLETION_WORKING_STATUSES.indexOf(summary.latestRunStatus) >= 0) {
-    return true;
-  }
-  if (COMPLETION_WORKING_STATUSES.indexOf(summary.status) >= 0) {
-    return true;
-  }
-  return false;
-}
-
-
 
 /** The run a Stop may target; a queued seat never is one, and neither is a waiting run. */
 function isInterruptibleRunStatus(status: string): boolean {
@@ -1455,6 +1876,209 @@ function detailErrorOutcome(message: string): ThreadTurnItemDetailOutcome {
   return outcome;
 }
 
+
+/** user_message.context.records, kept only when the wire sent a list. */
+function readContextRecords(context: Object | undefined): object[] {
+  const record: Record<string, Object> | undefined = asRecord(context);
+  if (record === undefined) {
+    return [];
+  }
+  const records: Object | undefined = record['records'];
+  if (records === undefined || !Array.isArray(records)) {
+    return [];
+  }
+  return records as object[];
+}
+
+function asRecord(value: Object | undefined): Record<string, Object> | undefined {
+  if (value === undefined || value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  return value as Record<string, Object>;
+}
+
+/** shared resolveT3McpToolId reduced to one tool, plus OpenCode's execute code mode. */
+function isT3ToolName(toolName: string, tool: string): boolean {
+  if (toolName === 'execute') {
+    return true;
+  }
+  const label: string = toolName.replace(/\s+(?:complete|completed)\s*$/i, '').trim().toLowerCase();
+  if (label === tool) {
+    return true;
+  }
+  const mcp: RegExpExecArray | null = /^mcp__(.+?)__(.+)$/.exec(label);
+  if (mcp !== null) {
+    const server: string = mcp[1];
+    return (server === 't3-code' || server === 't3_code' || server === 't3code') && mcp[2] === tool;
+  }
+  const ns: RegExpExecArray | null = /^(?:t3[-_]code[-_]direct|t3-code|t3_code|t3code)(?:[.:/]|\s*·\s*)(.+)$/.exec(label);
+  return ns !== null && ns[1] === tool;
+}
+
+interface ToolResultRead {
+  found: boolean;
+  failed: boolean;
+  data?: Object;
+}
+
+/** Unwraps the MCP result envelope the way shared readResult does. */
+function readToolResultData(value: Object | undefined, depth: number): ToolResultRead {
+  const miss: ToolResultRead = { found: false, failed: false };
+  if (depth > 4 || value === undefined || value === null) {
+    return miss;
+  }
+  if (typeof value === 'string') {
+    try {
+      return readToolResultData(JSON.parse(value) as Object, depth + 1);
+    } catch (_caught) {
+      return miss;
+    }
+  }
+  if (Array.isArray(value)) {
+    let found: boolean = false;
+    let failed: boolean = false;
+    let data: Object | undefined = undefined;
+    const blocks: Object[] = value as Object[];
+    for (let i: number = 0; i < blocks.length; i++) {
+      const block: Record<string, Object> | undefined = asRecord(blocks[i]);
+      let text: Object | undefined = block !== undefined ? block['text'] : undefined;
+      const textRecord: Record<string, Object> | undefined = asRecord(text);
+      if (textRecord !== undefined && textRecord['text'] !== undefined) {
+        text = textRecord['text'];
+      }
+      const nested: ToolResultRead = readToolResultData(text, depth + 1);
+      if (!found && nested.found) {
+        found = true;
+        data = nested.data;
+      }
+      failed = failed || nested.failed;
+    }
+    const result: ToolResultRead = { found: found, failed: failed };
+    if (data !== undefined) {
+      result.data = data;
+    }
+    return result;
+  }
+  const record: Record<string, Object> | undefined = asRecord(value);
+  if (record === undefined) {
+    return miss;
+  }
+  const err: Object | undefined = record['error'];
+  const failed: boolean = record['isError'] === true || record['is_error'] === true ||
+    record['_tag'] === 'OrchestratorMcpFailure' || (err !== undefined && err !== null);
+  let content: Object | undefined = record['structuredContent'];
+  if (content === undefined) {
+    content = record['content'];
+  }
+  if (content === undefined && typeof record['output'] === 'string') {
+    const out: string = record['output'] as string;
+    const marker: number = out.indexOf('\nCommand output:\n');
+    if (marker >= 0) {
+      content = out.substring(marker + '\nCommand output:\n'.length);
+    }
+  }
+  if (content !== undefined) {
+    const nested: ToolResultRead = readToolResultData(content, depth + 1);
+    const result: ToolResultRead = { found: nested.found, failed: failed || nested.failed };
+    if (nested.data !== undefined) {
+      result.data = nested.data;
+    }
+    return result;
+  }
+  return { found: true, failed: failed, data: value };
+}
+
+/** shared sentMessageFromToolItem: the text a completed send_to_user showed the user. */
+function sentMessageFromTool(toolName: string, output: Object | undefined): string {
+  if (!isT3ToolName(toolName, 'send_to_user')) {
+    return '';
+  }
+  const read: ToolResultRead = readToolResultData(output, 0);
+  if (read.failed || !read.found) {
+    return '';
+  }
+  const data: Record<string, Object> | undefined = asRecord(read.data);
+  const sent: Object | undefined = data !== undefined ? data['sentMessage'] : undefined;
+  if (typeof sent !== 'string' || sent.trim().length === 0 || sent.length > 4000) {
+    return '';
+  }
+  return sent;
+}
+
+/**
+ * iOS getQuestionAnswerText / QuestionAnswerHistory (client-runtime work-log/userInput.ts:22-40):
+ * each question with its answer; an option value shows as its label.
+ */
+function questionAnswerText(value: Object | undefined, question: RawUserInputQuestion | undefined): string {
+  if (value === undefined || value === null) {
+    return '';
+  }
+  if (typeof value === 'string') {
+    const options: RawUserInputOption[] = question !== undefined && question.options !== undefined ? question.options : [];
+    for (let i: number = 0; i < options.length; i++) {
+      if (options[i].value === value && typeof options[i].label === 'string') {
+        return options[i].label as string;
+      }
+    }
+    return value as string;
+  }
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    const list: Object[] = value as Object[];
+    for (let i: number = 0; i < list.length; i++) {
+      const text: string = questionAnswerText(list[i], question);
+      if (text.length > 0) {
+        parts.push(text);
+      }
+    }
+    return parts.join(', ');
+  }
+  const nested: Record<string, Object> = value as Record<string, Object>;
+  return questionAnswerText(nested['answers'], question);
+}
+
+/** iOS getQuestionAnswerPreview (client-runtime work-log/userInput.ts:49-72), answers part. */
+function questionAnswerPreview(rawItem: RawTurnItem): string {
+  const answer: RawQuestionAnswer | undefined = rawItem.questionAnswer;
+  const answers: Record<string, Object> | undefined = answer !== undefined ? answer.answers : undefined;
+  if (answers === undefined) {
+    return '';
+  }
+  const questions: RawUserInputQuestion[] = rawItem.questions !== undefined ? rawItem.questions : [];
+  const parts: string[] = [];
+  const keys: string[] = Object.keys(answers);
+  for (let i: number = 0; i < keys.length; i++) {
+    let question: RawUserInputQuestion | undefined = undefined;
+    for (let q: number = 0; q < questions.length; q++) {
+      if (questions[q].id === keys[i]) {
+        question = questions[q];
+      }
+    }
+    const text: string = questionAnswerText(answers[keys[i]], question);
+    if (text.length > 0) {
+      parts.push(text);
+    }
+  }
+  return parts.join(' · ').replace(/\s+/g, ' ').trim();
+}
+
+function questionAnswerDetail(rawItem: RawTurnItem): string {
+  const answer: RawQuestionAnswer | undefined = rawItem.questionAnswer;
+  const questions: RawUserInputQuestion[] = rawItem.questions !== undefined ? rawItem.questions : [];
+  const lines: string[] = [];
+  for (let i: number = 0; i < questions.length; i++) {
+    const q: RawUserInputQuestion = questions[i];
+    const id: string = typeof q.id === 'string' ? q.id : '';
+    const text: string = typeof q.question === 'string' ? q.question : '';
+    const answers: Record<string, Object> | undefined = answer !== undefined ? answer.answers : undefined;
+    const reply: string = answers !== undefined && id.length > 0 ? questionAnswerText(answers[id], q) : '';
+    if (text.length > 0) {
+      lines.push(reply.length > 0 ? text + '\n' + reply : text);
+    }
+  }
+  return lines.join('\n\n');
+}
+
 function createWorkMessage(
   rawItem: RawTurnItem,
   itemType: string,
@@ -1528,10 +2152,17 @@ function extractTurnItemAsMessage(
     if (rawItem.freshContext === true) {
       message.freshContext = true;
     }
+    if (rawItem.status === 'pending') {
+      message.steerUnread = true;
+    }
     applyMessageAttribution(message, rawItem);
     const attachments: ThreadAttachment[] = toThreadAttachments(rawItem.attachments);
     if (attachments.length > 0) {
       message.attachments = attachments;
+    }
+    const contextRecords: object[] = readContextRecords(rawItem.context);
+    if (contextRecords.length > 0) {
+      message.contextRecords = contextRecords;
     }
     return message;
   }
@@ -1557,6 +2188,17 @@ function extractTurnItemAsMessage(
     if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
       message.runId = rawItem.runId;
     }
+    if (typeof rawItem.phase === 'string' && rawItem.phase.length > 0) {
+      message.phase = rawItem.phase;
+    }
+    if (typeof rawItem.delivery === 'string' && rawItem.delivery.length > 0) {
+      message.delivery = rawItem.delivery;
+    }
+    // contracts orchestrationV2.ts:2153; iOS MessageAttachmentList (ThreadFeed.tsx:2870-2875).
+    const assistantAttachments: ThreadAttachment[] = toThreadAttachments(rawItem.attachments);
+    if (assistantAttachments.length > 0) {
+      message.attachments = assistantAttachments;
+    }
     return message;
   }
   if (itemType === 'proposed_plan') {
@@ -1565,14 +2207,20 @@ function extractTurnItemAsMessage(
     if (id.length === 0 || markdown.length === 0) {
       return null;
     }
-    return {
+    // iOS: a prominent row rendered as ProposedPlanCard (threadFeed.ts:518-528; thread-work-log.tsx:547-557).
+    const plan: ThreadMessage = {
       id: id,
       role: 'assistant',
       text: markdown,
       createdAt: createdAt,
       updatedAt: updatedAt,
       pending: rawItem.streaming === true,
+      itemType: 'proposed_plan',
     };
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      plan.runId = rawItem.runId;
+    }
+    return plan;
   }
   if (itemType === 'error') {
     const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
@@ -1590,7 +2238,41 @@ function extractTurnItemAsMessage(
     if (id.length === 0 || detail.length === 0) {
       return null;
     }
-    return { id: id, role: 'system', text: detail, createdAt: createdAt, updatedAt: updatedAt, pending: false };
+    const noticeMsg: ThreadMessage = {
+      id: id, role: 'system', text: detail, createdAt: createdAt, updatedAt: updatedAt, pending: false,
+    };
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      noticeMsg.runId = rawItem.runId;
+    }
+    return noticeMsg;
+  }
+  if (itemType === 'compaction') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    if (id.length === 0) {
+      return null;
+    }
+    const status: string = typeof rawItem.status === 'string' ? rawItem.status : '';
+    const label: string = status === 'failed' ? 'Context compaction failed' : 'Context compacted';
+    const compMsg: ThreadMessage = {
+      id: id, role: 'system', text: label, createdAt: createdAt, updatedAt: updatedAt, pending: false,
+    };
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      compMsg.runId = rawItem.runId;
+    }
+    return compMsg;
+  }
+  if (itemType === 'run_interrupt_result') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    if (id.length === 0) {
+      return null;
+    }
+    const intMsg: ThreadMessage = {
+      id: id, role: 'system', text: 'Turn interrupted', createdAt: createdAt, updatedAt: updatedAt, pending: false,
+    };
+    if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+      intMsg.runId = rawItem.runId;
+    }
+    return intMsg;
   }
 
   if (itemType === 'subagent') {
@@ -1598,9 +2280,11 @@ function extractTurnItemAsMessage(
     if (id.length === 0) {
       return null;
     }
-    const title: string = typeof rawItem.title === 'string' && rawItem.title.length > 0
-      ? rawItem.title
-      : (typeof rawItem.text === 'string' ? rawItem.text : 'Subagent');
+    const title: string = typeof rawItem.title === 'string' && rawItem.title.trim().length > 0
+      ? rawItem.title.trim()
+      : (typeof rawItem.prompt === 'string' && rawItem.prompt.trim().length > 0
+        ? rawItem.prompt.trim().split(/\r?\n/)[0].slice(0, 80)
+        : (typeof rawItem.text === 'string' && rawItem.text.trim().length > 0 ? rawItem.text.trim() : 'Subagent'));
     const status: string = typeof rawItem.status === 'string' ? rawItem.status : '';
     const message: ThreadMessage = {
       id: id,
@@ -1613,15 +2297,114 @@ function extractTurnItemAsMessage(
       subagentTitle: title,
       subagentStatus: status,
     };
+    if (typeof rawItem.providerTurnId === 'string' && rawItem.providerTurnId.length > 0) {
+      message.providerTurnId = rawItem.providerTurnId;
+    }
+    if (typeof rawItem.subagentId === 'string' && rawItem.subagentId.length > 0) {
+      message.subagentId = rawItem.subagentId;
+    }
+    if (typeof rawItem.driver === 'string' && rawItem.driver.length > 0) {
+      message.subagentDriver = rawItem.driver;
+    }
+    if (typeof rawItem.model === 'string' && rawItem.model.length > 0) {
+      message.subagentModel = rawItem.model;
+    } else if (rawItem.modelSelection !== undefined && rawItem.modelSelection !== null &&
+      typeof rawItem.modelSelection.model === 'string' && rawItem.modelSelection.model.length > 0) {
+      message.subagentModel = rawItem.modelSelection.model;
+    }
+    if (rawItem.modelSelection !== undefined && rawItem.modelSelection !== null) {
+      const eff: string = typeof rawItem.modelSelection.reasoningEffort === 'string'
+        ? rawItem.modelSelection.reasoningEffort
+        : (typeof rawItem.modelSelection.effort === 'string' ? rawItem.modelSelection.effort : '');
+      if (eff.length > 0) {
+        message.subagentEffort = eff;
+      }
+    }
+    const detailText: string = typeof rawItem.result === 'string' && rawItem.result.trim().length > 0
+      ? rawItem.result.trim()
+      : (typeof rawItem.progress === 'string' && rawItem.progress.trim().length > 0 ? rawItem.progress.trim() : '');
+    if (detailText.length > 0) {
+      message.subagentDetail = detailText;
+    }
+    if (typeof rawItem.startedAt === 'string' && rawItem.startedAt.length > 0) {
+      message.subagentStartedAt = rawItem.startedAt;
+    }
+    if (typeof rawItem.completedAt === 'string' && rawItem.completedAt.length > 0) {
+      message.subagentCompletedAt = rawItem.completedAt;
+    }
+    if (rawItem.remoteChild !== undefined && rawItem.remoteChild !== null &&
+      typeof rawItem.remoteChild.label === 'string' && rawItem.remoteChild.label.length > 0) {
+      message.subagentRunsOn = rawItem.remoteChild.label;
+    }
     if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
       message.runId = rawItem.runId;
     }
     if (typeof rawItem.childThreadId === 'string' && rawItem.childThreadId.length > 0) {
       message.senderThreadId = rawItem.childThreadId;
+    } else if (rawItem.remoteChild !== undefined && rawItem.remoteChild !== null &&
+      typeof rawItem.remoteChild.threadId === 'string' && rawItem.remoteChild.threadId.length > 0) {
+      message.senderThreadId = rawItem.remoteChild.threadId;
     }
     if (typeof rawItem.threadId === 'string' && rawItem.threadId.length > 0) {
       message.sourceThreadId = rawItem.threadId;
     }
+    attachRunInfo(message, runMap);
+    return message;
+  }
+  if (itemType === 'approval_request' || itemType === 'user_input_request') {
+    // iOS: tool-like work rows "Approval requested" / "Input requested" (threadFeed.ts:505-515, 709-712);
+    // approval detail is the prompt (threadFeed.ts:893-899).
+    if (typeof rawItem.id !== 'string' || rawItem.id.length === 0) {
+      return null;
+    }
+    const isApproval: boolean = itemType === 'approval_request';
+    const detail: string = isApproval
+      ? (typeof rawItem.prompt === 'string' ? rawItem.prompt : '')
+      : questionAnswerDetail(rawItem);
+    const message: ThreadMessage = createWorkMessage(
+      rawItem,
+      itemType,
+      isApproval ? 'Approval requested' : 'Input requested',
+      createdAt,
+      updatedAt,
+      detail,
+    );
+    if (isApproval && typeof rawItem.requestKind === 'string') {
+      message.requestKind = rawItem.requestKind;
+    }
+    if (!isApproval && rawItem.questionAnswer !== undefined) {
+      message.questionAnswered = true;
+      message.pending = false;
+      const answerRequestId: string | undefined = rawItem.questionAnswer.requestId;
+      if (typeof answerRequestId === 'string' && answerRequestId.length > 0) {
+        message.answerRequestId = answerRequestId;
+      }
+      message.answerPreview = questionAnswerPreview(rawItem);
+    }
+    attachRunInfo(message, runMap);
+    return message;
+  }
+  if (itemType === 'secret_request' || itemType === 'feedback_request' || itemType === 'handoff_request' ||
+    itemType === 'link_request') {
+    // iOS prominent request cards (threadFeed.ts:518-528; ThreadFeed.tsx:2357-2395).
+    if (typeof rawItem.id !== 'string' || rawItem.id.length === 0) {
+      return null;
+    }
+    const req: RawRequestItem = (rawItem as object) as RawRequestItem;
+    const status: string = itemType === 'secret_request' ? (req.secretStatus ?? '')
+      : itemType === 'feedback_request' ? (req.feedbackStatus ?? '')
+      : itemType === 'handoff_request' ? (req.handoffStatus ?? '') : (req.linkStatus ?? '');
+    const label: string = itemType === 'secret_request' ? (req.label ?? '')
+      : itemType === 'handoff_request' ? (req.acceptedLabel ?? '')
+      : itemType === 'link_request' ? (req.linkedLabel ?? '') : '';
+    const message: ThreadMessage = createWorkMessage(rawItem, itemType, itemType, createdAt, updatedAt, '');
+    message.pending = false;
+    message.requestStatus = status;
+    message.requestLabel = label;
+    message.requestReason = typeof req.reason === 'string' ? req.reason : '';
+    message.requestUrl = typeof req.url === 'string' ? req.url : '';
+    message.requestAccess = typeof req.linkedAccess === 'string' ? req.linkedAccess : '';
+    message.requestFailure = typeof req.failure === 'string' ? req.failure : '';
     attachRunInfo(message, runMap);
     return message;
   }
@@ -1691,6 +2474,40 @@ function extractTurnItemAsMessage(
     const toolName: string = typeof rawItem.toolName === 'string' && rawItem.toolName.length > 0
       ? rawItem.toolName
       : (typeof rawItem.title === 'string' ? rawItem.title : '');
+    const sentText: string = rawItem.status === 'completed' ? sentMessageFromTool(toolName, rawItem.output) : '';
+    if (sentText.length > 0) {
+      // iOS renders a completed send_to_user as the agent's own reply (sent-message entry).
+      const sentMsg: ThreadMessage = {
+        id: id,
+        role: 'assistant',
+        text: sentText,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+        pending: false,
+        itemType: 'sent-message',
+      };
+      if (typeof rawItem.runId === 'string' && rawItem.runId.length > 0) {
+        sentMsg.runId = rawItem.runId;
+      }
+      attachRunInfo(sentMsg, runMap);
+      return sentMsg;
+    }
+    if (toolName === 'view_image' && rawItem.input !== undefined && rawItem.input !== null && typeof rawItem.input === 'object') {
+      const inputObj: Record<string, Object> = rawItem.input as Record<string, Object>;
+      const imgPath: Object | undefined = inputObj['path'];
+      if (typeof imgPath === 'string' && imgPath.trim().length > 0) {
+        const imgMsg: ThreadMessage = createWorkMessage(
+          rawItem,
+          'viewed_image',
+          imgPath.trim(),
+          createdAt,
+          updatedAt,
+          '',
+        );
+        attachRunInfo(imgMsg, runMap);
+        return imgMsg;
+      }
+    }
     const inputText: string = stringifyWorkValue(rawItem.input);
     const outputText: string = stringifyWorkValue(rawItem.output);
     let detail: string = '';
@@ -1775,6 +2592,33 @@ function extractTurnItemAsMessage(
       updatedAt,
       formatWebSearchResults(rawItem.results),
     );
+    attachRunInfo(message, runMap);
+    return message;
+  }
+  if (itemType === 'notification') {
+    const id: string = typeof rawItem.id === 'string' ? rawItem.id : '';
+    const summary: string = typeof rawItem.summary === 'string' ? rawItem.summary.trim() : '';
+    if (id.length === 0 || summary.length === 0) {
+      return null;
+    }
+    const message: ThreadMessage = createWorkMessage(
+      rawItem,
+      'notification',
+      summary,
+      createdAt,
+      updatedAt,
+      typeof rawItem.detail === 'string' ? rawItem.detail.trim() : '',
+    );
+    message.pending = false;
+    const source: Record<string, Object> | undefined = asRecord(rawItem.source);
+    if (source !== undefined && typeof source['kind'] === 'string') {
+      message.notificationSource = source['kind'] as string;
+      const child: Object | undefined = source['childThreadId'];
+      if ((source['kind'] === 'subagent' || source['kind'] === 'delegated_task') &&
+        typeof child === 'string' && child.length > 0) {
+        message.notificationChildThreadId = child;
+      }
+    }
     attachRunInfo(message, runMap);
     return message;
   }
@@ -1953,6 +2797,7 @@ function toProjectSummary(raw: RawShellProject): ProjectSummary | null {
     title: title,
     workspaceRoot: workspaceRoot,
     scripts: parseProjectScripts(raw.scripts),
+    repositoryProvider: safeString(raw.repositoryIdentity?.provider),
   };
 }
 
@@ -2086,7 +2931,7 @@ function trimmedText(value: string | undefined): string {
 }
 
 /** Skills + slash commands for the composer Skills panel (iOS command menu parity). */
-function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuItem[] {
+function buildSlashMenuItems(config: RawServerConfigEntry, target: string = '', cwd: string = ''): ProviderSlashMenuItem[] {
   const commandsOut: ProviderSlashMenuItem[] = [];
   const skillsOut: ProviderSlashMenuItem[] = [];
   const providers: RawProviderEntry[] | undefined = config.providers;
@@ -2095,13 +2940,17 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
     for (let i: number = 0; i < providers.length; i++) {
       const provider: RawProviderEntry = providers[i];
       const instanceId: string = trimmedText(provider.instanceId);
-      if (instanceId.length === 0) {
+      if (instanceId.length === 0 || (target.length > 0 && instanceId !== target)) {
         continue;
       }
       if (provider.enabled !== true || provider.installed !== true) {
         continue;
       }
-      const skills: RawProviderSkillEntry[] | undefined = provider.skills;
+      const snapshots: RawProviderWorkspaceSnapshot[] | undefined = provider.workspaceSnapshots;
+      const scoped: RawProviderWorkspaceSnapshot | undefined = cwd.length > 0 && Array.isArray(snapshots)
+        ? snapshots.find((snapshot: RawProviderWorkspaceSnapshot): boolean => snapshot.cwd === cwd)
+        : undefined;
+      const skills: RawProviderSkillEntry[] | undefined = scoped?.skills ?? provider.skills;
       if (Array.isArray(skills)) {
         for (let s: number = 0; s < skills.length; s++) {
           const skill: RawProviderSkillEntry = skills[s];
@@ -2109,7 +2958,7 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
           if (name.length === 0) {
             continue;
           }
-          if (skill.enabled === false) {
+          if (skill.enabled === false || (target.length > 0 && skill.enabled !== true)) {
             continue;
           }
           if (skill.userInvocable === false) {
@@ -2133,7 +2982,7 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
           });
         }
       }
-      const commands: RawProviderSlashCommandEntry[] | undefined = provider.slashCommands;
+      const commands: RawProviderSlashCommandEntry[] | undefined = scoped?.slashCommands ?? provider.slashCommands;
       if (Array.isArray(commands)) {
         for (let c: number = 0; c < commands.length; c++) {
           const command: RawProviderSlashCommandEntry = commands[c];
@@ -2141,7 +2990,7 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
           if (name.length === 0) {
             continue;
           }
-          const key: string = `cmd:${name.toLowerCase()}`;
+          const key: string = target.length > 0 ? `provider-cmd:${name.toLowerCase()}` : `cmd:${name.toLowerCase()}`;
           if (seen[key] === true) {
             continue;
           }
@@ -2208,7 +3057,9 @@ function buildSlashMenuItems(config: RawServerConfigEntry): ProviderSlashMenuIte
       continue;
     }
     seen[key] = true;
-    commandRows.push(row);
+    if (target.length === 0 || seen[`skill:${row.name.toLowerCase()}`] !== true) {
+      commandRows.push(row);
+    }
   }
   // Commands section first so /cmd is always above long $skill catalogs.
   return commandRows.concat(skillsOut);
@@ -2231,6 +3082,77 @@ function favoriteKeySet(settings: RawServerSettingsEntry | undefined): Set<strin
     }
   }
   return keys;
+}
+
+function parseNonEmptyStrings(raw: string[] | undefined): string[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const out: string[] = [];
+  for (let i: number = 0; i < raw.length; i++) {
+    if (typeof raw[i] === 'string' && raw[i].trim().length > 0) {
+      out.push(raw[i].trim());
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function parseModelOptionDescriptors(raw: RawProviderOptionDescriptor[] | undefined): ModelOptionDescriptor[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const out: ModelOptionDescriptor[] = [];
+  for (let i: number = 0; i < raw.length; i++) {
+    const entry: RawProviderOptionDescriptor = raw[i];
+    const id: string = typeof entry.id === 'string' ? entry.id.trim() : '';
+    const label: string = typeof entry.label === 'string' ? entry.label.trim() : '';
+    const type: string = typeof entry.type === 'string' ? entry.type.trim() : '';
+    if (id.length === 0 || label.length === 0 || (type !== 'select' && type !== 'boolean')) {
+      continue;
+    }
+    let choices: ModelOptionChoice[] | undefined = undefined;
+    if (Array.isArray(entry.options)) {
+      const parsedChoices: ModelOptionChoice[] = [];
+      for (let j: number = 0; j < entry.options.length; j++) {
+        const rawChoice: RawProviderOptionChoice = entry.options[j];
+        const choiceId: string = typeof rawChoice.id === 'string' ? rawChoice.id.trim() : '';
+        const choiceLabel: string = typeof rawChoice.label === 'string' ? rawChoice.label.trim() : '';
+        if (choiceId.length === 0 || choiceLabel.length === 0) {
+          continue;
+        }
+        const choice: ModelOptionChoice = {
+          id: choiceId,
+          label: choiceLabel,
+          description: typeof rawChoice.description === 'string' && rawChoice.description.trim().length > 0
+            ? rawChoice.description.trim()
+            : undefined,
+          isDefault: rawChoice.isDefault === true ? true : undefined,
+        };
+        parsedChoices.push(choice);
+      }
+      if (parsedChoices.length > 0) {
+        choices = parsedChoices;
+      }
+    }
+    const descriptor: ModelOptionDescriptor = {
+      id: id,
+      label: label,
+      description: typeof entry.description === 'string' && entry.description.trim().length > 0
+        ? entry.description.trim()
+        : undefined,
+      type: type,
+      options: choices,
+      defaultValue: typeof entry.defaultValue === 'string' || typeof entry.defaultValue === 'boolean'
+        ? entry.defaultValue
+        : undefined,
+      currentValue: typeof entry.currentValue === 'string' || typeof entry.currentValue === 'boolean'
+        ? entry.currentValue
+        : undefined,
+      promptInjectedValues: parseNonEmptyStrings(entry.promptInjectedValues),
+    };
+    out.push(descriptor);
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 /** Mirrors the provider filter of apps/mobile/src/lib/modelOptions.ts buildModelOptions. */
@@ -2265,9 +3187,11 @@ function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
       continue;
     }
     const driver: string = typeof provider.driver === 'string' ? provider.driver : '';
+    const providerIconUrl: string | undefined = typeof provider.iconUrl === 'string' && provider.iconUrl.trim().length > 0 ? provider.iconUrl.trim() : undefined;
     const displayName: string = typeof provider.displayName === 'string' ? provider.displayName.trim() : '';
     const driverLabel: string = driver.length > 0 ? driverDisplayLabel(driver) : instanceId;
     const providerLabel: string = displayName.length > 0 ? displayName : driverLabel;
+    const supportedRuntimeModes: string[] | undefined = parseNonEmptyStrings(provider.supportedRuntimeModes);
     const hidden: string[] = hiddenModelsFor(preferences, instanceId);
     const models: RawProviderModelEntry[] | undefined = provider.models;
     if (!Array.isArray(models)) {
@@ -2281,14 +3205,14 @@ function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
         continue;
       }
       const isCustom: boolean = model.isCustom === true;
-      if (!isCustom && hidden.indexOf(slug) >= 0) {
-        continue;
-      }
+      const isHidden: boolean = !isCustom && hidden.indexOf(slug) >= 0;
       const name: string = typeof model.name === 'string' && model.name.trim().length > 0
         ? model.name.trim()
         : slug;
       const selection: ModelSelection = { instanceId: instanceId, model: slug };
       const isLegacy: boolean = model.isLegacy === true;
+      const optionDescriptors: ModelOptionDescriptor[] | undefined =
+        model.capabilities !== undefined ? parseModelOptionDescriptors(model.capabilities.optionDescriptors) : undefined;
       const option: ModelOption = {
         key: `${instanceId}:${slug}`,
         label: name,
@@ -2297,6 +3221,7 @@ function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
         providerKey: instanceId,
         providerLabel: providerLabel,
         providerDriver: driver,
+        providerIconUrl: providerIconUrl,
         selection: selection,
         isDefault: model.isDefault === true,
         isLegacy: isLegacy,
@@ -2304,6 +3229,10 @@ function buildModelOptions(config: RawServerConfigEntry): ModelOption[] {
         unavailable: false,
         isUnavailable: false,
         isFavorite: favoriteKeys.has(`${instanceId}:${slug}`),
+        isHidden: isHidden,
+        canHide: !isCustom,
+        supportedRuntimeModes: supportedRuntimeModes,
+        optionDescriptors: optionDescriptors,
       };
       out.push(option);
     }
@@ -2316,7 +3245,7 @@ function selectionIsOffered(options: ModelOption[], selection: ModelSelection): 
   for (let i: number = 0; i < options.length; i++) {
     const candidate: ModelSelection = options[i].selection;
     if (candidate.instanceId === selection.instanceId && candidate.model === selection.model) {
-      return !options[i].unavailable && !options[i].isLegacy;
+      return !options[i].unavailable && !options[i].isLegacy && options[i].isHidden !== true;
     }
   }
   return false;
@@ -2461,12 +3390,48 @@ function defaultApprovalOptions(): ApprovalOptionView[] {
   ];
 }
 
+interface GuestShareSettingsWire { guestSharingEnabled?: boolean; }
+interface GuestShareConfigWire { settings?: GuestShareSettingsWire; }
+interface GuestShareRequestWire { threadId: string; }
+
+interface ProjectCloneStartWire {
+  projectId: string;
+  title: string;
+  createdAt: string;
+  remoteUrl: string;
+  destinationPath: string;
+}
+
+interface ProjectCreateSourceWire {
+  type: string;
+  commandId: string;
+  projectId: string;
+  title: string;
+  workspaceRoot: string;
+  createWorkspaceRootIfMissing: boolean;
+  defaultModelSelection: null;
+}
+
+interface ProjectSourceReplyWire {
+  id?: string;
+  projectId?: string;
+}
+
+/** Original RN's optional strict substitute for the normal one-time shell seed. */
+export interface OriginalRendererShellObserver {
+  loadVerifiedSeed: () => Promise<Object | null>;
+  snapshotRequired: () => void;
+}
+
 export class ThreadStore {
-  private readonly client: RpcClient;
+  private client: RpcClient;
+  private originalRendererShellObserver: OriginalRendererShellObserver | null = null;
   private readonly threadMap: Map<string, ThreadSummary> = new Map<string, ThreadSummary>();
   private readonly messageMap: Map<string, ThreadMessage> = new Map<string, ThreadMessage>();
   /** Official run records by id: the only source for "Worked for …" durations. */
   private readonly runMap: Map<string, RawRunRecord> = new Map<string, RawRunRecord>();
+  /** Latest same-thread subagent entities. Never replace the original transcript rows. */
+  private readonly liveSubagents: Map<string, RawSubagent> = new Map<string, RawSubagent>();
   /**
    * Full bodies read on demand. Snapshot and live wire projections omit them again,
    * so the fetched text survives here until a newer detail read replaces it.
@@ -2480,6 +3445,7 @@ export class ThreadStore {
   private shellSubscription: RpcSubscription<ShellStreamItem> | null = null;
   private threadSubscription: RpcSubscription<ThreadStreamItem> | null = null;
   private activeThreadId: string | null = null;
+  private activeContextTokens: number = 0;
   private activeThreadStatusValue: string = 'idle';
   private activeThreadWorktreePath: string | null = null;
   private activeRunId: string | null = null;
@@ -2490,9 +3456,13 @@ export class ThreadStore {
   private hasMoreHistoryValue: boolean = false;
   private threadLoadingValue: boolean = false;
   private threadSnapshotReceived: boolean = false;
+  private guestShareState: GuestShareStateWire | null = null;
+  private guestShareSnapshotKnown: boolean = false;
+  private guestShareCreating: boolean = false;
   private threadStopSupported: boolean = false;
   private freshContextSupported: boolean = false;
   private sideChatsSupported: boolean = false;
+  private triageSupported: boolean = false;
   /** Thread ids created via forkSideChat on this connection. */
   private sideChatThreadIds: string[] = [];
   /** A stop was dispatched and the server has not settled the run yet. */
@@ -2508,6 +3478,8 @@ export class ThreadStore {
   /** The trimmed snapshot's older-settled cut, and how many rows this page has consumed. */
   private olderSettledCursor: OlderSettledCursor | null = null;
   private olderSettledRemaining: number = 0;
+  /** Older settled count per project (iOS OlderSettled.counts), less the rows paged in. */
+  private olderSettledByProject: Map<string, number> = new Map<string, number>();
   private loadingOlderSettled: boolean = false;
   private defaultProjectId: string | null = null;
   // The newest thread carries a provider instance the server still accepts; older
@@ -2517,11 +3489,21 @@ export class ThreadStore {
   private newestThreadSelection: object | null = null;
   private defaultRuntimeMode: string = 'full-access';
   private defaultInteractionMode: string = 'default';
+  // Each store is bound to one paired environment. Never borrow another store's
+  // catalog for an equal instance id such as "cursor" or "codex".
+  private listProviders: Map<string, ThreadListProviderVisual> = new Map<string, ThreadListProviderVisual>();
+  private listProvidersKey: string = '[]';
+  private configReadSequence: number = 0;
   private modelOptionsCache: ModelOption[] = [];
   private modelOptionsLoaded: boolean = false;
   private modelOptionsSettings: RawServerSettingsEntry | undefined = undefined;
+  /** Server setting snoozePresets (iOS reads it per environment); undefined until getConfig answers. */
+  private snoozePresetSettings: SnoozePresetSettingWire[] | undefined = undefined;
+  private snoozePresetsEpoch: number = 0;
   private serverEnvironmentLabel: string = '';
+  private serverMachineKind: string = '';
   private slashMenuCache: ProviderSlashMenuItem[] = [];
+  private slashMenuConfig: RawServerConfigEntry | undefined;
   private serverDefaultThreadEnvMode: string = '';
   private serverNewWorktreesStartFromOrigin: boolean = true;
   private shellLaunchThreadHints: Map<string, RawShellThread> = new Map<string, RawShellThread>();
@@ -2556,15 +3538,59 @@ export class ThreadStore {
   private activeThreadTurnCountValue: number = 0;
   /** True while an older history page is loading, so the UI can show it. */
   private historyLoadingValue: boolean = false;
+  /** Load earlier added rows to the open thread; a reconnect carries them (see carriedOlderHistory). */
+  private olderHistoryLoaded: boolean = false;
+  /**
+   * The rows on screen when the same thread reopens on reconnect. iOS resumes a reopened
+   * thread after its last sequence, so history loaded with Load earlier stays
+   * (client-runtime state/threads.ts:1598-1603, 1445-1449). Harmony reopens from a fresh
+   * bounded snapshot, so the older rows are put back in front of it when they overlap.
+   */
+  private carriedOlderHistory: CarriedOlderHistory | null = null;
+  /** Older history of threads left underneath a pushed child thread, restored when back returns to them. */
+  private stashedOlderHistory: Map<string, CarriedOlderHistory> = new Map<string, CarriedOlderHistory>();
 
-  constructor(client: RpcClient, api?: EnvironmentApi) {
+  private readonly notificationEnvironmentId: string;
+
+  constructor(client: RpcClient, api?: EnvironmentApi, notificationEnvironmentId: string = '') {
+    this.notificationEnvironmentId = notificationEnvironmentId;
     this.client = client;
     this.api = api;
   }
 
-  async start(): Promise<void> {
+  observeOriginalRendererShell(observer: OriginalRendererShellObserver): boolean {
+    if (this.closed || this.shellSubscription !== null || this.originalRendererShellObserver !== null) { return false; }
+    this.originalRendererShellObserver = observer;
+    return true;
+  }
+
+  /**
+   * A dropped socket keeps this store: rows, paged-in older settled threads and counts stay held
+   * (iOS shell.ts keeps its snapshot and resubscribes from snapshotSequence). The next start()
+   * resumes from the held cursor instead of re-seeding.
+   */
+  rebindClient(client: RpcClient, api?: EnvironmentApi): void {
     if (this.closed) {
       throw new Error('The thread store is closed');
+    }
+    this.shellSubscription = null;
+    this.threadSubscription = null;
+    this.loadingOlderSettled = false;
+    this.client = client;
+    if (api !== undefined) {
+      this.api = api;
+    }
+  }
+
+  async start(rendererMetadataOnly: boolean = false): Promise<void> {
+    if (this.closed) {
+      throw new Error('The thread store is closed');
+    }
+    // Held rows from a previous socket resume from their cursor; only a first start or a refused resume seeds over HTTP.
+    const resuming: boolean = this.shellSynchronizedValue && this.threadMap.size > 0;
+    const original = this.originalRendererShellObserver;
+    if (original !== null && (this.api === undefined || resuming)) {
+      throw new Error('Original renderer shell source unavailable');
     }
     if (this.shellSubscription !== null) {
       this.shellSubscription.interrupt();
@@ -2572,12 +3598,13 @@ export class ThreadStore {
     }
     // The WebSocket snapshot for this account is ~6.6 MB and loses parts on device,
     // so the list is seeded over HTTP and the socket only carries deltas.
-    if (this.api !== undefined) {
+    if (this.api !== undefined && !resuming) {
       try {
-        const rawSnapshot: object = await this.api.shellSnapshot();
-        if (this.closed) {
-          return;
-        }
+        // Both call sites use EnvironmentApi.shellSnapshotTarget. Only one branch runs.
+        const rawSnapshot: Object | null = original !== null
+          ? await original.loadVerifiedSeed() : await this.api.shellSnapshot();
+        if (this.closed || (original !== null && this.originalRendererShellObserver !== original)) { return; }
+        if (rawSnapshot === null) { throw new Error('Original renderer shell source unavailable'); }
         const snapshot: RawShellSnapshot = rawSnapshot as RawShellSnapshot;
         this.shellSnapshotSequenceValue = readShellSnapshotSequence(snapshot);
         // Remember projects first: a summary reads its project title from this map.
@@ -2591,7 +3618,7 @@ export class ThreadStore {
         this.replaceShellThreadsFromSnapshot(snapshot.threads);
         this.applyOlderSettledCut(snapshot.olderSettled);
         // Server sometimes returns a cut `before` with empty counts; recount fills Settled(N).
-        if (this.olderSettledCursor !== null && this.olderSettledRemaining === 0) {
+        if (original === null && !rendererMetadataOnly && this.olderSettledCursor !== null && this.olderSettledRemaining === 0) {
           await this.recountOlderSettledCounts();
         }
         this.shellSeedError = '';
@@ -2604,7 +3631,12 @@ export class ThreadStore {
           this.olderSettledRemaining,
         );
       } catch (caught) {
-        // Fall back to the socket snapshot, but keep the reason visible.
+        if (original !== null) {
+          // Do not turn an unqualified HTTP response into a full socket seed or stock HTTP retry.
+          this.shellSeedError = 'Original renderer shell source unavailable';
+          throw new Error(this.shellSeedError);
+        }
+        // Ordinary ArkTS keeps its existing compatibility fallback.
         const failed: Error = caught as Error;
         this.shellSeedError = typeof failed.message === 'string' ? failed.message : `${caught}`;
         hilog.error(
@@ -2618,12 +3650,28 @@ export class ThreadStore {
     if (this.closed) {
       return;
     }
-    const payload: SubscribeShellPayload = {
+    const payload: SubscribeShellPayload = resuming ? {
+      requestCompletionMarker: true,
+      omitIdleSubagents: true,
+      omitOlderSettled: true,
+      afterSequence: this.shellSnapshotSequenceValue,
+      httpSnapshotFallback: true,
+    } : {
       requestCompletionMarker: true,
       omitIdleSubagents: true,
       omitOlderSettled: true,
       afterSequence: this.shellSnapshotSequenceValue,
     };
+    if (resuming) {
+      hilog.info(
+        SHELL_LOG_DOMAIN,
+        SHELL_LOG_TAG,
+        'shell resume afterSeq=%{public}d held=%{public}d olderRemaining=%{public}d',
+        this.shellSnapshotSequenceValue,
+        this.threadMap.size,
+        this.olderSettledRemaining,
+      );
+    }
     const sub: RpcSubscription<ShellStreamItem> = this.client.subscribe<ShellStreamItem>(
       METHOD_SUBSCRIBE_SHELL,
       payload,
@@ -2636,6 +3684,7 @@ export class ThreadStore {
       const items: object[] = unwrapBatchItems(chunk as object);
       let changed: boolean = false;
       for (let i: number = 0; i < items.length; i++) {
+        if (this.originalRendererShellObserver !== null && (this.closed || this.shellSubscription !== sub)) { break; }
         if (this.applyShellItem(items[i] as RawShellStreamItem)) {
           changed = true;
         }
@@ -2670,9 +3719,33 @@ export class ThreadStore {
     return this.olderSettledRemaining > 0 && this.olderSettledCursor !== null;
   }
 
+  /** Where the next older page starts (settledAt), '' when there is none. */
+  olderSettledFrontier(): string {
+    return this.olderSettledCursor !== null ? this.olderSettledCursor.settledAt : '';
+  }
+
   /** Count of trimmed older settled rows (drives iOS-style Settled (N) when none are loaded yet). */
   olderSettledCount(): number {
     return this.olderSettledRemaining;
+  }
+
+  /** Unloaded older settled threads per project id. */
+  olderSettledCountsByProject(): Map<string, number> {
+    return this.olderSettledByProject;
+  }
+
+  private fillOlderSettledByProject(counts: RawOlderSettledCount[] | undefined): void {
+    this.olderSettledByProject.clear();
+    if (!Array.isArray(counts)) {
+      return;
+    }
+    for (let i: number = 0; i < counts.length; i++) {
+      const projectId: string = counts[i].projectId ?? '';
+      const count: number | undefined = counts[i].count;
+      if (typeof count === 'number' && count > 0) {
+        this.olderSettledByProject.set(projectId, (this.olderSettledByProject.get(projectId) ?? 0) + count);
+      }
+    }
   }
 
   /**
@@ -2695,6 +3768,7 @@ export class ThreadStore {
       const rows: RawShellThread[] | undefined = page.threads;
       if (!Array.isArray(rows) || rows.length === 0) {
         this.olderSettledRemaining = 0;
+        this.olderSettledByProject.clear();
         return;
       }
       let lastSettledAt: string | null = null;
@@ -2702,6 +3776,11 @@ export class ThreadStore {
       for (let i: number = 0; i < rows.length; i++) {
         const row: RawShellThread = rows[i];
         this.rememberShellThreadHint(row);
+        const rowProjectId: string = typeof row.projectId === 'string' ? row.projectId : '';
+        const left: number | undefined = this.olderSettledByProject.get(rowProjectId);
+        if (left !== undefined) {
+          this.olderSettledByProject.set(rowProjectId, Math.max(0, left - 1));
+        }
         const summary: ThreadSummary | null = toThreadSummary(row, this.shellLaunchProjects);
         if (summary !== null && isListedShellThread(row)) {
           if (summary.archivedAt.length > 0) {
@@ -2819,6 +3898,7 @@ export class ThreadStore {
         }
       }
       this.olderSettledRemaining = total;
+      this.fillOlderSettledByProject(counts);
       const pageCountsLen: number = Array.isArray(counts) ? counts.length : -1;
       const pageThreadsLen: number = Array.isArray(page.threads) ? page.threads.length : -1;
       hilog.info(
@@ -2859,6 +3939,7 @@ export class ThreadStore {
       }
     }
     this.olderSettledRemaining = total;
+    this.fillOlderSettledByProject(counts);
     // Wire `before` is an IsoDateTime string on OrchestrationV2OlderSettledThreads.
     let before: string = '';
     if (typeof olderSettled.before === 'string') {
@@ -2881,10 +3962,65 @@ export class ThreadStore {
     );
   }
 
+  private presentThreadProvider(summary: ThreadSummary): ThreadSummary {
+    const identity: ThreadListProviderPresentation | null = resolveThreadListProviderIdentity(
+      this.listProviders, summary.providerListInstanceId ?? summary.providerInstanceId, summary.providerInstanceHistory,
+    );
+    if (identity === null) {
+      return summary;
+    }
+    // ArkTS requires named fields for the display copy. Keep the stored shell untouched.
+    return {
+      id: summary.id,
+      title: summary.title,
+      createdAt: summary.createdAt,
+      updatedAt: summary.updatedAt,
+      unsettledAt: summary.unsettledAt,
+      latestUserAuthoredMessageAt: summary.latestUserAuthoredMessageAt,
+      status: summary.status,
+      projectId: summary.projectId,
+      projectTitle: summary.projectTitle,
+      environmentId: summary.environmentId,
+      environmentLabel: summary.environmentLabel,
+      branch: summary.branch,
+      worktreePath: summary.worktreePath,
+      providerInstanceId: summary.providerInstanceId,
+      providerListInstanceId: summary.providerListInstanceId,
+      providerInstanceHistory: summary.providerInstanceHistory,
+      providerPresentation: identity,
+      pinnedAt: summary.pinnedAt,
+      settledOverride: summary.settledOverride,
+      settledAt: summary.settledAt,
+      snoozedUntil: summary.snoozedUntil,
+      snoozedAt: summary.snoozedAt,
+      archivedAt: summary.archivedAt,
+      lastVisitedAt: summary.lastVisitedAt,
+      latestUserMessageAt: summary.latestUserMessageAt,
+      lastError: summary.lastError,
+      lastErrorClass: summary.lastErrorClass,
+      runtimeStatus: summary.runtimeStatus,
+      blockedOnThreadWait: summary.blockedOnThreadWait,
+      backgroundWorkHoldsCompletion: summary.backgroundWorkHoldsCompletion,
+      activeRunId: summary.activeRunId,
+      latestRunId: summary.latestRunId,
+      latestRunStatus: summary.latestRunStatus,
+      latestRunRequestedAt: summary.latestRunRequestedAt,
+      latestRunStartedAt: summary.latestRunStartedAt,
+      latestRunCompletedAt: summary.latestRunCompletedAt,
+      activityRunStartedAt: summary.activityRunStartedAt,
+      pendingRuntimeRequestKind: summary.pendingRuntimeRequestKind,
+      pendingRuntimeRequestCreatedAt: summary.pendingRuntimeRequestCreatedAt,
+      pendingGuestMessageCount: summary.pendingGuestMessageCount,
+      interactionMode: summary.interactionMode,
+      hasActionableProposedPlan: summary.hasActionableProposedPlan,
+      pullRequestsJson: summary.pullRequestsJson,
+    };
+  }
+
   threads(): ThreadSummary[] {
     const out: ThreadSummary[] = [];
     this.threadMap.forEach((summary: ThreadSummary) => {
-      out.push(summary);
+      out.push(this.presentThreadProvider(summary));
     });
     out.sort((a: ThreadSummary, b: ThreadSummary) => compareIsoDesc(a.updatedAt, b.updatedAt));
     return out;
@@ -2892,6 +4028,24 @@ export class ThreadStore {
 
   onThreadsChanged(handler: () => void): void {
     this.threadsChangedHandlers.push(handler);
+  }
+
+  private stashHistoryOnSwitch: boolean = false;
+
+  /** The next thread switch keeps the current thread's loaded history for when back returns to it. */
+  keepHistoryForReturn(): void {
+    this.stashHistoryOnSwitch = true;
+  }
+
+  private snapshotOlderHistory(): CarriedOlderHistory {
+    const rows: ThreadMessage[] = [];
+    for (let i: number = 0; i < this.messageOrder.length; i++) {
+      const row: ThreadMessage | undefined = this.messageMap.get(this.messageOrder[i]);
+      if (row !== undefined && !row.pending && this.optimisticUserIds.indexOf(row.id) < 0) {
+        rows.push(row);
+      }
+    }
+    return { rows: rows, cursor: this.historyCursorValue, hasMore: this.hasMoreHistoryValue };
   }
 
   async openThread(threadId: string): Promise<void> {
@@ -2905,6 +4059,11 @@ export class ThreadStore {
       this.threadSubscription = null;
     }
     const previousThreadId: string | null = this.activeThreadId;
+    if (previousThreadId !== null && previousThreadId !== threadId && this.olderHistoryLoaded &&
+      this.stashHistoryOnSwitch) {
+      this.stashedOlderHistory.set(previousThreadId, this.snapshotOlderHistory());
+    }
+    this.stashHistoryOnSwitch = false;
     this.activeThreadId = threadId;
     this.activeThreadWorktreePath = null;
     const shellSummary: ThreadSummary | undefined = this.threadMap.get(threadId);
@@ -2913,9 +4072,30 @@ export class ThreadStore {
       : 'idle';
     this.activeRunId = null;
     this.activeTurnRunId = null;
+    this.carriedOlderHistory = null;
+    if (previousThreadId === threadId && this.olderHistoryLoaded) {
+      const rows: ThreadMessage[] = [];
+      for (let i: number = 0; i < this.messageOrder.length; i++) {
+        const row: ThreadMessage | undefined = this.messageMap.get(this.messageOrder[i]);
+        if (row !== undefined && !row.pending && this.optimisticUserIds.indexOf(row.id) < 0) {
+          rows.push(row);
+        }
+      }
+      this.carriedOlderHistory = { rows: rows, cursor: this.historyCursorValue, hasMore: this.hasMoreHistoryValue };
+    }
+    this.olderHistoryLoaded = false;
+    const stashed: CarriedOlderHistory | undefined = this.stashedOlderHistory.get(threadId);
+    if (stashed !== undefined) {
+      this.stashedOlderHistory.delete(threadId);
+      if (this.carriedOlderHistory === null) {
+        this.carriedOlderHistory = stashed;
+      }
+    }
+    this.olderHistoryLoaded = false;
     this.messageMap.clear();
     this.messageOrder = [];
     this.runMap.clear();
+    this.liveSubagents.clear();
     this.messageTextById.clear();
     this.optimisticUserIds = [];
     this.resetThreadInteractionState();
@@ -2927,7 +4107,10 @@ export class ThreadStore {
     this.stopPendingRunId = '';
     this.historyCursorValue = null;
     this.hasMoreHistoryValue = false;
+    this.historyLoadingValue = false;
     this.threadSnapshotReceived = false;
+    this.guestShareState = null;
+    this.guestShareSnapshotKnown = false;
     this.threadLoadingValue = true;
     this.emitMessagesChanged();
     // Opening clears Done/unread on the list (iOS thread.visit with opened:true).
@@ -2966,6 +4149,64 @@ export class ThreadStore {
       this.emitMessagesChanged();
       this.emitError(`The thread subscription dropped: ${formatErrorMessage(caught)}`);
     });
+  }
+
+  /** Ephemeral live shell data only: not added to ThreadSummary or durable RecentThreads. */
+  private requireGuestShareOwner(threadId: string, generation: number): void {
+    if (this.closed || this.openGeneration !== generation || this.activeThreadId !== threadId ||
+      !this.threadSnapshotReceived || !this.guestShareSnapshotKnown) {
+      throw new Error('The original thread is no longer available.');
+    }
+  }
+
+  private async checkGuestShare(threadId: string, generation: number): Promise<GuestShareReview> {
+    this.requireGuestShareOwner(threadId, generation);
+    const api: EnvironmentApi | undefined = this.api;
+    if (api === undefined) throw new Error('This connection cannot check guest link permissions.');
+    const session: GuestShareSessionWire = (await api.guestShareSessionState()) as GuestShareSessionWire;
+    this.requireGuestShareOwner(threadId, generation);
+    if (!guestShareCanManage(session)) throw new Error('This connection cannot create guest links.');
+    const config: GuestShareConfigWire = (await this.client.request(METHOD_GET_CONFIG, EMPTY_PAYLOAD)) as GuestShareConfigWire;
+    this.requireGuestShareOwner(threadId, generation);
+    if (config.settings?.guestSharingEnabled !== true) throw new Error('Guest links are off on this Desktop.');
+    const conn: GuestShareConnectWire = (await api.guestShareLinkState()) as GuestShareConnectWire;
+    this.requireGuestShareOwner(threadId, generation);
+    const hostname: string = guestShareTunnel(conn);
+    if (hostname.length === 0) throw new Error('Guest links need a managed T3 Connect tunnel.');
+    return guestShareReview(hostname, this.guestShareState, Date.now());
+  }
+
+  async reviewGuestShare(threadId: string): Promise<GuestShareReview> {
+    return await this.checkGuestShare(threadId, this.openGeneration);
+  }
+
+  async createGuestShare(threadId: string, reviewedHostname: string, reviewedActive: boolean): Promise<string> {
+    const generation: number = this.openGeneration;
+    if (this.guestShareCreating) throw new Error('Creation is already in progress.');
+    this.guestShareCreating = true;
+    try {
+      const review: GuestShareReview = await this.checkGuestShare(threadId, generation);
+      this.requireGuestShareOwner(threadId, generation);
+      if (review.pending || review.hostname !== reviewedHostname || review.active !== reviewedActive) {
+        throw new Error('Guest sharing changed. Review this thread before trying again.');
+      }
+      const input: GuestShareRequestWire = { threadId: threadId };
+      const result: GuestShareResultWire = (await this.client.request('guestShare.create', input)) as GuestShareResultWire;
+      this.requireGuestShareOwner(threadId, generation);
+      const invite: string = validateGuestInvite(result, review.hostname, Date.now());
+      if (invite.length === 0) throw new Error('The Desktop did not return a verified guest invite.');
+      this.guestShareState = guestShareReviewState(result.share);
+      return invite;
+    } finally {
+      this.guestShareCreating = false;
+    }
+  }
+
+  /** Ephemeral live shell data only: not added to ThreadSummary or durable RecentThreads. */
+  currentBackgroundWork(): BackgroundWorkItem[] {
+    const ownerThreadId: string | null = this.activeThreadId;
+    if (this.closed || ownerThreadId === null) return [];
+    return toBackgroundWork(this.shellLaunchThreadHints.get(ownerThreadId)?.pendingBackgroundTasks);
   }
 
   currentThreadId(): string | null {
@@ -3266,12 +4507,34 @@ export class ThreadStore {
     return out;
   }
 
+  private async readPairedConfig(): Promise<RawServerConfigEntry | null> {
+    const client: RpcClient = this.client;
+    const sequence: number = ++this.configReadSequence;
+    const raw: object = await client.request(METHOD_GET_CONFIG, EMPTY_PAYLOAD);
+    if (this.closed || client !== this.client) {
+      return null;
+    }
+    const config: RawServerConfigEntry = raw as RawServerConfigEntry;
+    if (sequence === this.configReadSequence) {
+      const catalog: Map<string, ThreadListProviderVisual> = buildThreadListProviderCatalog(config.providers);
+      const key: string = JSON.stringify(Array.from(catalog.values()));
+      if (key !== this.listProvidersKey) {
+        this.listProvidersKey = key;
+        this.listProviders = catalog;
+        this.emitThreadsChanged();
+      }
+    }
+    return config;
+  }
+
   async refreshModelOptions(): Promise<ModelOption[]> {
     if (this.closed) {
       throw new Error('The thread store is closed');
     }
-    const raw: object = await this.client.request(METHOD_GET_CONFIG, EMPTY_PAYLOAD);
-    const config: RawServerConfigEntry = raw as RawServerConfigEntry;
+    const config: RawServerConfigEntry | null = await this.readPairedConfig();
+    if (config === null) {
+      return this.modelOptionsCache.slice();
+    }
     const prevMode: string = this.serverDefaultThreadEnvMode;
     const prevOrigin: boolean = this.serverNewWorktreesStartFromOrigin;
     const prevSettings: RawServerSettingsEntry | undefined = this.modelOptionsSettings;
@@ -3285,10 +4548,18 @@ export class ThreadStore {
     this.threadStopSupported = config.environment?.capabilities?.threadStop === true;
     this.freshContextSupported = config.environment?.capabilities?.freshContext === true;
     this.sideChatsSupported = config.environment?.capabilities?.sideChats === true;
+    this.triageSupported = config.environment?.capabilities?.triage === true;
     const envLabel: string = config.environment !== undefined ? trimmedText(config.environment.label) : '';
     this.serverEnvironmentLabel = envLabel;
+    // contracts resolveEnvironmentMachineKind: settings.environmentIcon ?? platform.machine ?? "server".
+    const icon: string = typeof config.settings?.environmentIcon === 'string' ? config.settings.environmentIcon : '';
+    const machine: string = typeof config.environment?.platform?.machine === 'string'
+      ? config.environment.platform.machine : '';
+    this.serverMachineKind = icon.length > 0 ? icon : machine;
     this.slashMenuCache = buildSlashMenuItems(config);
+    this.slashMenuConfig = config;
     this.modelOptionsSettings = config.settings;
+    this.noteSnoozePresets(config.settings);
     this.serverDefaultThreadEnvMode = normalizeThreadEnvMode(
       config.settings !== undefined ? config.settings.defaultThreadEnvMode : undefined,
     );
@@ -3326,10 +4597,69 @@ export class ThreadStore {
   }
 
   /**
+   * Read the environment descriptor and row identities from the existing config read.
+   * A peer's store never opens the composer and still needs both.
+   */
+  async loadMachineKind(): Promise<void> {
+    if (this.closed) {
+      return;
+    }
+    const config: RawServerConfigEntry | null = await this.readPairedConfig();
+    if (config === null) {
+      return;
+    }
+    this.noteSnoozePresets(config.settings);
+    const label: string = config.environment !== undefined ? trimmedText(config.environment.label) : '';
+    if (label.length > 0) {
+      this.serverEnvironmentLabel = label;
+    }
+    const icon: string = typeof config.settings?.environmentIcon === 'string' ? config.settings.environmentIcon : '';
+    const machine: string = typeof config.environment?.platform?.machine === 'string'
+      ? config.environment.platform.machine : '';
+    this.serverMachineKind = icon.length > 0 ? icon : machine;
+  }
+
+  private noteSnoozePresets(settings: RawServerSettingsEntry | undefined): void {
+    if (settings !== undefined && Array.isArray(settings.snoozePresets)) {
+      this.snoozePresetSettings = settings.snoozePresets;
+      this.snoozePresetsEpoch += 1;
+      this.emitThreadsChanged();
+    }
+  }
+
+  snoozePresets(): SnoozePresetSettingWire[] | undefined {
+    return this.snoozePresetSettings;
+  }
+
+  /** EnvironmentMachineKind from getConfig; "server" until the config arrives, like iOS. */
+  machineKind(): string {
+    return this.serverMachineKind.length > 0 ? this.serverMachineKind : 'server';
+  }
+
+  /**
    * Skills + slash commands for the composer Skills panel.
    * When providerInstanceId is set, prefer that provider's rows but keep built-ins.
    */
-  slashMenuItems(providerInstanceId?: string): ProviderSlashMenuItem[] {
+  /** Read-scoped on the already paired Desktop. No secret reload or model refresh flags. */
+  async refreshThreadSlashMenu(instanceId: string, cwd: string): Promise<ProviderSlashMenuItem[] | null> {
+    if (this.closed || instanceId.length === 0 || cwd.length === 0) {
+      return null;
+    }
+    const request: ProviderWorkspaceRefreshInput = { instanceId: instanceId, cwd: cwd };
+    const raw: object = await this.client.request('server.refreshProviders', request);
+    if (this.closed) {
+      return null;
+    }
+    const config: RawServerConfigEntry = raw as RawServerConfigEntry;
+    const providers: RawProviderEntry[] | undefined = config.providers;
+    if (!Array.isArray(providers) || !providers.some((provider: RawProviderEntry): boolean =>
+      trimmedText(provider.instanceId) === instanceId)) {
+      return null;
+    }
+    return buildSlashMenuItems(config, instanceId, cwd);
+  }
+
+  slashMenuItems(providerInstanceId?: string, cwd?: string): ProviderSlashMenuItem[] {
     if (!this.modelOptionsLoaded) {
       return [];
     }
@@ -3337,14 +4667,10 @@ export class ThreadStore {
     if (target.length === 0) {
       return this.slashMenuCache.slice();
     }
-    const out: ProviderSlashMenuItem[] = [];
-    for (let i: number = 0; i < this.slashMenuCache.length; i++) {
-      const item: ProviderSlashMenuItem = this.slashMenuCache[i];
-      if (item.providerInstanceId.length === 0 || item.providerInstanceId === target) {
-        out.push(item);
-      }
+    if (this.slashMenuConfig === undefined) {
+      return [];
     }
-    return out;
+    return buildSlashMenuItems(this.slashMenuConfig, target, cwd ?? '');
   }
 
   /**
@@ -3368,12 +4694,12 @@ export class ThreadStore {
       return sticky;
     }
     for (let i: number = 0; i < options.length; i++) {
-      if (options[i].isDefault && !options[i].unavailable && !options[i].isLegacy) {
+      if (options[i].isDefault && !options[i].unavailable && !options[i].isLegacy && options[i].isHidden !== true) {
         return options[i].selection;
       }
     }
     for (let i: number = 0; i < options.length; i++) {
-      if (!options[i].unavailable && !options[i].isLegacy) {
+      if (!options[i].unavailable && !options[i].isLegacy && options[i].isHidden !== true) {
         return options[i].selection;
       }
     }
@@ -3453,10 +4779,81 @@ export class ThreadStore {
     }
   }
 
+  observeProjectClone(
+    projectId: string, onUpdate: (update: ProjectCloneUpdate) => void,
+  ): () => void {
+    if (this.closed) return (): void => {};
+    const sub: RpcSubscription<ProjectCloneStatusRow[]> =
+      this.client.subscribe<ProjectCloneStatusRow[]>('subscribeProjectClones', EMPTY_PAYLOAD);
+    let watching: boolean = true;
+    const close: () => void = (): void => {
+      if (!watching) return;
+      watching = false;
+      sub.interrupt();
+    };
+    sub.onChunk((rows: ProjectCloneStatusRow[]): void => {
+      if (!watching || this.closed || !Array.isArray(rows)) return;
+      const update: ProjectCloneUpdate | null = projectCloneUpdateFor(rows, projectId);
+      if (update === null) return;
+      onUpdate(update);
+      if (update.phase !== 'running') close();
+    });
+    sub.done.then((): void => {
+      if (!watching || this.closed) return;
+      watching = false;
+      onUpdate({ phase: 'unavailable', percent: -1 });
+    }).catch((): void => {
+      if (!watching || this.closed) return;
+      watching = false;
+      onUpdate({ phase: 'unavailable', percent: -1 });
+    });
+    return close;
+  }
+
+  /** Add or start a clone only on this owner's authenticated Desktop socket. */
+  async addProjectSource(input: ProjectSourceInput): Promise<ProjectSourceResult> {
+    if (this.closed) throw new Error('The connection has closed.');
+    const problem: string = projectSourceProblem(input);
+    if (problem.length > 0) throw new Error(problem);
+    const workspaceRoot: string = projectSourcePath(input.path);
+    const projectId: string = randomUuidV4();
+    const title: string = projectSourceTitle(workspaceRoot);
+    if (input.mode === 'clone') {
+      const payload: ProjectCloneStartWire = {
+        projectId: projectId,
+        title: title,
+        createdAt: new Date().toISOString(),
+        remoteUrl: projectSourceRemote(input.remoteUrl),
+        destinationPath: workspaceRoot,
+      };
+      const result: ProjectSourceReplyWire =
+        (await this.client.request('projectClone.start', payload)) as ProjectSourceReplyWire;
+      if (result.projectId !== projectId) throw new Error('The clone was not confirmed by this Desktop.');
+      return { projectId: projectId, cloneStarted: true };
+    }
+    const mutation: ProjectCreateSourceWire = {
+      type: 'project.create',
+      commandId: randomUuidV4(),
+      projectId: projectId,
+      title: title,
+      workspaceRoot: workspaceRoot,
+      createWorkspaceRootIfMissing: input.mode === 'create',
+      defaultModelSelection: null,
+    };
+    const result: ProjectSourceReplyWire =
+      (await this.client.request('projects.mutate', mutation)) as ProjectSourceReplyWire;
+    if (result.id !== projectId) throw new Error('The project was not confirmed by this Desktop.');
+    return { projectId: projectId, cloneStarted: false };
+  }
+
   /**
    * The server's "no project" scratch project, created on first use. Its shell row
    * arrives with the next delta; a local hint keeps the draft openable meanwhile.
    */
+  supportsTriage(): boolean {
+    return !this.closed && this.triageSupported;
+  }
+
   async ensureScratchProject(): Promise<string> {
     if (this.closed) {
       throw new Error('The thread store is closed');
@@ -3498,12 +4895,17 @@ export class ThreadStore {
           providerKey: row.providerKey,
           providerLabel: row.providerLabel,
           providerDriver: row.providerDriver,
+          providerIconUrl: row.providerIconUrl,
           selection: row.selection,
           isDefault: row.isDefault,
           isLegacy: row.isLegacy,
           unavailable: row.unavailable,
           isUnavailable: row.isUnavailable,
           isFavorite: favorite,
+          isHidden: row.isHidden,
+          canHide: row.canHide,
+          supportedRuntimeModes: row.supportedRuntimeModes,
+          optionDescriptors: row.optionDescriptors,
         };
         rebuilt.push(copy);
       } else {
@@ -3541,6 +4943,83 @@ export class ThreadStore {
       setModelFavorites: favorites,
     };
     const payload: UpdateSettingsRpcPayload = {
+      patch: patchObject,
+    };
+    await this.client.request('server.updateSettings', payload);
+  }
+
+  /**
+   * iOS ThreadSettingsSheet toggleHidden -> server.updateSettings setModelsHidden.
+   */
+  async toggleModelHidden(provider: string, model: string, hidden: boolean): Promise<void> {
+    const instanceId: string = provider.trim();
+    const slug: string = model.trim();
+    if (instanceId.length === 0 || slug.length === 0) {
+      return;
+    }
+    const key: string = `${instanceId}:${slug}`;
+    const rebuilt: ModelOption[] = [];
+    for (let i: number = 0; i < this.modelOptionsCache.length; i++) {
+      const row: ModelOption = this.modelOptionsCache[i];
+      if (row.key === key) {
+        const copy: ModelOption = {
+          key: row.key,
+          label: row.label,
+          subtitle: row.subtitle,
+          provider: row.provider,
+          providerKey: row.providerKey,
+          providerLabel: row.providerLabel,
+          providerDriver: row.providerDriver,
+          providerIconUrl: row.providerIconUrl,
+          selection: row.selection,
+          isDefault: row.isDefault,
+          isLegacy: row.isLegacy,
+          unavailable: row.unavailable,
+          isUnavailable: row.isUnavailable,
+          isFavorite: row.isFavorite,
+          isHidden: hidden,
+          canHide: row.canHide,
+          supportedRuntimeModes: row.supportedRuntimeModes,
+          optionDescriptors: row.optionDescriptors,
+        };
+        rebuilt.push(copy);
+      } else {
+        rebuilt.push(row);
+      }
+    }
+    this.modelOptionsCache = rebuilt;
+    if (this.modelOptionsSettings !== undefined) {
+      const prefs: Record<string, RawModelPreferencesEntry> =
+        this.modelOptionsSettings.providerModelPreferences !== undefined &&
+        this.modelOptionsSettings.providerModelPreferences !== null
+          ? this.modelOptionsSettings.providerModelPreferences
+          : {};
+      const currentPref: RawModelPreferencesEntry = prefs[instanceId] !== undefined ? prefs[instanceId] : {};
+      const prevHidden: string[] = Array.isArray(currentPref.hiddenModels) ? currentPref.hiddenModels.slice() : [];
+      const nextHidden: string[] = [];
+      for (let i: number = 0; i < prevHidden.length; i++) {
+        if (prevHidden[i] !== slug) {
+          nextHidden.push(prevHidden[i]);
+        }
+      }
+      if (hidden) {
+        nextHidden.push(slug);
+      }
+      prefs[instanceId] = {
+        hiddenModels: nextHidden,
+        modelOrder: currentPref.modelOrder,
+      };
+      this.modelOptionsSettings.providerModelPreferences = prefs;
+    }
+    const hiddenEntry: ModelHiddenToggleEntry = {
+      provider: instanceId,
+      model: slug,
+      hidden: hidden,
+    };
+    const patchObject: ModelHiddenSettingsPatch = {
+      setModelsHidden: [hiddenEntry],
+    };
+    const payload: UpdateHiddenSettingsRpcPayload = {
       patch: patchObject,
     };
     await this.client.request('server.updateSettings', payload);
@@ -3790,11 +5269,15 @@ export class ThreadStore {
     const out: ThreadSummary[] = [];
     this.archivedThreadMap.forEach((summary: ThreadSummary) => {
       if (summary.archivedAt.length > 0) {
-        out.push(summary);
+        out.push(this.presentThreadProvider(summary));
       }
     });
     out.sort((a: ThreadSummary, b: ThreadSummary) => compareIsoDesc(a.updatedAt, b.updatedAt));
     return out;
+  }
+
+  activeContextUsedTokens(): number {
+    return this.activeContextTokens;
   }
 
   messages(): ThreadMessage[] {
@@ -3806,9 +5289,68 @@ export class ThreadStore {
       }
       // Each turn item keeps its own row: the feed groups a run's work itself, and a
       // merged reasoning block could no longer expand per step.
-      out.push(msg);
+      out.push(this.withLiveSubagent(msg));
     }
     return out;
+  }
+
+  private ingestLiveSubagent(agent: RawSubagent): boolean {
+    if (agent === null || typeof agent !== 'object' || this.activeThreadId === null ||
+      agent.threadId !== this.activeThreadId ||
+      typeof agent.id !== 'string' || agent.id.length === 0 ||
+      typeof agent.status !== 'string' || agent.status.length === 0 ||
+      typeof agent.updatedAt !== 'string') {
+      return false;
+    }
+    const timestamp: number = Date.parse(agent.updatedAt);
+    const prior: RawSubagent | undefined = this.liveSubagents.get(agent.id);
+    if (!Number.isFinite(timestamp) || (prior?.updatedAt !== undefined && timestamp < Date.parse(prior.updatedAt))) {
+      return false;
+    }
+    this.liveSubagents.set(agent.id, agent);
+    return true;
+  }
+
+  private withLiveSubagent(msg: ThreadMessage): ThreadMessage {
+    if (msg.role !== 'system' || msg.itemType !== 'subagent' || msg.subagentId === undefined) {
+      return msg;
+    }
+    const live: RawSubagent | undefined = this.liveSubagents.get(msg.subagentId);
+    if (live === undefined || live.threadId !== this.activeThreadId ||
+      live.status === undefined || live.updatedAt === undefined) {
+      return msg;
+    }
+    // Match iOS's subagent group: live status/elapsed/details are looked up
+    // by the roster id, falling back to the item for fields it does not have.
+    // ArkTS requires named fields. Preserve the original item/child route
+    // and run grouping, without mutating the stored transcript row.
+    return {
+      id: msg.id,
+      role: msg.role,
+      text: msg.text,
+      createdAt: msg.createdAt,
+      updatedAt: live.updatedAt,
+      pending: isActiveTurnItemStatus(live.status),
+      itemType: msg.itemType,
+      status: msg.status,
+      sourceThreadId: msg.sourceThreadId,
+      senderThreadId: msg.senderThreadId,
+      subagentId: msg.subagentId,
+      subagentTitle: msg.subagentTitle,
+      subagentStatus: live.status,
+      providerTurnId: msg.providerTurnId,
+      subagentDriver: msg.subagentDriver,
+      subagentRunsOn: msg.subagentRunsOn,
+      subagentStartedAt: live.startedAt ?? msg.subagentStartedAt,
+      subagentCompletedAt: live.completedAt ?? msg.subagentCompletedAt,
+      subagentDetail: live.result ?? live.progress ?? msg.subagentDetail,
+      subagentModel: live.model ?? live.modelSelection?.model ?? msg.subagentModel,
+      subagentEffort: live.modelSelection?.reasoningEffort ?? live.modelSelection?.effort ?? msg.subagentEffort,
+      runId: msg.runId,
+      runStartedAt: msg.runStartedAt,
+      runCompletedAt: msg.runCompletedAt,
+      runStatus: msg.runStatus,
+    };
   }
 
   onMessagesChanged(handler: () => void): void {
@@ -4396,19 +5938,27 @@ export class ThreadStore {
       return;
     }
     const generation: number = this.openGeneration;
+    const ownsHistoryRequest: () => boolean = (): boolean =>
+      !this.closed && generation === this.openGeneration && this.activeThreadId === threadId;
     this.historyLoadingValue = true;
     this.emitMessagesChanged();
     try {
       const page: ThreadHistoryPage = await api.threadHistory(threadId, cursor);
-      if (this.closed || generation !== this.openGeneration || this.activeThreadId !== threadId) {
+      if (!ownsHistoryRequest()) {
         return;
       }
       let older: ThreadMessage[] = await this.olderMessagesFromHistory(threadId, page);
-      if (older.length === 0) {
-        // The page named no row; the transcript holds the same rows with their
-        // bodies, so it is the fallback that can fill them.
+      // Detail hydration can outlive the selected thread. Its rows, cursors
+      // and transcript fallback must never affect a newer open generation.
+      if (!ownsHistoryRequest()) {
+        return;
+      }
+      if (older.length === 0 &&
+        page.items.every((entry: ThreadHistoryItem): boolean => entry.projectedItem === undefined)) {
+        // Only legacy reference-only pages need the old transcript fallback.
+        // A V2 projected page can legitimately consist of non-feed items.
         older = await this.olderMessagesFromTranscript(threadId);
-        if (this.closed || generation !== this.openGeneration || this.activeThreadId !== threadId) {
+        if (!ownsHistoryRequest()) {
           return;
         }
         // The transcript is the whole thread, so it names everything older no
@@ -4438,19 +5988,23 @@ export class ThreadStore {
         return;
       }
       this.messageOrder = olderIds.concat(this.messageOrder);
+      this.olderHistoryLoaded = true;
       this.emitMessagesChanged();
     } catch (caught) {
-      this.emitError(`Failed to load older messages: ${formatErrorMessage(caught as Object)}`);
+      if (ownsHistoryRequest()) {
+        this.emitError(`Failed to load older messages: ${formatErrorMessage(caught as Object)}`);
+      }
     } finally {
-      this.historyLoadingValue = false;
-      this.emitMessagesChanged();
+      if (ownsHistoryRequest()) {
+        this.historyLoadingValue = false;
+        this.emitMessagesChanged();
+      }
     }
   }
 
   /**
-   * The history page names each older turn item but carries no body, so each one
-   * is read in full before it joins the feed. Rows that cannot be read are skipped;
-   * one missing body must not stop the rest of the page.
+   * V2 history pages carry projected items directly. Older reference-only
+   * responses still use the thread-local detail lookup in bounded batches.
    */
   private async olderMessagesFromHistory(
     threadId: string,
@@ -4464,11 +6018,20 @@ export class ThreadStore {
       const end: number = Math.min(start + HISTORY_HYDRATE_BATCH_SIZE, items.length);
       const reads: Array<Promise<ThreadMessage | null>> = [];
       for (let i = start; i < end; i++) {
-        const itemId: string = items[i].id;
-        if (itemId.length === 0) {
-          continue;
+        const row: ThreadHistoryItem = items[i];
+        if (row.projectedItem !== undefined) {
+          let itemMessage: ThreadMessage | null = null;
+          try {
+            itemMessage = extractTurnItemAsMessage(
+              row.projectedItem as RawTurnItem, '', this.messageTextById, this.runMap,
+            );
+          } catch (_caught) {
+            // A non-renderable projected row cannot suppress the rest of the page.
+          }
+          reads.push(Promise.resolve(itemMessage));
+        } else if (row.id.length > 0) {
+          reads.push(this.readHistoryMessage(threadId, row.id));
         }
-        reads.push(this.readHistoryMessage(threadId, itemId));
       }
       const loaded: Array<ThreadMessage | null> = await Promise.all(reads);
       for (let i = 0; i < loaded.length; i++) {
@@ -4543,6 +6106,7 @@ export class ThreadStore {
 
   close(): void {
     this.closed = true;
+    this.originalRendererShellObserver = null;
     if (this.shellSubscription !== null) {
       this.shellSubscription.interrupt();
       this.shellSubscription = null;
@@ -4735,27 +6299,11 @@ export class ThreadStore {
       this.archivedThreadMap.set(summary.id, summary);
       return removed;
     }
-    const previous: ThreadSummary | undefined = this.threadMap.get(summary.id);
-    const wasWorking: boolean = previous !== undefined && threadSummaryLooksWorking(previous);
     this.archivedThreadMap.delete(summary.id);
     this.threadMap.set(summary.id, summary);
     if (this.activeThreadId === summary.id && this.activeRunId === null) {
       // The live run owns the status while it works; the list row only fills the gaps.
       this.activeThreadStatusValue = normalizeThreadDisplayStatus(summary.status);
-    }
-    if (wasWorking && !threadSummaryLooksWorking(summary)) {
-      const settleStatus: string = summary.latestRunStatus.length > 0
-        ? summary.latestRunStatus
-        : summary.status;
-      const notifyTitle: string = summary.title.trim().length > 0
-        ? summary.title
-        : this.resolveThreadNotifyTitle(summary.id);
-      notifyRunCompletedIfBackgrounded(
-        summary.id,
-        notifyTitle,
-        settleStatus,
-        summary.projectTitle,
-      );
     }
     return true;
   }
@@ -4773,9 +6321,24 @@ export class ThreadStore {
         this.olderSettledRemaining,
         this.shellSeedError.length,
       );
-      // If the seed missed the cut (or a bad frame cleared it before this harden), re-pull HTTP.
-      void this.refreshOlderSettledFromHttpIfMissing();
+      // The legacy path retains its ordinary refresh/recount. Strict startup never re-reads the seed.
+      if (this.originalRendererShellObserver === null) { void this.refreshOlderSettledFromHttpIfMissing(); }
       return true;
+    }
+    if (kind === 'snapshot-required') {
+      // The server could not replay from the held cursor: seed over HTTP once, then subscribe from that cursor.
+      hilog.info(SHELL_LOG_DOMAIN, SHELL_LOG_TAG, 'shell resume refused; reseeding over HTTP');
+      this.shellSynchronizedValue = false;
+      const original = this.originalRendererShellObserver;
+      if (original !== null) {
+        try { original.snapshotRequired(); } catch (_ignored) {}
+        const sub = this.shellSubscription;
+        this.shellSubscription = null;
+        sub?.interrupt();
+        return false;
+      }
+      this.start().catch((_caught: Object): void => {});
+      return false;
     }
     if (kind === 'snapshot' && raw.snapshot !== undefined) {
       const snapshot: RawShellSnapshot = raw.snapshot;
@@ -4810,6 +6373,7 @@ export class ThreadStore {
         );
         return false;
       }
+      // Even an authoritative socket snapshot does not replace the verified original RN HTTP seed.
       this.shellSnapshotSequenceValue = nextSequence;
       this.replaceShellThreadsFromSnapshot(snapshot.threads);
       this.applyOlderSettledCut(snapshot.olderSettled);
@@ -4933,6 +6497,17 @@ export class ThreadStore {
       this.hasMoreHistoryValue = projection.hasMoreHistory;
     }
 
+    const snapshotThread: RawAppThread | undefined = projection.thread;
+    this.liveSubagents.clear();
+    if (this.activeThreadId !== null && snapshotThread?.id === this.activeThreadId &&
+      Array.isArray(projection.subagents)) {
+      for (let i = 0; i < projection.subagents.length; i++) {
+        this.ingestLiveSubagent(projection.subagents[i]);
+      }
+    }
+    this.guestShareSnapshotKnown = snapshotThread !== undefined && snapshotThread.id === this.activeThreadId &&
+      (snapshotThread.deletedAt === undefined || snapshotThread.deletedAt === null);
+    this.guestShareState = this.guestShareSnapshotKnown ? guestShareReviewState(snapshotThread?.guestShare) : null;
     if (projection.thread !== undefined && typeof projection.thread.status === 'string') {
       this.activeThreadStatusValue = normalizeThreadDisplayStatus(projection.thread.status);
     }
@@ -5089,6 +6664,10 @@ export class ThreadStore {
         if ((existing.text.length === 0) && typeof m.text === 'string' && m.text.length > 0) {
           existing.text = m.text;
         }
+        const mergedRecords: object[] = readContextRecords(m.context);
+        if (existing.contextRecords === undefined && mergedRecords.length > 0) {
+          existing.contextRecords = mergedRecords;
+        }
         this.upsertMessage(existing);
         continue;
       }
@@ -5112,6 +6691,10 @@ export class ThreadStore {
       if (attachments.length > 0) {
         message.attachments = attachments;
       }
+      const contextRecords: object[] = readContextRecords(m.context);
+      if (contextRecords.length > 0) {
+        message.contextRecords = contextRecords;
+      }
       this.upsertMessage(message);
     }
 
@@ -5129,6 +6712,86 @@ export class ThreadStore {
       }
     }
     this.optimisticUserIds = stillOptimistic;
+
+    // Extract active provider thread context token usage (iOS compactBeforeSendTokens).
+    let usedTokens: number = 0;
+    const activePtId: string = projection.thread !== undefined && typeof projection.thread.activeProviderThreadId === 'string'
+      ? projection.thread.activeProviderThreadId
+      : '';
+    if (Array.isArray(projection.providerThreads)) {
+      for (let i: number = 0; i < projection.providerThreads.length; i++) {
+        const pt: RawProviderThread = projection.providerThreads[i];
+        const cu: RawProviderContextUsage | null | undefined = pt.contextUsage;
+        if (cu !== undefined && cu !== null && typeof cu.usedTokens === 'number' && cu.usedTokens > 0) {
+          if (activePtId.length > 0 && pt.id === activePtId) {
+            usedTokens = cu.usedTokens;
+            break;
+          }
+          if (cu.usedTokens > usedTokens) {
+            usedTokens = cu.usedTokens;
+          }
+        }
+      }
+    }
+    this.activeContextTokens = usedTokens;
+
+    // Stably sort messageOrder chronologically by createdAt so older rawMessages
+    // outside the visibleTurnItems tail window never get appended after newer messages.
+    const indexById: Map<string, number> = new Map<string, number>();
+    for (let i: number = 0; i < this.messageOrder.length; i++) {
+      indexById.set(this.messageOrder[i], i);
+    }
+    this.messageOrder.sort((aId: string, bId: string): number => {
+      const aMsg: ThreadMessage | undefined = this.messageMap.get(aId);
+      const bMsg: ThreadMessage | undefined = this.messageMap.get(bId);
+      const aTs: number = aMsg !== undefined && aMsg.createdAt.length > 0 ? Date.parse(aMsg.createdAt) : NaN;
+      const bTs: number = bMsg !== undefined && bMsg.createdAt.length > 0 ? Date.parse(bMsg.createdAt) : NaN;
+      if (!isNaN(aTs) && !isNaN(bTs) && aTs !== bTs) {
+        return aTs - bTs;
+      }
+      const aIdx: number = indexById.get(aId) ?? 0;
+      const bIdx: number = indexById.get(bId) ?? 0;
+      return aIdx - bIdx;
+    });
+    this.restoreCarriedOlderHistory();
+  }
+
+  /**
+   * Puts the rows Load earlier added back in front of a reopened thread's snapshot, only
+   * when the snapshot's first row is among them, so no gap can open between the two.
+   */
+  private restoreCarriedOlderHistory(): void {
+    const carried: CarriedOlderHistory | null = this.carriedOlderHistory;
+    this.carriedOlderHistory = null;
+    if (carried === null || this.messageOrder.length === 0) {
+      return;
+    }
+    const firstId: string = this.messageOrder[0];
+    let overlap: number = -1;
+    for (let i: number = 0; i < carried.rows.length; i++) {
+      if (carried.rows[i].id === firstId) {
+        overlap = i;
+        break;
+      }
+    }
+    if (overlap <= 0) {
+      return;
+    }
+    const prefix: string[] = [];
+    for (let i: number = 0; i < overlap; i++) {
+      const row: ThreadMessage = carried.rows[i];
+      if (!this.messageMap.has(row.id)) {
+        this.messageMap.set(row.id, row);
+        prefix.push(row.id);
+      }
+    }
+    if (prefix.length === 0) {
+      return;
+    }
+    this.messageOrder = prefix.concat(this.messageOrder);
+    this.historyCursorValue = carried.cursor;
+    this.hasMoreHistoryValue = carried.hasMore;
+    this.olderHistoryLoaded = true;
   }
 
   private applyThreadEvent(event: RawDomainEvent): boolean {
@@ -5143,6 +6806,18 @@ export class ThreadStore {
     const occurredAt: string = typeof event.occurredAt === 'string' ? event.occurredAt : '';
     if (event.payload === undefined) {
       return false;
+    }
+    if (eventType === 'thread.guest-share-updated') {
+      const updated: RawAppThread = event.payload as RawAppThread;
+      if (this.activeThreadId !== null && updated.id === this.activeThreadId) {
+        this.guestShareState = guestShareReviewState(updated.guestShare);
+        this.guestShareSnapshotKnown = updated.deletedAt === undefined || updated.deletedAt === null;
+        return true;
+      }
+      return false;
+    }
+    if (eventType === 'subagent.updated') {
+      return this.ingestLiveSubagent(event.payload as RawSubagent);
     }
     if (eventType === 'message.updated') {
       const msg: RawConversationMessage = event.payload as RawConversationMessage;
@@ -5179,11 +6854,22 @@ export class ThreadStore {
           eventMessage.attachments = existing.attachments;
         }
       }
-      if (eventMessage.runId === undefined) {
-        const existing: ThreadMessage | undefined = this.messageMap.get(msg.id);
-        if (existing !== undefined && existing.runId !== undefined) {
-          eventMessage.runId = existing.runId;
-        }
+      const previous: ThreadMessage | undefined = this.messageMap.get(msg.id);
+      if (eventMessage.runId === undefined && previous !== undefined && previous.runId !== undefined) {
+        eventMessage.runId = previous.runId;
+      }
+      // A conversation message carries no phase/delivery; keep what the turn item recorded.
+      if (previous !== undefined && previous.phase !== undefined) {
+        eventMessage.phase = previous.phase;
+      }
+      if (previous !== undefined && previous.delivery !== undefined) {
+        eventMessage.delivery = previous.delivery;
+      }
+      const eventRecords: object[] = readContextRecords(msg.context);
+      if (eventRecords.length > 0) {
+        eventMessage.contextRecords = eventRecords;
+      } else if (previous !== undefined && previous.contextRecords !== undefined) {
+        eventMessage.contextRecords = previous.contextRecords;
       }
       this.upsertMessage(eventMessage);
       return true;
@@ -5302,16 +6988,6 @@ export class ThreadStore {
           this.activeThreadStatusValue = normalizeThreadDisplayStatus(run.status);
           this.stopPendingValue = false;
           this.stopPendingRunId = '';
-          if (this.activeThreadId !== null && this.activeThreadId.length > 0) {
-            const activeTitle: string = this.resolveActiveThreadTitle();
-            const activeProject: string = this.resolveThreadNotifyProject(this.activeThreadId);
-            notifyRunCompletedIfBackgrounded(
-              this.activeThreadId,
-              activeTitle,
-              run.status,
-              activeProject,
-            );
-          }
         } else if (this.activeRunId === null) {
           this.stopPendingValue = false;
           this.stopPendingRunId = '';
@@ -5321,6 +6997,8 @@ export class ThreadStore {
       return false;
     }
     if (eventType === 'thread.deleted') {
+      this.guestShareState = null;
+      this.guestShareSnapshotKnown = false;
       this.activeThreadStatusValue = 'deleted';
       this.activeRunId = null;
       this.activeTurnRunId = null;

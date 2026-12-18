@@ -19,9 +19,11 @@ const STATUS_KEY: string = 'pushStatus';
 const UPDATED_KEY: string = 'pushUpdatedAtMs';
 const DOMAIN: number = 0x3200;
 const TAG: string = 'PushRegistration';
+const PERMISSION_OFF_MESSAGE: string = 'Notification permission is off.';
 
 export type PushRegistrationStatus =
   | 'idle'
+  | 'permission-off'
   | 'ready'
   | 'unavailable'
   | 'rights-inactive'
@@ -66,7 +68,7 @@ export function readPushRegistrationSnapshot(context: common.Context | null): Pu
     const token: string = typeof tokenRaw === 'string' ? tokenRaw : '';
     const status: PushRegistrationStatus =
       statusRaw === 'ready' || statusRaw === 'unavailable' || statusRaw === 'rights-inactive' ||
-        statusRaw === 'error' || statusRaw === 'idle'
+        statusRaw === 'error' || statusRaw === 'idle' || statusRaw === 'permission-off'
         ? statusRaw as PushRegistrationStatus
         : 'idle';
     const updatedAtMs: number = typeof updatedRaw === 'number' ? updatedRaw : 0;
@@ -79,7 +81,9 @@ export function readPushRegistrationSnapshot(context: common.Context | null): Pu
           ? 'Push rights are not activated for this app in AGC.'
           : status === 'unavailable'
             ? 'This device cannot obtain a Push token.'
-            : cachedSnapshot.message,
+            : status === 'permission-off'
+              ? PERMISSION_OFF_MESSAGE
+              : cachedSnapshot.message,
       updatedAtMs: updatedAtMs,
     };
   } catch (_caught) {
@@ -264,44 +268,20 @@ async function openNotificationSettingsFallback(
 }
 
 /**
- * Startup-safe check: request the first-time system auth dialog only.
- * Does NOT open the settings half-modal on 1600004 (avoid nagging every launch
- * after a prior deny). Use promptEnableNotification() from About / Settings for
- * the secondary settings sheet.
- */
-export async function ensureNotificationPermission(context: common.Context): Promise<boolean> {
-  let enabled: boolean = false;
-  try {
-    enabled = await notificationManager.isNotificationEnabled();
-  } catch (caught) {
-    hilog.warn(DOMAIN, TAG, 'isNotificationEnabled failed %{public}s', JSON.stringify(caught));
-  }
-  if (enabled) {
-    await ensureServiceInformationSlot();
-    return true;
-  }
-  try {
-    const uiContext: common.UIAbilityContext = context as common.UIAbilityContext;
-    await notificationManager.requestEnableNotification(uiContext);
-    hilog.info(DOMAIN, TAG, 'startup requestEnableNotification resolved');
-  } catch (caught) {
-    const code: number = (caught as BusinessError).code ?? 0;
-    // 1600004 = already denied / Has popped — leave secondary grant to About.
-    hilog.warn(DOMAIN, TAG, 'startup requestEnableNotification failed code=%{public}d', code);
-  }
-  const granted: boolean = await readNotificationEnabled();
-  if (granted) {
-    await ensureServiceInformationSlot();
-  }
-  return granted;
-}
-
-/**
- * Requests an AGC Push token. Safe to call from Ability onCreate / onForeground.
- * Never logs the raw token.
+ * Gets an AGC Push token only with existing system authorization.
+ * Startup and foreground refresh must never open a permission dialog.
  */
 export async function refreshPushRegistration(context: common.Context): Promise<PushRegistrationSnapshot> {
-  await ensureNotificationPermission(context);
+  if (!(await isNotificationPermissionEnabled())) {
+    const snapshot: PushRegistrationSnapshot = {
+      token: '',
+      status: 'permission-off',
+      message: PERMISSION_OFF_MESSAGE,
+      updatedAtMs: Date.now(),
+    };
+    persist(context, snapshot);
+    return snapshot;
+  }
   await ensureServiceInformationSlot();
   try {
     const token: string = await pushService.getToken();

@@ -60,6 +60,16 @@ export function durableHasKey(key: string): boolean {
   }
 }
 
+// The restart root must not mistake a prefs read error for an enabled environment.
+export function checkedDurableReadString(key: string): string | null {
+  const store = resolveStore();
+  if (store === null) { return null; }
+  try {
+    const raw = store.getSync(key, '');
+    return typeof raw === 'string' ? raw : null;
+  } catch (_caught) { return null; }
+}
+
 export function durableReadString(key: string, fallback: string): string {
   const store: preferences.Preferences | null = resolveStore();
   if (store === null) {

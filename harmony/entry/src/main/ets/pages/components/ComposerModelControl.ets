@@ -33,6 +33,7 @@ export interface ProviderOptionDescriptor {
   options?: ProviderOptionChoice[];
   currentValue?: string | boolean;
   role?: string;
+  promptInjectedValues?: string[];
 }
 
 export interface ModelOptionItem {
@@ -43,14 +44,103 @@ export interface ModelOptionItem {
   providerKey: string;
   providerLabel: string;
   providerDriver: string;
+  providerIconUrl?: string;
   isDefault: boolean;
   isLegacy: boolean;
   isUnavailable?: boolean;
   isHidden?: boolean;
+  canHide?: boolean;
   isFavorite?: boolean;
   supportedRuntimeModes?: string[];
   optionDescriptors?: ProviderOptionDescriptor[];
   selection: ModelSelectionPayload;
+}
+
+/** Per-model remembered option selections (aligned with iOS thread settings option memory). */
+export class ModelOptionMemoryStore {
+  private readonly entries: Map<string, ProviderOptionSelection[]> =
+    new Map<string, ProviderOptionSelection[]>();
+
+  private keyFor(instanceId: string, model: string): string {
+    return `${instanceId}:${model}`;
+  }
+
+  save(instanceId: string, model: string, options: ProviderOptionSelection[] | undefined): void {
+    const k: string = this.keyFor(instanceId, model);
+    if (options === undefined || options.length === 0) {
+      this.entries.delete(k);
+      return;
+    }
+    const copy: ProviderOptionSelection[] = [];
+    for (let i: number = 0; i < options.length; i++) {
+      copy.push({ id: options[i].id, value: options[i].value });
+    }
+    this.entries.set(k, copy);
+  }
+
+  read(instanceId: string, model: string): ProviderOptionSelection[] | undefined {
+    const found: ProviderOptionSelection[] | undefined = this.entries.get(this.keyFor(instanceId, model));
+    if (found === undefined || found.length === 0) {
+      return undefined;
+    }
+    const copy: ProviderOptionSelection[] = [];
+    for (let i: number = 0; i < found.length; i++) {
+      copy.push({ id: found[i].id, value: found[i].value });
+    }
+    return copy;
+  }
+}
+
+export const modelOptionMemory: ModelOptionMemoryStore = new ModelOptionMemoryStore();
+
+export function isUltrathinkPrompt(text: string): boolean {
+  return /\bultrathink\b/i.test(text);
+}
+
+export function descriptorSupportsPromptValue(
+  desc: ProviderOptionDescriptor,
+  valueId: string,
+): boolean {
+  if (desc.promptInjectedValues !== undefined && desc.promptInjectedValues.indexOf(valueId) >= 0) {
+    return true;
+  }
+  if (desc.options !== undefined) {
+    for (let i: number = 0; i < desc.options.length; i++) {
+      if (desc.options[i].id === valueId) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Cursor ACP can default Fast to true; T3 requires explicit fastMode: false when omitted. */
+export function withImplicitFastModeDefault(
+  option: ModelOptionItem | null,
+  selections: ProviderOptionSelection[] | undefined,
+): ProviderOptionSelection[] | undefined {
+  if (option === null || option.optionDescriptors === undefined) {
+    return selections;
+  }
+  let hasFastModeDesc: boolean = false;
+  for (let i: number = 0; i < option.optionDescriptors.length; i++) {
+    const d: ProviderOptionDescriptor = option.optionDescriptors[i];
+    if (d.type === 'boolean' && d.id === 'fastMode') {
+      hasFastModeDesc = true;
+      break;
+    }
+  }
+  if (!hasFastModeDesc) {
+    return selections;
+  }
+  const base: ProviderOptionSelection[] = selections !== undefined ? selections.slice() : [];
+  for (let i: number = 0; i < base.length; i++) {
+    if (base[i].id === 'fastMode') {
+      return base;
+    }
+  }
+  base.push({ id: 'fastMode', value: false });
+  return base;
 }
 
 export function resolveCurrentModelOption(
@@ -146,10 +236,12 @@ export function buildTraitSummary(
   option: ModelOptionItem | null,
   selection: ModelSelectionPayload | null,
   reportedSelection: ModelSelectionPayload | null,
+  prompt: string = '',
 ): string {
   if (option === null || option.optionDescriptors === undefined) {
     return '';
   }
+  const promptHasUltrathink: boolean = prompt.length > 0 && isUltrathinkPrompt(prompt);
   const parts: string[] = [];
   let reasoningIndex: number = -1;
   let speedLabel: string = '';
@@ -186,7 +278,10 @@ export function buildTraitSummary(
       }
       continue;
     }
-    const label: string = resolveDescriptorChoiceLabel(desc, selection, reportedSelection);
+    let label: string = resolveDescriptorChoiceLabel(desc, selection, reportedSelection);
+    if (promptHasUltrathink && isReasoningDescriptor(desc) && descriptorSupportsPromptValue(desc, 'ultrathink')) {
+      label = 'Ultrathink';
+    }
     if (label.length === 0) {
       continue;
     }
@@ -363,6 +458,8 @@ export struct ComposerModelControl {
   @Prop selection: ModelSelectionPayload | null = null;
   /** iOS reportedSelection — session-reported options fill gaps the picker left unset. */
   @Prop reportedSelection: ModelSelectionPayload | null = null;
+  /** Draft prompt text used to detect prompt-injected options like ultrathink. */
+  @Prop prompt: string = '';
   @Prop disabled: boolean = false;
   @Prop usesLargeControls: boolean = false;
   @Prop compactMode: boolean = false;
@@ -391,6 +488,13 @@ export struct ComposerModelControl {
     return '';
   }
 
+  private providerIconUrl(): string {
+    if (this.modelOption !== null && this.modelOption.providerIconUrl !== undefined) {
+      return this.modelOption.providerIconUrl;
+    }
+    return '';
+  }
+
   private providerLabel(): string {
     if (this.modelOption !== null && this.modelOption.providerLabel.length > 0) {
       return this.modelOption.providerLabel;
@@ -402,7 +506,7 @@ export struct ComposerModelControl {
   }
 
   private summaryText(): string {
-    return buildTraitSummary(this.modelOption, this.selection, this.reportedSelection);
+    return buildTraitSummary(this.modelOption, this.selection, this.reportedSelection, this.prompt);
   }
 
   private iconSize(): number {
@@ -457,7 +561,7 @@ export struct ComposerModelControl {
   build() {
     Row({ space: 6 }) {
       // iOS ComposerModelControl uses ProviderIcon (PNG/SVG), not a letter-in-circle badge.
-      ProviderIcon({ driver: this.driverName(), iconSize: this.iconSize() })
+      ProviderIcon({ driver: this.driverName(), fallbackHint: this.providerLabel(), iconUrl: this.providerIconUrl(), iconSize: this.iconSize() })
 
       // Expanded: provider name + model/traits (QA: never initials-only).
       // Compact (same row as Ask anything): iOS iconOnly — provider icon + chevron only, so

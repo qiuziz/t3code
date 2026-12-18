@@ -1,28 +1,30 @@
 {
   "apiType": "stageMode",
   "buildOption": {
-  },
-  "buildOptionSet": [
-    {
-      "name": "release",
-      "arkOptions": {
-        "obfuscation": {
-          "ruleOptions": {
-            "enable": false,
-            "files": [
-              "./obfuscation-rules.txt"
-            ]
-          }
-        }
-      }
+    "externalNativeOptions": {
+      "path": "./src/main/cpp/CMakeLists.txt",
+      "arguments": "-DUSE_HERMES=ON -DT3_ORIGINAL_REQUIRE_RNOH088=ON -DCMAKE_JOB_POOLS=original=1 -DCMAKE_JOB_POOL_COMPILE=original -DCMAKE_JOB_POOL_LINK=original",
+      "abiFilters": [
+        "arm64-v8a"
+      ]
     },
-  ],
+    "removePermissions": [
+      {
+        "name": "ohos.permission.VIBRATE"
+      }
+    ],
+    "nativeLib": {
+      "filter": {
+        "excludes": [
+          "**/x86_64/**",
+          "**/libt3_original_rngh35_rnoh088.so"
+        ]
+      }
+    }
+  },
   "targets": [
     {
       "name": "default"
-    },
-    {
-      "name": "ohosTest",
     }
   ]
 }

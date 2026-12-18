@@ -158,10 +158,15 @@ export function toComposerContextChips(attachments: UploadedChatAttachment[]): C
   const chips: ComposerContextChipItem[] = [];
   for (let i: number = 0; i < attachments.length; i++) {
     const item: UploadedChatAttachment = attachments[i];
+    const mime: string = (item.mimeType ?? '').trim().toLowerCase();
+    const attachmentMedia: 'image' | 'video' | undefined =
+      item.type === 'image' || mime.startsWith('image/') ? 'image' :
+      mime.startsWith('video/') ? 'video' : undefined;
     chips.push({
       id: item.id,
       label: item.name,
       kind: 'attachment',
+      attachmentMedia,
       removable: true,
     });
   }

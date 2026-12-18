@@ -1,0 +1,62 @@
+#include "RNOH/PackageProvider.h"
+#include "originalCompactStack/OriginalCompactStackPackage.h"
+#include "originalLegacyEnvelope/OriginalLegacyEnvelopePackage.h"
+#include "originalWorkspaceHeader/OriginalWorkspaceHeaderPackage.h"
+#include "originalWorkspaceSplit/OriginalWorkspaceSplitPackage.h"
+#include "originalWorkspaceTabs/OriginalWorkspaceTabsPackage.h"
+#include "originalSidebarDock/OriginalSidebarDockPackage.h"
+#include "originalSafeArea/OriginalSafeAreaFabricPackage.h"
+#include "keyboard/OriginalKeyboardPackage.h"
+#include "originalRuntime/OriginalRNGH35ModulePackage.h"
+#include "originalRuntime/OriginalWorklets014Package.h"
+#include "originalRuntime/OriginalReanimated048Package.h"
+#include "originalRuntime/OriginalExpoDevice088.h"
+#include "originalRuntime/OriginalExpoClipboard088.h"
+#include "originalRuntime/OriginalFileCollation088.h"
+#include <stdexcept>
+#include <utility>
+
+namespace t3::harmony {
+
+namespace original {
+rnoh::Package::Shared makeBoundOriginalExpoCore058Package(rnoh::Package::Context context);
+} // namespace original
+
+rnoh::Package::Shared makeOriginalPlatformBindingsPackage(rnoh::Package::Context context);
+rnoh::Package::Shared makeOriginalExpoLinkingCppPackage(rnoh::Package::Context context);
+rnoh::Package::Shared makeOriginalExpoAssetCppPackage(rnoh::Package::Context context);
+rnoh::Package::Shared makeOriginalExpoFontCppPackage(rnoh::Package::Context context);
+
+// Link-time qualification only. Deliberately absent from the ordinary
+// PackageProvider and every Ability, so no original descriptor registers in
+// the published renderer or a 0.86 qualification instance.
+std::vector<std::shared_ptr<rnoh::Package>> makeQualifiedOriginalNativeFactories(
+    rnoh::Package::Context context,
+    original::AcquireOriginalReanimated048Platform acquireReanimated) {
+  if (!acquireReanimated) {
+    throw std::invalid_argument("original renderer requires the real owner-bound Reanimated platform");
+  }
+  return {
+      makeOriginalPlatformBindingsPackage(context),
+      original::makeBoundOriginalExpoCore058Package(context),
+      original::makeOriginalExpoDevice088Package(context),
+      original::makeOriginalExpoClipboard088Package(context),
+      original::makeOriginalFileCollation088Package(context),
+      makeOriginalCompactStackPackage(context),
+      makeOriginalLegacyEnvelopePackage(context),
+      makeOriginalWorkspaceHeaderPackage(context),
+      makeOriginalWorkspaceSplitPackage(context),
+      makeOriginalWorkspaceTabsPackage(context),
+      makeOriginalSidebarDockPackage(context),
+      makeOriginalSafeAreaFabricPackage(context),
+      rnoh::makeOriginalKeyboardPackage(context),
+      original::makeOriginalWorklets014Package(context),
+      original::makeOriginalReanimated048Package(context, std::move(acquireReanimated)),
+      rngh3::makeOriginalRNGH35ModulePackage(context),
+      makeOriginalExpoAssetCppPackage(context),
+      makeOriginalExpoFontCppPackage(context),
+      makeOriginalExpoLinkingCppPackage(context),
+  };
+}
+
+} // namespace t3::harmony

@@ -9,6 +9,8 @@ import {
 const METHOD_LIST_ENTRIES: string = 'projects.listEntries';
 const METHOD_SEARCH_ENTRIES: string = 'projects.searchEntries';
 const METHOD_READ_FILE: string = 'projects.readFile';
+/** contracts rpc.ts:525 projectsWriteFile; input/result project.ts:557-567. */
+const METHOD_WRITE_FILE: string = 'projects.writeFile';
 const METHOD_ASSETS_CREATE_URL: string = 'assets.createUrl';
 /** Contracts cap `projects.searchEntries.limit` at 200; the page shows this same bound. */
 export const SEARCH_ENTRIES_LIMIT: number = 200;
@@ -53,12 +55,24 @@ interface ReadFilePayload {
   relativePath: string;
 }
 
+interface WriteFilePayload {
+  cwd: string;
+  relativePath: string;
+  contents: string;
+}
+
+interface RawWriteFileResult {
+  relativePath?: string;
+}
+
 /** contracts AssetResource: `_tag` picks the tag this file is minted under. */
 export interface WorkspaceFileAssetResource {
   _tag: string;
   threadId?: string;
   cwd?: string;
   path: string;
+  /** media-file only: the path was written relative to the thread's workspace (contracts assets.ts:40). */
+  hostOnly?: boolean;
 }
 
 /** contracts AssetResource: `_tag: "attachment"` mints one chat attachment URL. */
@@ -195,6 +209,18 @@ export class FilesStore {
     return parseReadFileResult(raw);
   }
 
+  /** iOS projectCommands writeFile (client-runtime state/projectCommands.ts:247-262); replaces an existing file. */
+  async writeFile(cwd: string, relativePath: string, contents: string): Promise<string> {
+    const payload: WriteFilePayload = {
+      cwd: cwd.trim(),
+      relativePath: relativePath,
+      contents: contents,
+    };
+    const raw: object = await this.client.request(METHOD_WRITE_FILE, payload);
+    const result: RawWriteFileResult = raw as RawWriteFileResult;
+    return typeof result.relativePath === 'string' ? result.relativePath : relativePath;
+  }
+
   /**
    * Mints the same-origin, signed URL for one workspace file, through the official
    * `assets.createUrl` RPC and its server-side path/scope checks. The caller joins it with
@@ -215,6 +241,41 @@ export class FilesStore {
     threadId: string,
   ): Promise<string> {
     return this.mintAssetUrl(workspaceFileAssetResource(cwd, relativePath, threadId, true));
+  }
+
+  /**
+   * Thread markdown image/video, minted the iOS way (client-runtime mediaSource.ts:102-110,
+   * shared markdownLinks.ts:394-402): always `media-file`; a relative path is joined to the
+   * thread's workspace root and marked `hostOnly`, since it names that host's file.
+   */
+  async threadMarkdownMediaAssetUrl(
+    workspaceRoot: string,
+    target: string,
+    threadId: string,
+  ): Promise<string> {
+    let path: string = target.trim();
+    if (/^file:/i.test(path)) {
+      path = path.substring(5);
+      if (path.startsWith('//')) {
+        const slash: number = path.indexOf('/', 2);
+        path = slash >= 0 ? path.substring(slash) : '/';
+      }
+    }
+    try {
+      path = decodeURIComponent(path);
+    } catch (_caught) {
+      // Keep the literal path when it is not valid percent-encoding.
+    }
+    const relative: boolean = !isAbsolutePath(path);
+    const resource: WorkspaceFileAssetResource = {
+      _tag: ASSET_TAG_MEDIA_FILE,
+      threadId: threadId.trim(),
+      path: relative ? resolveWorkspaceFilePath(workspaceRoot, path) : path,
+    };
+    if (relative) {
+      resource.hostOnly = true;
+    }
+    return this.mintAssetUrl(resource);
   }
 
   /** Mints an inline signed URL for one chat attachment through `assets.createUrl`. */

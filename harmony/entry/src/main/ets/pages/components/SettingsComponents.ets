@@ -4,7 +4,7 @@
  * ListRowLayout) and the light theme tokens in generated-uniwind-themes.css.
  */
 
-import { IosTheme } from './IosTheme';
+import { IosTheme, MobileThemePalette } from './IosTheme';
 
 export class SettingsTheme {
   /** generated-uniwind-themes.css: --color-grouped-card */
@@ -29,6 +29,12 @@ export class SettingsTheme {
     SettingsTheme.GROUPED_CARD_BG = '#F4F4F5';
     SettingsTheme.SECTION_TITLE_COLOR = '#6F6F79';
     SettingsTheme.CHEVRON_COLOR = '#8C71717B';
+  }
+
+  static applyPalette(palette: MobileThemePalette): void {
+    SettingsTheme.GROUPED_CARD_BG = palette.groupedCard;
+    SettingsTheme.SECTION_TITLE_COLOR = palette.foregroundMuted;
+    SettingsTheme.CHEVRON_COLOR = palette.chevronColor;
   }
 }
 
@@ -56,6 +62,14 @@ struct SettingsGlyph {
         return $r('sys.symbol.folder');
       case 'archive':
         return $r('sys.symbol.archivebox');
+      case 'bell':
+        return $r('sys.symbol.bell');
+      case 'compass':
+        return $r('sys.symbol.compass');
+      case 'globe':
+        return $r('sys.symbol.translate');
+      case 'clock':
+        return $r('sys.symbol.clock');
       default:
         return $r('sys.symbol.info_circle');
     }

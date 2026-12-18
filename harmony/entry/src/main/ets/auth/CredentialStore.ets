@@ -16,6 +16,13 @@ export interface StoredCredential {
   label?: string;
 }
 
+export type RendererCredentialReadState = 'ready' | 'missing-active' | 'ambiguous-active' | 'invalid-record';
+
+export interface RendererCredentialRead {
+  state: RendererCredentialReadState;
+  credential: StoredCredential | null;
+}
+
 export class CredentialStore {
   private store: preferences.Preferences;
 
@@ -26,6 +33,48 @@ export class CredentialStore {
   static create(context: common.Context): CredentialStore {
     const store: preferences.Preferences = preferences.getPreferencesSync(context, { name: STORE_NAME });
     return new CredentialStore(store);
+  }
+
+  /**
+   * Renderer restart uses only the exact durable selection. No fallback, writes or migration.
+   * This record is private to the ArkTS auth host; it is not a renderer bridge DTO.
+   */
+  loadExactActiveForRenderer(): RendererCredentialRead {
+    try {
+      const key: preferences.ValueType = this.store.getSync(ACTIVE_ID_KEY, '');
+      if (key === '') {
+        return { state: 'missing-active', credential: null };
+      }
+      if (typeof key !== 'string' || key.length > 512 || key.trim() !== key) {
+        return { state: 'invalid-record', credential: null };
+      }
+      const raw: preferences.ValueType = this.store.getSync(CREDENTIALS_KEY, '');
+      if (raw === '') {
+        return { state: 'missing-active', credential: null };
+      }
+      if (typeof raw !== 'string' || raw.length > 2 * 1024 * 1024) {
+        return { state: 'invalid-record', credential: null };
+      }
+      const list: StoredCredential[] = JSON.parse(raw) as StoredCredential[];
+      if (!Array.isArray(list)) {
+        return { state: 'invalid-record', credential: null };
+      }
+      let exact: StoredCredential | null = null;
+      for (let i: number = 0; i < list.length; i++) {
+        const candidate: StoredCredential = list[i];
+        if (candidate === null || typeof candidate !== 'object' || candidate.environmentId !== key) {
+          continue;
+        }
+        if (exact !== null) {
+          return { state: 'ambiguous-active', credential: null };
+        }
+        exact = candidate;
+      }
+      return exact === null ? { state: 'missing-active', credential: null } :
+        { state: 'ready', credential: exact };
+    } catch (_caught) {
+      return { state: 'invalid-record', credential: null };
+    }
   }
 
   async list(): Promise<StoredCredential[]> {

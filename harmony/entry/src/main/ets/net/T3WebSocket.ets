@@ -1,6 +1,7 @@
 import { webSocket } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { buildQuery, deriveWsBaseUrl, deriveWsPath, parseOrigin } from './UrlUtil';
 import { isFramePartPrefix, assembleFrameParts } from './FrameParts';
 import {
@@ -19,8 +20,8 @@ import {
   encodeRpcPing,
 } from '../rpc/RpcFrame';
 
-const PING_INTERVAL_MS: number = 5000;
-const PING_TIMEOUT_MS: number = 15000;
+const PING_INTERVAL_MS: number = 10000;
+const PING_TIMEOUT_MS: number = 30000;
 /** Mirrors the mobile client's `application-active-long` threshold. */
 const LONG_BACKGROUND_MS: number = 10_000;
 /** After a long suspension the socket gets one short answer window (official 1.5s). */
@@ -28,6 +29,8 @@ const LONG_RESUME_PROBE_MS: number = 1500;
 /** A short app switch still probes: a pong should arrive well inside this window. */
 const QUICK_RESUME_PROBE_MS: number = 3000;
 const FRAME_PARTS_PARAM: string = 'frameParts';
+const RECONNECT_LOG_DOMAIN: number = 0x3201;
+const RECONNECT_LOG_TAG: string = 'T3Reconnect';
 const ORCHESTRATION_PROTOCOL_PARAM: string = 'orchestrationProtocol';
 const CLIENT_CAPABILITIES_PARAM: string = 'clientCapabilities';
 
@@ -222,6 +225,9 @@ export class T3WebSocket {
   private connectReject: ((reason: Error) => void) | null = null;
   private disposed: boolean = false;
   private lostNotified: boolean = false;
+  private connectStartedAtMs: number = 0;
+  private openedAtMs: number = 0;
+  private frameCount: number = 0;
 
   constructor(options: T3WebSocketOptions) {
     this.options = options;
@@ -235,6 +241,9 @@ export class T3WebSocket {
   }
 
   async connect(): Promise<void> {
+    this.connectStartedAtMs = Date.now();
+    this.openedAtMs = 0;
+    this.frameCount = 0;
     this.stopHeartbeat();
     this.closeSocket();
     // A half-received frame from a previous connection must never prefix this one.
@@ -285,6 +294,9 @@ export class T3WebSocket {
           return;
         }
         this.lastFrameAtMs = Date.now();
+        this.openedAtMs = this.lastFrameAtMs;
+        hilog.info(RECONNECT_LOG_DOMAIN, RECONNECT_LOG_TAG, 'ws open env=%{public}s connectMs=%{public}d',
+          this.options.env.environmentId.substring(0, 8), this.openedAtMs - this.connectStartedAtMs);
         this.startHeartbeat();
         const resolveConnect: (() => void) | null = this.connectResolve;
         if (resolveConnect !== null) {
@@ -322,6 +334,7 @@ export class T3WebSocket {
           WsDiagnostics.partFrames = WsDiagnostics.partFrames + 1;
         }
         this.lastFrameAtMs = Date.now();
+        this.frameCount += 1;
         this.transport.deliverText(text);
       });
 
@@ -331,7 +344,7 @@ export class T3WebSocket {
         }
         const detail: string = wsErrorMessage(err);
         const code: number = wsErrorCode(err);
-        this.notifyLost();
+        this.notifyLost('error:' + code + ':' + detail);
         this.failConnect(detail.length > 0 ? detail : `WebSocket error (${code})`);
       });
 
@@ -340,12 +353,12 @@ export class T3WebSocket {
           return;
         }
         this.socket = null;
-        this.notifyLost();
         const code: number =
           value !== undefined && value !== null && typeof value.code === 'number' ? value.code : 0;
         const reason: string = value !== undefined && value !== null && typeof value.reason === 'string'
           ? value.reason
           : `code=${code}`;
+        this.notifyLost('close:' + code + ':' + reason);
         this.failConnect(`Connection closed: ${reason}`);
       });
 
@@ -372,6 +385,12 @@ export class T3WebSocket {
   }
 
   close(): void {
+    if (!this.lostNotified) {
+      hilog.info(RECONNECT_LOG_DOMAIN, RECONNECT_LOG_TAG,
+        'ws closed by app env=%{public}s ageMs=%{public}d frames=%{public}d',
+        this.options.env.environmentId.substring(0, 8),
+        this.openedAtMs > 0 ? Date.now() - this.openedAtMs : -1, this.frameCount);
+    }
     this.disposed = true;
     this.failConnect('Connection cancelled');
     this.stopHeartbeat();
@@ -409,7 +428,7 @@ export class T3WebSocket {
       if (this.lastFrameAtMs > probedAtMs) {
         return;
       }
-      this.notifyLost();
+      this.notifyLost('probe');
       this.closeSocket();
     }, timeoutMs);
   }
@@ -431,11 +450,16 @@ export class T3WebSocket {
   }
 
   /** Notifies once per socket: the RPC client rejects pending work, W4 sees the close. */
-  private notifyLost(): void {
+  private notifyLost(reason: string): void {
     if (this.lostNotified) {
       return;
     }
     this.lostNotified = true;
+    const nowMs: number = Date.now();
+    hilog.info(RECONNECT_LOG_DOMAIN, RECONNECT_LOG_TAG,
+      'ws lost env=%{public}s reason=%{public}s ageMs=%{public}d sinceFrameMs=%{public}d frames=%{public}d',
+      this.options.env.environmentId.substring(0, 8), reason,
+      this.openedAtMs > 0 ? nowMs - this.openedAtMs : -1, nowMs - this.lastFrameAtMs, this.frameCount);
     this.stopHeartbeat();
     this.transport.notifyClosed();
     for (let i = 0; i < this.closeHandlers.length; i++) {
@@ -460,7 +484,7 @@ export class T3WebSocket {
     }, PING_INTERVAL_MS);
     this.watchdogTimer = setInterval(() => {
       if (Date.now() - this.lastFrameAtMs > PING_TIMEOUT_MS) {
-        this.notifyLost();
+        this.notifyLost('watchdog');
         this.closeSocket();
       }
     }, 1000);

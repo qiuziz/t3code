@@ -1,8 +1,10 @@
 {
   "modelVersion": "5.0.0",
-  "description": "Please describe the basic information.",
-  "dependencies": {
-  },
-  "devDependencies": {
+  "name": "t3_original_consumer",
+  "version": "0.0.1",
+  "dependencies": {},
+  "overrides": {
+    "@rnoh/react-native-openharmony": "file:./libs/react_native_openharmony-0.88.1.verified.har",
+    "@ppd/ffrt": "file:./libs/ppd-ffrt-1.1.10.verified.har"
   }
 }

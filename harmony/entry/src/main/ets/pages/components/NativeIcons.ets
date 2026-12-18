@@ -18,6 +18,8 @@ export class NativeIcons {
   static readonly CHEVRON_UP: string = 'chevronUp'; // chevron.up
   static readonly CHEVRON_RIGHT: string = 'chevronRight'; // chevron.right
   static readonly MENU: string = 'menu'; // line.3.horizontal
+  static readonly SIDEBAR_MAXIMIZE: string = 'sidebarMaximize'; // arrow.up.left.and.arrow.down.right (iOS useSidebarToggle.ts:21)
+  static readonly SIDEBAR_LEFT: string = 'sidebarLeft'; // sidebar.left (iOS useSidebarToggle.ts:21)
   static readonly MORE: string = 'more'; // ellipsis
 
   static readonly FOLDER: string = 'folder'; // folder
@@ -25,6 +27,11 @@ export class NativeIcons {
   static readonly TERMINAL: string = 'terminal'; // apple.terminal (system has no terminal; code.slash)
   static readonly BRANCH: string = 'branch'; // arrow.triangle.branch (closest: arrow.triangle.merge)
   static readonly PULL_REQUESTS: string = 'pullRequests'; // arrow.triangle.pull
+  static readonly PR_BADGE_OPEN: string = 'prBadgeOpen';
+  static readonly PR_BADGE_DRAFT: string = 'prBadgeDraft';
+  static readonly PR_BADGE_CLOSED: string = 'prBadgeClosed';
+  static readonly PR_BADGE_MERGED: string = 'prBadgeMerged';
+  static readonly PR_BADGE_STACK: string = 'prBadgeStack';
 
   static readonly THREADS: string = 'threads'; // text.bubble
   static readonly USAGE: string = 'usage'; // chart.bar.xaxis
@@ -32,6 +39,7 @@ export class NativeIcons {
 
   static readonly PIN: string = 'pin'; // pin.fill
   static readonly CLOCK: string = 'clock'; // clock
+  static readonly ALARM: string = 'alarm'; // alarm
   static readonly REFRESH: string = 'refresh'; // arrow.clockwise
   static readonly LINK: string = 'link'; // link
   static readonly BELL: string = 'bell'; // bell
@@ -49,9 +57,13 @@ export class NativeIcons {
   static readonly STATUS_APPROVAL: string = 'statusApproval'; // exclamationmark.shield
   static readonly STATUS_INPUT: string = 'statusInput'; // questionmark.bubble
   static readonly STATUS_REQUEST: string = 'statusRequest'; // person.crop.circle
+  static readonly LOCK: string = 'lock'; // lock
+  static readonly PEOPLE: string = 'people'; // person.2
 
   // The row's host line and the work timeline's row kinds.
   static readonly HOST: string = 'host'; // display
+  static readonly MACHINE_LAPTOP: string = 'machineLaptop'; // laptopcomputer
+  static readonly MACHINE_SERVER: string = 'machineServer'; // server.rack
   static readonly WORK_THINKING: string = 'workThinking'; // brain
   static readonly WORK_TOOL: string = 'workTool'; // wrench.and.screwdriver
   static readonly WORK_SEARCH: string = 'workSearch'; // magnifyingglass
@@ -91,7 +103,7 @@ export struct NativeIcon {
       case NativeIcons.MENU:
         return $r('sys.symbol.line_3_horizontal');
       case NativeIcons.MORE:
-        return $r('sys.symbol.ellipsis_message');
+        return $r('sys.symbol.dot_grid_1x2');
       case NativeIcons.FOLDER:
         return $r('sys.symbol.folder');
       case NativeIcons.FILES:
@@ -102,7 +114,7 @@ export struct NativeIcon {
         return $r('sys.symbol.code_slash');
       case NativeIcons.BRANCH:
       case NativeIcons.PULL_REQUESTS:
-        return $r('sys.symbol.arrow_triangle_merge');
+        return $r('sys.symbol.arrow_triangle_divide');
       case NativeIcons.THREADS:
         return $r('sys.symbol.text_bubble_left_2');
       case NativeIcons.USAGE:
@@ -113,6 +125,8 @@ export struct NativeIcon {
         return $r('sys.symbol.pin');
       case NativeIcons.CLOCK:
         return $r('sys.symbol.clock');
+      case NativeIcons.ALARM:
+        return $r('sys.symbol.alarm');
       case NativeIcons.REFRESH:
         return $r('sys.symbol.arrow_clockwise');
       case NativeIcons.LINK:
@@ -144,6 +158,10 @@ export struct NativeIcon {
         return $r('sys.symbol.questionmark_circle');
       case NativeIcons.STATUS_REQUEST:
         return $r('sys.symbol.person_crop_circle_fill');
+      case NativeIcons.LOCK:
+        return $r('sys.symbol.lock');
+      case NativeIcons.PEOPLE:
+        return $r('sys.symbol.person_2');
       case NativeIcons.HOST:
         return $r('sys.symbol.display');
       case NativeIcons.WORK_THINKING:
@@ -163,9 +181,100 @@ export struct NativeIcon {
     return IosTheme.FOREGROUND;
   }
 
+  private navSvgResource(): Resource | null {
+    switch (this.name) {
+      case NativeIcons.PR_BADGE_OPEN:
+        return $r('app.media.t3_nav_git');
+      case NativeIcons.PR_BADGE_DRAFT:
+        return $r('app.media.t3_pr_badge_draft');
+      case NativeIcons.PR_BADGE_CLOSED:
+        return $r('app.media.t3_pr_badge_closed');
+      case NativeIcons.PR_BADGE_MERGED:
+        return $r('app.media.t3_pr_badge_merged');
+      case NativeIcons.PR_BADGE_STACK:
+        return $r('app.media.t3_pr_badge_stack');
+    }
+    if (this.name === NativeIcons.SIDEBAR_MAXIMIZE) {
+      return $r('app.media.t3_sidebar_maximize');
+    }
+    if (this.name === NativeIcons.SIDEBAR_LEFT) {
+      return $r('app.media.t3_sidebar_left');
+    }
+    if (this.name === NativeIcons.TERMINAL) {
+      return $r('app.media.t3_nav_terminal');
+    }
+    if (this.name === NativeIcons.BRANCH || this.name === NativeIcons.PULL_REQUESTS) {
+      return $r('app.media.t3_nav_git');
+    }
+    if (this.name === NativeIcons.FOLDER) {
+      return $r('app.media.t3_nav_folder');
+    }
+    if (this.name === NativeIcons.MACHINE_LAPTOP) {
+      return $r('app.media.t3_machine_laptop');
+    }
+    if (this.name === NativeIcons.MACHINE_SERVER) {
+      return $r('app.media.t3_machine_server');
+    }
+    return null;
+  }
+
+  private svgBoxSize(): number {
+    return this.name.startsWith('prBadge') ? this.glyphSize : this.glyphSize + 2;
+  }
+
   build() {
-    SymbolGlyph(this.symbol())
-      .fontSize(this.glyphSize)
-      .fontColor([this.resolvedColor()]);
+    if (this.navSvgResource() !== null) {
+      Image(this.navSvgResource()!)
+        .width(this.svgBoxSize())
+        .height(this.svgBoxSize())
+        .objectFit(ImageFit.Contain)
+        .fillColor(this.resolvedColor())
+        .draggable(false)
+        .accessibilityLevel('no');
+    } else {
+      SymbolGlyph(this.symbol())
+        .fontSize(this.glyphSize)
+        .fontColor([this.resolvedColor()]);
+    }
+  }
+}
+
+/** Map portable PR role names to the dedicated native/tintable media keys. */
+export function pullRequestBadgeIcon(glyph: string): string {
+  switch (glyph) {
+    case 'draft': return NativeIcons.PR_BADGE_DRAFT;
+    case 'closed': return NativeIcons.PR_BADGE_CLOSED;
+    case 'merged': return NativeIcons.PR_BADGE_MERGED;
+    case 'stack': return NativeIcons.PR_BADGE_STACK;
+    default: return NativeIcons.PR_BADGE_OPEN;
+  }
+}
+
+export function pullRequestBadgeTint(state: string, draft: boolean, muted: string): string {
+  if (state === 'open' && draft) {
+    return muted;
+  }
+  // The same adaptive emerald/rose/violet state tones as the iOS accessory.
+  switch (state) {
+    case 'open': return IosTheme.isDark ? '#34D399' : '#059669';
+    case 'closed': return IosTheme.isDark ? '#FB7185' : '#E11D48';
+    case 'merged': return IosTheme.isDark ? '#A78BFA' : '#7C3AED';
+    default: return muted;
+  }
+}
+
+/** iOS ENVIRONMENT_MACHINE_SYMBOLS mapped onto the glyphs this client draws. */
+export function machineIconNameForKind(kind: string): string {
+  switch (kind) {
+    case 'laptop':
+      return NativeIcons.MACHINE_LAPTOP;
+    case 'linux':
+      return NativeIcons.TERMINAL;
+    case 'desktop':
+    case 'mac-mini':
+    case 'mac-studio':
+      return NativeIcons.HOST;
+    default:
+      return NativeIcons.MACHINE_SERVER;
   }
 }

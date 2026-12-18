@@ -1,0 +1,462 @@
+/*
+ * Narrow Harmony counterpart for the original T3 legacy presentation envelope.
+ * Navigation/NavDestination and the genuine RNOH ContentSlot attachment follow
+ * CPF-RN rntpc_react-native-screens 5f423586910ac0ea548547995184ba1b6a081bf9.
+ * See THIRD-PARTY-LICENSES.txt for the upstream MIT notice.
+ */
+import { ComponentBuilderContext, Descriptor, RNOHPackage, RNComponentContext, RNViewBase } from '@rnoh/react-native-openharmony';
+import { Content } from '@ohos.arkui.node';
+import { LegacyHeaderInput, LegacyRoute, LegacyRouteRow, legacyRoutePlan, matchedPrefix, supportedLegacyHeader, wantsLegacyHeaderBack } from './LegacyEnvelopePolicy';
+import { RNSScreen } from './generated/components/RNSScreen';
+import { RNSScreenStack } from './generated/components/RNSScreenStack';
+import { RNSScreenStackHeaderConfig } from './generated/components/RNSScreenStackHeaderConfig';
+import { RNSScreenStackHeaderSubview } from './generated/components/RNSScreenStackHeaderSubview';
+
+class EmptyLegacyEvent {}
+class HeaderHeightEvent {
+  public headerHeight: number;
+  constructor(height: number) { this.headerHeight = height; }
+}
+class BodyViewport {
+  public bodyWidth: number;
+  public bodyHeight: number;
+  public measureSequence: number;
+  constructor(width: number, height: number, sequence: number) {
+    this.bodyWidth = width;
+    this.bodyHeight = height;
+    this.measureSequence = sequence;
+  }
+}
+type RNSScreenWithBody = Descriptor<'RNSScreen', RNSScreen.Props, BodyViewport, RNSScreen.RawProps>;
+type HeaderDescriptor = RNSScreenStackHeaderConfig.Descriptor;
+type TagSubscription = () => void;
+type NativeTopCheck = (route: LegacyRoute) => boolean;
+type NativePathDepth = () => number;
+
+class LegacyDestinationSlot {
+  public identity: LegacyRoute;
+  public content: Content;
+  constructor(identity: LegacyRoute, content: Content) {
+    this.identity = identity;
+    this.content = content;
+  }
+}
+
+function liveScreen(ctx: RNComponentContext, route: LegacyRoute): RNSScreenWithBody | undefined {
+  const reg = ctx.descriptorRegistry;
+  if ((reg.getDescriptor(route.tag) === undefined)) return undefined;
+  const d = reg.getDescriptor<RNSScreenWithBody>(route.tag);
+  return d.type === RNSScreen.NAME && d.parentTag === route.owner ? d : undefined;
+}
+
+function headerProjection(h: HeaderDescriptor): LegacyHeaderInput {
+  const p = h.rawProps;
+  const items = (p.headerLeftBarButtonItems?.length ?? 0) + (p.headerRightBarButtonItems?.length ?? 0) +
+    (p.headerCenterBarButtonItems?.length ?? 0) + (p.headerToolbarItems?.length ?? 0);
+  return {
+    hidden: p.hidden === true,
+    title: p.title ?? '',
+    hideBackButton: p.hideBackButton === true,
+    hasSubviewOrNativeItems: h.childrenTags.length > 0 || items > 0,
+    translucent: p.translucent === true,
+    largeTitle: p.largeTitle === true,
+    direction: p.direction ?? 'ltr',
+    hasOtherChrome: (p.blurEffect !== undefined && p.blurEffect !== 'none') || (p.subtitle ?? '') !== '',
+  };
+}
+
+function colorText(color: number | undefined, fallback: string): string {
+  return color === undefined ? fallback : '#' + (color >>> 0).toString(16).padStart(8, '0');
+}
+
+function dimension(length: Length): number {
+  const n = Number(length);
+  return Number.isFinite(n) && n > 0 && n <= 32768 ? n : 0;
+}
+
+@Component
+struct OriginalLegacyPushDestination {
+  public ctx!: RNComponentContext;
+  public slot!: LegacyDestinationSlot;
+  public isNativeTop!: NativeTopCheck;
+  public pathDepth!: NativePathDepth;
+  @State private showHeader: boolean = false;
+  @State private title: string = '';
+  @State private titleSize: number = 18;
+  @State private titleColor: string = '#FF171717';
+  @State private accent: string = '#FF171717';
+  @State private headerBackground: string = '#00000000';
+  @State private headerBack: boolean = false;
+  private appearSeen: boolean = false;
+  private reported: boolean = false;
+  private seenSize?: BodyViewport;
+  private measuredHeaderHeight: number = 0;
+  private lastHeaderHeight: number = -1;
+  private unsubscribe?: TagSubscription;
+  private unsubscribeHeader?: TagSubscription;
+  private headerTag: number = 0;
+
+  aboutToAppear(): void {
+    const registry = this.ctx.descriptorRegistry;
+    this.unsubscribe = registry.subscribeToDescriptorChanges(this.slot.identity.tag, (_d: Descriptor): void => {
+      this.projectHeader();
+      this.finishIfMeasured();
+    });
+    this.projectHeader();
+  }
+
+  aboutToDisappear(): void {
+    this.unsubscribe?.();
+    this.unsubscribeHeader?.();
+    this.unsubscribe = undefined;
+    this.unsubscribeHeader = undefined;
+    this.appearSeen = false;
+  }
+
+  private emitter(): RNSScreen.EventEmitter | undefined {
+    return liveScreen(this.ctx, this.slot.identity) === undefined ? undefined :
+      new RNSScreen.EventEmitter(this.ctx.rnInstance, this.slot.identity.tag);
+  }
+
+  private projectHeader(): void {
+    const route = this.slot.identity;
+    const screen = liveScreen(this.ctx, route);
+    if (!screen) return;
+    const reg = this.ctx.descriptorRegistry;
+    const slots = screen.childrenTags.filter((tag: number): boolean =>
+      (reg.getDescriptor(tag) !== undefined) && reg.getDescriptor(tag)?.type === RNSScreenStackHeaderConfig.NAME);
+    const tag = slots.length === 1 ? slots[0] : 0;
+    if (tag !== this.headerTag) {
+      this.unsubscribeHeader?.();
+      this.unsubscribeHeader = tag === 0 ? undefined : reg.subscribeToDescriptorChanges(tag, (_d: Descriptor): void => {
+        this.projectHeader();
+      });
+      this.headerTag = tag;
+    }
+    if (tag === 0) return;
+    const header = reg.getDescriptor<HeaderDescriptor>(tag);
+    if (header.parentTag !== route.tag || header.type !== RNSScreenStackHeaderConfig.NAME) return;
+    const props = headerProjection(header);
+    if (!supportedLegacyHeader(props)) {
+      // Preserve the scene; do not invent an alternative header for a new unsupported configuration.
+      this.showHeader = false;
+      this.headerBack = false;
+      return;
+    }
+    this.showHeader = !props.hidden;
+    if (!this.showHeader) this.measuredHeaderHeight = 0;
+    this.title = props.title;
+    const font = header.rawProps.titleFontSize ?? 18;
+    this.titleSize = font >= 1 && font <= 72 ? font : 18;
+    this.titleColor = colorText(header.rawProps.titleColor, '#FF171717');
+    this.accent = colorText(header.rawProps.color, this.titleColor);
+    this.headerBackground = colorText(header.rawProps.backgroundColor, '#00000000');
+    this.headerBack = wantsLegacyHeaderBack(props, this.pathDepth(), this.isNativeTop(route));
+    this.reportHeaderHeight();
+  }
+
+  private reportHeaderHeight(): void {
+    if (!this.appearSeen || !this.isNativeTop(this.slot.identity)) return;
+    const height = this.showHeader ? this.measuredHeaderHeight : 0;
+    if ((this.showHeader && height === 0) || height === this.lastHeaderHeight) return;
+    this.lastHeaderHeight = height;
+    this.emitter()?.emit('headerHeightChange', new HeaderHeightEvent(height));
+  }
+
+  private noteBody(area: Area): void {
+    const route = this.slot.identity;
+    const screen = liveScreen(this.ctx, route);
+    const width = dimension(area.width);
+    const height = dimension(area.height);
+    if (screen === undefined || width === 0 || height === 0) return;
+    if (this.seenSize !== undefined && this.seenSize.bodyWidth === width && this.seenSize.bodyHeight === height) return;
+    const sequence = Math.max(screen.state.measureSequence ?? 0, this.seenSize?.measureSequence ?? 0) + 1;
+    this.seenSize = new BodyViewport(width, height, sequence);
+    this.ctx.rnInstance.updateState(RNSScreen.NAME, route.tag, this.seenSize);
+    this.finishIfMeasured();
+  }
+
+  private finishIfMeasured(): void {
+    const route = this.slot.identity;
+    const current = liveScreen(this.ctx, route);
+    const observed = this.seenSize;
+    if (!this.appearSeen || this.reported || !this.isNativeTop(route) || current === undefined ||
+      observed === undefined || current.state.measureSequence !== observed.measureSequence ||
+      Math.abs(current.state.bodyWidth - observed.bodyWidth) > 0.01 ||
+      Math.abs(current.state.bodyHeight - observed.bodyHeight) > 0.01) return;
+    const host = this.ctx.descriptorRegistry.getDescriptor(route.owner);
+    if (host.type !== RNSScreenStack.NAME || host.childrenTags.indexOf(route.tag) < 0) return;
+    this.reported = true;
+    this.emitter()?.emit('appear', new EmptyLegacyEvent());
+    new RNSScreenStack.EventEmitter(this.ctx.rnInstance, route.owner).emit('finishTransitioning', new EmptyLegacyEvent());
+  }
+
+  private requestHeaderBack(): void {
+    if (this.headerBack && this.isNativeTop(this.slot.identity) && this.pathDepth() > 1) {
+      // NativeStackView dispatches POP with its exact React source/target. It
+      // also owns preventRemove, so never pop ArkUI here or emit dismissed as well.
+      this.emitter()?.emit('headerBackButtonClicked', new EmptyLegacyEvent());
+    }
+  }
+
+  build() {
+    NavDestination() {
+      Column() {
+        if (this.showHeader) {
+          Row() {
+            if (this.headerBack) {
+              Button({ type: ButtonType.Normal, stateEffect: true }) {
+                SymbolGlyph($r('sys.symbol.arrow_left')).fontSize(22).fontColor([this.accent])
+              }
+              .width(48).height(48).backgroundColor(Color.Transparent)
+              .accessibilityText('Back')
+              .onClick((): void => { this.requestHeaderBack(); })
+            }
+            Text(this.title)
+              .fontColor(this.titleColor).fontSize(this.titleSize).fontWeight(FontWeight.Medium)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).maxLines(1).layoutWeight(1)
+              .padding({ left: this.headerBack ? 0 : 16, right: 16 })
+          }
+          .width('100%').height(56).backgroundColor(this.headerBackground)
+          .onAreaChange((_old: Area, current: Area): void => {
+            this.measuredHeaderHeight = dimension(current.height);
+            this.reportHeaderHeight();
+          })
+        }
+        Stack({ alignContent: Alignment.TopStart }) {
+          RNViewBase({ ctx: this.ctx, tag: this.slot.identity.tag }) {
+            ContentSlot(this.slot.content)
+          }
+        }
+        .width('100%').layoutWeight(1)
+        .onAreaChange((_old: Area, current: Area): void => { this.noteBody(current); })
+      }
+      .width('100%').height('100%')
+    }
+    .mode(NavDestinationMode.STANDARD)
+    .hideTitleBar(true)
+    .onWillShow((): void => {
+      this.reported = false;
+      this.emitter()?.emit('willAppear', new EmptyLegacyEvent());
+    })
+    .onShown((): void => {
+      this.appearSeen = true;
+      this.projectHeader();
+      this.reportHeaderHeight();
+      this.finishIfMeasured();
+    })
+    .onWillHide((): void => { this.emitter()?.emit('willDisappear', new EmptyLegacyEvent()); })
+    .onHidden((): void => {
+      this.appearSeen = false;
+      this.emitter()?.emit('disappear', new EmptyLegacyEvent());
+    })
+    .onBackPressed((): boolean => {
+      // CPF's system Back goes through RNOH's standard BackHandler, allowing
+      // the original React navigator (including its nested v5) to decide.
+      if (this.isNativeTop(this.slot.identity) && liveScreen(this.ctx, this.slot.identity) !== undefined) {
+        this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', new EmptyLegacyEvent());
+      }
+      return true; // ArkUI never mutates the path behind React Navigation.
+    })
+  }
+}
+
+@Component
+struct OriginalLegacyEnvelopeHost {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  private nav: NavPathStack = new NavPathStack();
+  private presented: LegacyRoute[] = [];
+  private subscriptions: Map<number, TagSubscription> = new Map();
+  private syncTimer: number = -1;
+  private retry: boolean = false;
+  private visible: boolean = false;
+
+  aboutToAppear(): void {
+    this.visible = true;
+    this.watchTag(this.tag);
+    this.schedule(true);
+  }
+
+  aboutToDisappear(): void {
+    this.visible = false;
+    if (this.syncTimer !== -1) clearTimeout(this.syncTimer);
+    this.syncTimer = -1;
+    for (const unsubscribe of this.subscriptions.values()) unsubscribe();
+    this.subscriptions.clear();
+  }
+
+  private watchTag(tag: number): void {
+    if (!this.subscriptions.has(tag)) {
+      const unsubscribe = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(tag, (_d: Descriptor): void => {
+        this.schedule(true);
+      });
+      this.subscriptions.set(tag, unsubscribe);
+    }
+  }
+
+  private schedule(allowOneRetry: boolean): void {
+    if (allowOneRetry) this.retry = true;
+    if (!this.visible || this.syncTimer !== -1) return;
+    this.syncTimer = setTimeout((): void => {
+      this.syncTimer = -1;
+      if (this.visible) this.reconcile();
+    }, 0);
+  }
+
+  private waitForRealSlots(): void {
+    if (this.retry) {
+      this.retry = false;
+      this.schedule(false);
+    }
+  }
+
+  private reconcile(): void {
+    const reg = this.ctx.descriptorRegistry;
+    if ((reg.getDescriptor(this.tag) === undefined)) return;
+    const host = reg.getDescriptor<RNSScreenStack.Descriptor>(this.tag);
+    if (host.type !== RNSScreenStack.NAME) return;
+    const used: Set<number> = new Set([this.tag]);
+    const rows: LegacyRouteRow[] = [];
+    let ready = true;
+    for (const tag of host.childrenTags) {
+      this.watchTag(tag);
+      used.add(tag);
+      if ((reg.getDescriptor(tag) === undefined)) { ready = false; continue; }
+      const screen = reg.getDescriptor<RNSScreenWithBody>(tag);
+      let scene = false;
+      let headerSeen = false;
+      if (screen.type === RNSScreen.NAME && screen.rawProps.activityState === 2) {
+        for (const childTag of screen.childrenTags) {
+          this.watchTag(childTag);
+          used.add(childTag);
+          if ((reg.getDescriptor(childTag) === undefined)) { ready = false; continue; }
+          const child = reg.getDescriptor(childTag);
+          if (child.parentTag !== tag) { ready = false; continue; }
+          if (child.type === RNSScreenStackHeaderConfig.NAME) {
+            const header = reg.getDescriptor<HeaderDescriptor>(childTag);
+            if (headerSeen || !supportedLegacyHeader(headerProjection(header))) ready = false;
+            headerSeen = true;
+          } else if (child.type !== RNSScreenStackHeaderSubview.NAME) {
+            scene = true;
+          }
+        }
+        if (!headerSeen) ready = false;
+      }
+      rows.push({ owner: screen.parentTag ?? 0, tag: tag, type: screen.type,
+        activity: screen.rawProps.activityState, presentation: screen.rawProps.stackPresentation, hasRealScene: scene });
+    }
+    for (const key of this.subscriptions.keys()) {
+      if (!used.has(key)) {
+        this.subscriptions.get(key)?.();
+        this.subscriptions.delete(key);
+      }
+    }
+    const request = ready ? legacyRoutePlan(this.tag, rows) : null;
+    const hf = host.layoutMetrics.frame;
+    let chain = '';
+    let cur: number = host.parentTag ?? 0;
+    for (let i = 0; i < 6 && cur > 0; i++) {
+      const pd = reg.getDescriptor(cur);
+      if (pd === undefined) { chain += '->' + cur + '(undef)'; break; }
+      const pf = pd.layoutMetrics.frame;
+      chain += '->' + cur + ':' + pd.type + '(' + Math.round(pf.origin.x) + ',' + Math.round(pf.origin.y) + ',' + Math.round(pf.size.width) + 'x' + Math.round(pf.size.height) + ')';
+      cur = pd.parentTag ?? 0;
+    }
+    if (request === null) { this.waitForRealSlots(); return; }
+
+    const slots: LegacyDestinationSlot[] = [];
+    for (const item of request) {
+      const content = this.ctx.getContentForTag(item.tag);
+      if (content === undefined) { this.waitForRealSlots(); return; }
+      slots.push(new LegacyDestinationSlot(item, content));
+    }
+
+    const prefix = matchedPrefix(this.presented, request);
+    if (prefix === this.presented.length && prefix === request.length) return;
+    // Reuse the CPF native one-to-one destination topology, but only commit
+    // React-ordered suffixes. No UIKit gesture emulation or optimistic pop.
+    if (!this.observeCurrentPaths(this.presented)) return;
+    for (let i = this.presented.length; i > prefix; i--) this.nav.pop(false);
+    for (let i = prefix; i < slots.length; i++) {
+      this.nav.pushPathByName(slots[i].identity.pathName, slots[i], false);
+    }
+    if (this.observeCurrentPaths(request)) this.presented = request;
+  }
+
+  private observeCurrentPaths(expected: LegacyRoute[]): boolean {
+    const paths = this.nav.getAllPathName();
+    return paths.length === expected.length &&
+      paths.every((path: string, index: number): boolean => path === expected[index].pathName);
+  }
+
+  @Builder
+  private destination(_name: string, payload: Object): void {
+    OriginalLegacyPushDestination({
+      ctx: this.ctx, slot: payload as LegacyDestinationSlot,
+      isNativeTop: (route: LegacyRoute): boolean => {
+        const current = this.nav.getAllPathName();
+        return this.visible && route.owner === this.tag && current.length > 0 &&
+          current[current.length - 1] === route.pathName;
+      },
+      pathDepth: (): number => this.nav.getAllPathName().length,
+    })
+  }
+
+  build() {
+    Navigation(this.nav)
+      .mode(NavigationMode.Stack)
+      .navDestination(this.destination)
+      .titleMode(NavigationTitleMode.Mini)
+      .hideNavBar(true)
+      .hideTitleBar(true)
+      .width('100%')
+      .height('100%')
+  }
+}
+
+// Every RNOH ArkTS fallback requires a concrete FrameNode. Scene anchors only
+// hold lifetime; the real React child NodeContent is consumed exactly once by
+// its owning NavDestination above. Header config and its descendants remain
+// metadata here, and unsupported visible native subviews never count as ready.
+@Component
+struct LegacyEnvelopeMountAnchor {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  public type: string = '';
+  aboutToAppear(): void {
+    if (this.ctx.descriptorRegistry.getDescriptor(this.tag).type !== this.type ||
+      this.ctx.getContentForTag(this.tag) === undefined) {
+      throw new Error('Invalid original legacy stack tag');
+    }
+  }
+  build() {
+    Stack()
+      .width(0).height(0).visibility(Visibility.None).hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no-hide-descendants')
+  }
+}
+
+@Builder function buildEnvelopeHost(ctx: ComponentBuilderContext): void {
+  OriginalLegacyEnvelopeHost({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+}
+@Builder function buildLegacyScreen(ctx: ComponentBuilderContext): void {
+  LegacyEnvelopeMountAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, type: RNSScreen.NAME })
+}
+@Builder function buildLegacyHeader(ctx: ComponentBuilderContext): void {
+  LegacyEnvelopeMountAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, type: RNSScreenStackHeaderConfig.NAME })
+}
+@Builder function buildLegacyHeaderSubview(ctx: ComponentBuilderContext): void {
+  LegacyEnvelopeMountAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, type: RNSScreenStackHeaderSubview.NAME })
+}
+
+export class OriginalLegacyEnvelopePackage extends RNOHPackage {
+  override createWrappedCustomRNComponentBuilderByComponentNameMap(): Map<string, WrappedBuilder<[ComponentBuilderContext]>> {
+    const result: Map<string, WrappedBuilder<[ComponentBuilderContext]>> = new Map();
+    result.set(RNSScreenStack.NAME, wrapBuilder(buildEnvelopeHost));
+    result.set(RNSScreen.NAME, wrapBuilder(buildLegacyScreen));
+    result.set(RNSScreenStackHeaderConfig.NAME, wrapBuilder(buildLegacyHeader));
+    result.set(RNSScreenStackHeaderSubview.NAME, wrapBuilder(buildLegacyHeaderSubview));
+    return result;
+  }
+}

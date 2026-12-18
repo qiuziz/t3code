@@ -1,3 +1,4 @@
+import { writeWidgetLimit } from '../widget/WidgetSnapshot';
 import { common } from '@kit.AbilityKit';
 import { formatErrorMessage } from '../model/ViewModels';
 import {
@@ -1287,7 +1288,20 @@ export struct UsageView {
       const entries: ProviderUsageLimitsEntry[] = refresh
         ? await store.refreshProviderUsageLimits()
         : await store.getProviderUsageLimits();
+      if (store !== this.store) {
+        return;
+      }
       this.limitProviders = parseLimitProviders(entries);
+      const context = this.getUIContext().getHostContext();
+      if (context !== undefined) {
+        let remaining: number = Number.NaN;
+        for (const provider of this.limitProviders) {
+          for (const window of provider.windows) {
+            remaining = Number.isFinite(remaining) ? Math.min(remaining, window.remaining) : window.remaining;
+          }
+        }
+        writeWidgetLimit(context, remaining);
+      }
       this.nowMs = Date.now();
       this.limitsLoaded = true;
     } catch (caught) {

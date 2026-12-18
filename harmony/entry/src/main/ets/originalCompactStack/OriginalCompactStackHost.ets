@@ -1,0 +1,332 @@
+import { ComponentBuilderContext, Descriptor, RNOHPackage, RNComponentContext, RNViewBase } from '@rnoh/react-native-openharmony';
+import { Content } from '@ohos.arkui.node';
+import { OriginalV5NativeHeader } from '../originalWorkspaceHeader/OriginalV5NativeHeader';
+import { RNSStackHost } from './generated/components/RNSStackHost';
+import { RNSStackScreen } from './generated/components/RNSStackScreen';
+import { commonPrefix, compactRoutes, observedPathEquals, sameRoute, StackRouteIdentity, StackRouteProps } from './CompactStackPolicy';
+
+class CompactLifecyclePayload {}
+class CompactBodyMeasure {
+  public viewportWidth: number;
+  public viewportHeight: number;
+  public viewportSequence: number;
+  constructor(width: number, height: number, sequence: number) {
+    this.viewportWidth = width;
+    this.viewportHeight = height;
+    this.viewportSequence = sequence;
+  }
+}
+type CompactScreenWithViewport = Descriptor<'RNSStackScreen', RNSStackScreen.Props, CompactBodyMeasure, RNSStackScreen.RawProps>;
+class CompactDismissPayload {
+  public readonly isNativeDismiss: boolean;
+  constructor(isNativeDismiss: boolean) {
+    this.isNativeDismiss = isNativeDismiss;
+  }
+}
+
+class DestinationContent {
+  public readonly identity: StackRouteIdentity;
+  public readonly content: Content;
+  constructor(identity: StackRouteIdentity, content: Content) {
+    this.identity = identity;
+    this.content = content;
+  }
+}
+
+function liveScreen(ctx: RNComponentContext, owner: number, identity: StackRouteIdentity): RNSStackScreen.Descriptor | undefined {
+  if ((ctx.descriptorRegistry.getDescriptor(identity.tag) === undefined)) {
+    return undefined;
+  }
+  const screen = ctx.descriptorRegistry.getDescriptor<RNSStackScreen.Descriptor>(identity.tag);
+  return screen.type === RNSStackScreen.NAME && screen.parentTag === owner &&
+    screen.rawProps.screenKey === identity.screenKey ? screen : undefined;
+}
+
+@Component
+struct CompactStackDestination {
+  public ctx!: RNComponentContext;
+  public owner: number = 0;
+  public destination!: DestinationContent;
+  public isTop!: () => boolean;
+  public routeDepth!: () => number;
+  @State private headerHeight: number = 0;
+  private lastViewport?: CompactBodyMeasure;
+  private shown: boolean = false;
+  private lastBackAt: number = -1000;
+
+  private canDispatchBack(): boolean {
+    const screen = liveScreen(this.ctx, this.owner, this.destination.identity);
+    return this.shown && this.isTop() && screen?.rawProps.activityMode === 'attached';
+  }
+
+  private forwardOriginalBack(): void {
+    if (!this.canDispatchBack()) return;
+    const now = Date.now();
+    const elapsed = now - this.lastBackAt;
+    if (elapsed >= 0 && elapsed < 200) return;
+    this.lastBackAt = now;
+    // Route/history/route removal prevention remains in React Navigation.
+    // Do not mix RN BackHandler with a native pop or dismissal event.
+    this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', new CompactLifecyclePayload());
+  }
+
+  private updateBody(real: Area): void {
+    const tag = this.destination.identity.tag;
+    if (liveScreen(this.ctx, this.owner, this.destination.identity) === undefined) return;
+    const width = Number(real.width);
+    const height = Number(real.height);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
+      width > 32768 || height > 32768 ||
+      (this.lastViewport?.viewportWidth === width && this.lastViewport?.viewportHeight === height)) return;
+    const screen = this.ctx.descriptorRegistry.getDescriptor<CompactScreenWithViewport>(tag);
+    const next = Math.max(screen.state.viewportSequence ?? 0, this.lastViewport?.viewportSequence ?? 0) + 1;
+    this.lastViewport = new CompactBodyMeasure(width, height, next);
+    this.ctx.rnInstance.updateState(RNSStackScreen.NAME, tag, this.lastViewport);
+  }
+
+  private getEmitter(): RNSStackScreen.EventEmitter | undefined {
+    return liveScreen(this.ctx, this.owner, this.destination.identity) !== undefined ?
+      new RNSStackScreen.EventEmitter(this.ctx.rnInstance, this.destination.identity.tag) : undefined;
+  }
+
+  build() {
+    NavDestination() {
+      Stack({ alignContent: Alignment.TopStart }) {
+        Column() {
+
+          Stack({ alignContent: Alignment.TopStart }) {
+            RNViewBase({ ctx: this.ctx, tag: this.destination.identity.tag }) {
+              ContentSlot(this.destination.content)
+            }
+          }
+          .width('100%').layoutWeight(1).clip(true)
+          .onAreaChange((_prior: Area, real: Area): void => { this.updateBody(real); })
+        }.width('100%').height('100%')
+        OriginalV5NativeHeader({
+          ctx: this.ctx, owner: this.owner, screenTag: this.destination.identity.tag,
+          screenKey: this.destination.identity.screenKey,
+          isCurrent: (): boolean => this.canDispatchBack(),
+          nativeDepth: this.routeDepth,
+          requestBack: (): void => { this.forwardOriginalBack(); },
+          reserveBodyTop: (height: number): void => { this.headerHeight = height; },
+        })
+      }.width('100%').height('100%')
+    }
+      .hideTitleBar(true)
+      .onWillAppear((): void => { this.getEmitter()?.emit('willAppear', new CompactLifecyclePayload()); })
+      .onShown((): void => {
+        this.shown = true;
+        this.getEmitter()?.emit('didAppear', new CompactLifecyclePayload());
+      })
+      .onWillDisappear((): void => { this.getEmitter()?.emit('willDisappear', new CompactLifecyclePayload()); })
+      .onHidden((): void => {
+        this.shown = false;
+        this.getEmitter()?.emit('didDisappear', new CompactLifecyclePayload());
+      })
+      .onBackPressed((): boolean => {
+        this.forwardOriginalBack();
+        return true;
+      })
+  }
+}
+
+@Component
+struct OriginalCompactStackHost {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  private nativePath: NavPathStack = new NavPathStack();
+  private unsubscribeHost?: () => void;
+  private unsubscribeByTag: Map<number, () => void> = new Map();
+  private applied: StackRouteIdentity[] = [];
+  private syncTimer: number = -1;
+  private present: boolean = false;
+  private slotReadyRetry: boolean = false;
+
+  aboutToAppear(): void {
+    this.present = true;
+    this.unsubscribeHost = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(this.tag, (_next: Descriptor): void => {
+      this.scheduleSync(true);
+    });
+    this.scheduleSync(true);
+  }
+
+  aboutToDisappear(): void {
+    this.present = false;
+    if (this.syncTimer !== -1) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = -1;
+    }
+    this.unsubscribeHost?.();
+    this.unsubscribeHost = undefined;
+    for (const drop of this.unsubscribeByTag.values()) {
+      drop();
+    }
+    this.unsubscribeByTag.clear();
+  }
+
+  private scheduleSync(allowRetry: boolean): void {
+    if (allowRetry) {
+      this.slotReadyRetry = true;
+    }
+    if (!this.present || this.syncTimer !== -1) {
+      return;
+    }
+    // RNOH updates ArkTS descriptors before its C++ CREATE attaches the
+    // tag's NodeContent. Read after that Fabric mutation batch.
+    this.syncTimer = setTimeout((): void => {
+      this.syncTimer = -1;
+      if (this.present) this.syncFabricRoutes();
+    }, 0);
+  }
+
+  private syncFabricRoutes(): void {
+    const registry = this.ctx.descriptorRegistry;
+    if ((registry.getDescriptor(this.tag) === undefined)) {
+      return;
+    }
+    const parent = registry.getDescriptor<RNSStackHost.Descriptor>(this.tag);
+    if (parent.type !== RNSStackHost.NAME || parent.rawProps.headlessModeEnabled === true ||
+      (parent.rawProps.colorScheme !== undefined && parent.rawProps.colorScheme !== 'inherit')) {
+      throw new Error('Original compact stack requires non-headless inherited appearance');
+    }
+
+    const rows: StackRouteProps[] = [];
+    const nextTags: Set<number> = new Set();
+    for (const tag of parent.childrenTags) {
+      const d = registry.getDescriptor<RNSStackScreen.Descriptor>(tag);
+      if (!this.unsubscribeByTag.has(tag)) {
+        const drop = registry.subscribeToDescriptorChanges(tag, (_next: Descriptor): void => { this.scheduleSync(true); });
+        this.unsubscribeByTag.set(tag, drop);
+      }
+      const raw = d.rawProps;
+      const row: StackRouteProps = {
+        stackTag: d.parentTag ?? 0, tag: tag, nativeType: d.type,
+        screenKey: raw.screenKey, mode: raw.activityMode, reportsFrame: raw.reportsFrameToShadowTree
+      };
+      rows.push(row);
+      nextTags.add(tag);
+    }
+    for (const key of this.unsubscribeByTag.keys()) {
+      if (!nextTags.has(key)) {
+        this.unsubscribeByTag.get(key)?.();
+        this.unsubscribeByTag.delete(key);
+      }
+    }
+
+    const desired = compactRoutes(this.tag, rows);
+    const renderSlots: DestinationContent[] = [];
+    for (const identity of desired) {
+      const content = this.ctx.getContentForTag(identity.tag);
+      if (content === undefined) {
+        // Keep the previously mounted path intact if any real slot is missing.
+        // Never create a blank React stand-in or attach a different tag.
+        if (this.slotReadyRetry) {
+          this.slotReadyRetry = false;
+          this.scheduleSync(false);
+          return;
+        }
+        throw new Error('Original compact stack Screen content is not registered');
+      }
+      renderSlots.push(new DestinationContent(identity, content));
+    }
+    const before = this.applied;
+    const prefix = commonPrefix(before, desired);
+    if (prefix === before.length && prefix === desired.length) {
+      return;
+    }
+    // API 13 supports the real native suffix operations, not setPathStack.
+    // Nonanimated here; custom/interactive animation is a separate integration gate.
+    for (let i = before.length; i > prefix; i--) {
+      this.nativePath.pop(false);
+    }
+    for (let i = prefix; i < renderSlots.length; i++) {
+      const slot = renderSlots[i];
+      this.nativePath.pushPathByName(slot.identity.screenKey, slot, false);
+    }
+    if (!observedPathEquals(this.nativePath.getAllPathName(), desired)) {
+      throw new Error('Original compact stack native path did not commit');
+    }
+    this.applied = desired;
+    for (const old of before) {
+      if (!desired.some((wanted: StackRouteIdentity): boolean => sameRoute(wanted, old)) &&
+        liveScreen(this.ctx, this.tag, old)?.rawProps.activityMode === 'detached') {
+        // This was explicit JS detach and the native path no longer contains it.
+        new RNSStackScreen.EventEmitter(this.ctx.rnInstance, old.tag).emit('dismiss', new CompactDismissPayload(false));
+      }
+    }
+  }
+
+  @Builder
+  private buildNativeDestination(_name: string, payload: Object): void {
+    CompactStackDestination({
+      ctx: this.ctx, owner: this.tag, destination: payload as DestinationContent,
+      isTop: (): boolean => {
+        const item = (payload as DestinationContent).identity;
+        const routeNames = this.nativePath.getAllPathName();
+        const top = this.applied[this.applied.length - 1];
+        return this.present && top !== undefined && sameRoute(top, item) &&
+          routeNames[routeNames.length - 1] === item.screenKey;
+      },
+      routeDepth: (): number => {
+        const item = (payload as DestinationContent).identity;
+        return this.nativePath.getAllPathName().indexOf(item.screenKey) + 1;
+      },
+    })
+  }
+
+  build() {
+    Navigation(this.nativePath)
+      .mode(NavigationMode.Stack)
+      .hideNavBar(true)
+      .hideTitleBar(true)
+      .navDestination(this.buildNativeDestination)
+      .width('100%')
+      .height('100%')
+  }
+}
+
+// RNOH 0.86 requires a concrete FrameNode for every C-API fallback tag,
+// creates that tag's NodeContent before calling the registered builder, and
+// feeds its React children to that NodeContent. This invisible mount anchor
+// exists solely for that lifetime; it never consumes the content. The owning
+// native NavDestination above is the single visible consumer of the real slot.
+@Component
+struct CompactStackScreenMountAnchor {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+
+  aboutToAppear(): void {
+    if (this.ctx.descriptorRegistry.getDescriptor(this.tag).type !== RNSStackScreen.NAME ||
+      this.ctx.getContentForTag(this.tag) === undefined) {
+      throw new Error('Original compact stack rejected a foreign Fabric mount anchor');
+    }
+  }
+
+  build() {
+    Stack()
+      .width(0)
+      .height(0)
+      .visibility(Visibility.None)
+      .hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no-hide-descendants')
+  }
+}
+
+@Builder
+function buildOriginalCompactStackHost(ctx: ComponentBuilderContext): void {
+  OriginalCompactStackHost({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+}
+
+@Builder
+function buildOriginalCompactStackScreen(ctx: ComponentBuilderContext): void {
+  CompactStackScreenMountAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+}
+
+export class OriginalCompactStackPackage extends RNOHPackage {
+  override createWrappedCustomRNComponentBuilderByComponentNameMap(): Map<string, WrappedBuilder<[ComponentBuilderContext]>> {
+    const components: Map<string, WrappedBuilder<[ComponentBuilderContext]>> = new Map();
+    components.set(RNSStackHost.NAME, wrapBuilder(buildOriginalCompactStackHost));
+    components.set(RNSStackScreen.NAME, wrapBuilder(buildOriginalCompactStackScreen));
+    return components;
+  }
+}

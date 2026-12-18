@@ -343,17 +343,17 @@ export struct ThreadHeaderActions {
   }
 
   build() {
-    Row({ space: 8 }) {
+    Row({ space: 2 }) {
       if (this.canOpenTerminal) {
         Row() {
           SymbolGlyph($r('sys.symbol.code_square'))
-            .fontSize(18)
+            .fontSize(22)
             .fontColor([IosTheme.FOREGROUND]);
         }
-        .width(40)
+        .width(48)
         .height(40)
         .borderRadius(20)
-        .backgroundColor(IosTheme.ROW_HOVER_BG)
+        .backgroundColor(Color.Transparent)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .accessibilityText('Terminal')
@@ -367,12 +367,12 @@ export struct ThreadHeaderActions {
       }
 
       Row() {
-        NativeIcon({ name: NativeIcons.BRANCH, glyphSize: 18, color: IosTheme.FOREGROUND });
+        NativeIcon({ name: NativeIcons.BRANCH, glyphSize: 22, color: IosTheme.FOREGROUND });
       }
-      .width(40)
+      .width(48)
       .height(40)
       .borderRadius(20)
-      .backgroundColor(IosTheme.ROW_HOVER_BG)
+      .backgroundColor(Color.Transparent)
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
       .accessibilityText('Git controls')
@@ -381,16 +381,16 @@ export struct ThreadHeaderActions {
       Row() {
         NativeIcon({
           name: NativeIcons.FOLDER,
-          glyphSize: 18,
+          glyphSize: 22,
           color: !this.canOpenFiles
             ? IosTheme.FOREGROUND_MUTED
             : (this.filesVisible ? IosTheme.PRIMARY : IosTheme.FOREGROUND),
         });
       }
-      .width(40)
+      .width(48)
       .height(40)
       .borderRadius(20)
-      .backgroundColor(IosTheme.ROW_HOVER_BG)
+      .backgroundColor(Color.Transparent)
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
       .opacity(this.canOpenFiles ? 1 : 0.55)

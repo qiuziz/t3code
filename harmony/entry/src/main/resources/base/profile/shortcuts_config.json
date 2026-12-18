@@ -1,0 +1,19 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "new_task_draft",
+      "label": "$string:shortcut_new_task",
+      "icon": "$media:startIcon",
+      "wants": [
+        {
+          "bundleName": "com.qiuz.t3code.mobile",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "t3.launcherAction": "new-unsent-v1"
+          }
+        }
+      ]
+    }
+  ]
+}

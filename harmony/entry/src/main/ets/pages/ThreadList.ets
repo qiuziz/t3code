@@ -1,7 +1,19 @@
+import { APP_DISPLAY_LANGUAGE_KEY, AppDisplayLanguage, appText } from '../model/AppLanguage';
+import {
+  ThreadSwipeActionKind, ThreadSwipeAuthorization, ThreadSwipePolicy,
+  canShowThreadSnoozeSwipe, resolveThreadSwipePolicy, threadSwipeRenderKey,
+} from './components/ThreadListSwipePolicy';
+import { LengthMetrics } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import {
+  CompactShelfAnchor, CompactShelfFilters, CompactShelfReturnState, CompactShelfTarget, CompactShelfVisit,
+  compactShelfScope, resolveCompactShelfTarget,
+} from './components/CompactShelfReturnState';
 import { ThreadSummary } from '../state/ThreadStore';
+import { SavedEnvironmentSummary } from './SettingsModel';
 import { UnsentTaskDraft } from '../state/UnsentDraftsStore';
 import { IosTheme } from './components/IosTheme';
-import { NativeIcon, NativeIcons } from './components/NativeIcons';
+import { NativeIcon, NativeIcons, machineIconNameForKind } from './components/NativeIcons';
 import {
   ThreadListFilterBar,
   ThreadListRowCard,
@@ -28,59 +40,92 @@ import {
   ThreadListEntry,
   ThreadListSectionKind,
   buildSnoozePresetOptions,
+  SnoozePresetSetting,
   buildThreadListEntries,
   collectFilterOptions,
 } from './components/ThreadListModel';
-
-const ARCHIVE_SWIPE_BG: string = '#52525B';
 
 @Component
 struct ThreadSwipeActionTile {
   @Prop iconName: string = NativeIcons.DOT;
   @Prop label: string = '';
   @Prop bgColor: string = IosTheme.PRIMARY;
-  @Prop cellWidth: number = 64;
+  @Prop iconColor: string = IosTheme.PRIMARY_FOREGROUND;
+  @Prop compact: boolean = false;
+  @Prop interactionEnabled: boolean = true;
+  @Prop accessibilityLabel: string = '';
+  @Prop cellWidth: number = 58;
 
   onTap: () => void = (): void => {};
 
   build() {
-    Column({ space: 4 }) {
-      NativeIcon({ name: this.iconName, glyphSize: 16, color: IosTheme.PRIMARY_FOREGROUND });
+    Column({ space: this.compact ? 0 : 2 }) {
+      Row() {
+        NativeIcon({ name: this.iconName, glyphSize: this.compact ? 13 : 15, color: this.iconColor });
+      }
+      .width(this.compact ? 28 : 36)
+      .height(this.compact ? 28 : 36)
+      .borderRadius(this.compact ? 14 : 18)
+      .backgroundColor(this.bgColor)
+      .justifyContent(FlexAlign.Center);
       Text(this.label)
         .fontSize(11)
         .fontWeight(FontWeight.Medium)
-        .fontColor(IosTheme.PRIMARY_FOREGROUND)
+        .fontColor(IosTheme.FOREGROUND_MUTED)
         .maxLines(1);
     }
     .width(this.cellWidth)
     .height('100%')
-    .backgroundColor(this.bgColor)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
+    .enabled(this.interactionEnabled)
+    .opacity(this.interactionEnabled ? 1 : 0.45)
+    .focusable(this.interactionEnabled)
+    .accessibilityText(this.accessibilityLabel.length > 0 ? this.accessibilityLabel : this.label)
     .onClick(() => {
-      this.onTap();
+      if (this.interactionEnabled) {
+        this.onTap();
+      }
     });
   }
 }
 
 @Component
 export struct ThreadList {
+  @StorageProp(APP_DISPLAY_LANGUAGE_KEY) appLocale: AppDisplayLanguage = 'en';
   @Prop @Watch('onPropsChanged') threads: ThreadSummary[] = [];
-  @Prop hasMore: boolean = false;
   /** Trimmed older settled count from the shell snapshot (iOS Settled (N)). */
-  @Prop @Watch('onPropsChanged') unloadedSettledCount: number = 0;
-  onLoadMore: () => void = (): void => {};
+  /** Unloaded older settled counts, one 'environmentId<TAB>projectId<TAB>count' line each (iOS OlderSettled per environment). */
+  @Prop @Watch('onPropsChanged') olderSettledScopes: string = '';
+  /** Next older settled page for the environments the filter keeps ('' = all). */
+  onLoadMore: (environmentKey: string) => void = (_environmentKey: string): void => {};
   @Prop @Watch('onPropsChanged') selectedThreadId: string = '';
   @Prop isSynchronized: boolean = false;
   @Prop disconnected: boolean = false;
+  /** Standalone full-pair defaults; an owner can restrict these per capability/authorization. */
+  @Prop @Watch('onSwipeAvailabilityChanged') threadSettlementSupported: boolean = true;
+  @Prop @Watch('onSwipeAvailabilityChanged') threadSnoozeSupported: boolean = true;
+  @Prop @Watch('onSwipeAvailabilityChanged') threadSwipeAuthorization: ThreadSwipeAuthorization = 'operate';
   @Prop errorMessage: string = '';
   @Prop creating: boolean = false;
   /** Wide two-pane layouts style rows as sidebar cards; single-column layouts as full-screen rows. */
-  @Prop pane: string = 'screen';
+  @Prop @Watch('onSwipeAvailabilityChanged') pane: string = 'screen';
+  /** A sidebar opts in only if its presentation installs no competing dismissal pan. */
+  @Prop @Watch('onSwipeAvailabilityChanged') sidebarSupportsRowSwipe: boolean = false;
+  // Only compact navigation unmounts the shelf.
+  compactShelfReturn: CompactShelfReturnState | null = null;
+  @Prop compactWorkspaceKey: string = '';
   /** Room the floating tab bar needs below the last row. Ignored in the sidebar pane. */
   @Prop bottomInset: number = 88;
   /** Environment host name fallback when thread.environmentLabel is empty. */
   @Prop @Watch('onPropsChanged') fallbackHostLabel: string = '';
+  @Prop @Watch('onPropsChanged') savedEnvironments: SavedEnvironmentSummary[] = [];
+  @Prop @Watch('onPropsChanged') activeEnvironmentId: string = '';
+  /** JSON map environmentId -> that environment's snoozePresets setting (server settings). */
+  @Prop snoozePresetSettingsJson: string = '';
+  /** "environmentId=machineKind" lines from the server configs (iOS machineByEnvironmentId). */
+  @Prop @Watch('onPropsChanged') environmentMachineKinds: string = '';
+  onSelectSavedEnvironment: (environmentId: string) => void = (_environmentId: string): void => {};
   /** Local unsent new-task drafts rendered in the collapsible Unsent section. */
   @Prop @Watch('onPropsChanged') unsentDrafts: UnsentTaskDraft[] = [];
 
@@ -95,6 +140,8 @@ export struct ThreadList {
   @StorageLink(SHELF_WORKING_KEY) workingExpanded: boolean = false;
   @StorageLink(SHELF_SNOOZED_KEY) snoozedExpanded: boolean = false;
   @StorageLink(SHELF_SETTLED_KEY) settledExpanded: boolean = false;
+  @StorageProp('t3SwipeGesturesEnabled') @Watch('onSwipePreferenceChanged')
+  swipeGesturesEnabled: boolean = true;
 
   @State filterEnvironments: FilterOption[] = [];
   @State filterProjects: FilterOption[] = [];
@@ -107,12 +154,18 @@ export struct ThreadList {
   @State actionTargetThread: ThreadSummary | null = null;
   @State renameInputText: string = '';
   @State snoozePresets: SnoozePresetOption[] = [];
+  @State snoozeCustomExpanded: boolean = false;
+  @State customSnoozeDate: Date = new Date(Date.now() + 2 * 60 * 60 * 1000);
 
   private readonly dataSource: ThreadListDataSource = new ThreadListDataSource();
   private readonly searchController: SearchController = new SearchController();
   private readonly listScroller: ListScroller = new ListScroller();
+  @State compactInitialIndex: number = 0;
+  private firstVisibleIndex: number = -1;
+  private compactRestore: CompactShelfAnchor | null = null;
 
   onSelectThread: (threadId: string) => void = (_threadId: string): void => {};
+  onOpenThreadPullRequests: (thread: ThreadSummary) => void = (_thread: ThreadSummary): void => {};
   onCreateThread: () => void = (): void => {};
   onSwitchConnection: () => void = (): void => {};
   onResumeUnsentDraft: (draft: UnsentTaskDraft) => void = (_draft: UnsentTaskDraft): void => {};
@@ -130,17 +183,149 @@ export struct ThreadList {
   onDeleteThread: (threadId: string) => void = (_threadId: string): void => {};
 
   aboutToAppear(): void {
-    if (!this.swipeActionsEnabled()) {
-      try {
-        this.listScroller.closeAllSwipeActions();
-      } catch (_caught) {
-      }
+    const visit: CompactShelfVisit | null = this.compactShelfReturn?.take(this.compactWorkspaceKey) ?? null;
+    if (visit !== null) {
+      this.selectedEnvironmentKey = visit.filters.environmentFilter;
+      this.selectedProjectKey = visit.filters.projectFilter;
+      this.searchQuery = visit.filters.query;
+      this.searchVisible = visit.filters.searching;
+      this.settledLimit = visit.filters.settledLimit;
+      this.compactRestore = visit.anchor;
     }
+    this.rebuildListData();
+    this.compactInitialIndex = this.compactRestoreTarget()?.index ?? 0;
+  }
+
+  private shelfFilters(): CompactShelfFilters {
+    return {
+      environmentFilter: this.selectedEnvironmentKey, projectFilter: this.selectedProjectKey,
+      query: this.searchQuery, searching: this.searchVisible, settledLimit: this.settledLimit,
+    };
+  }
+
+  private shelfScope(): string {
+    return compactShelfScope(this.compactWorkspaceKey, this.shelfFilters(),
+      [this.unsentExpanded, this.workingExpanded, this.snoozedExpanded, this.settledExpanded]);
+  }
+
+  private compactRowIdentity(index: number): string {
+    if (index < 0 || index >= this.dataSource.totalCount()) {
+      return '';
+    }
+    const entry: ThreadListEntry = this.dataSource.getData(index);
+    // Unlike renderKey, time and unread/selection styling are not identity.
+    return JSON.stringify([entry.kind, entry.sectionKind, entry.thread?.id ?? entry.draft?.id ?? '']);
+  }
+
+  private compactRestoreTarget(): CompactShelfTarget | null {
+    const anchor: CompactShelfAnchor | null = this.compactRestore;
+    if (anchor === null || this.dataSource.totalCount() === 0) {
+      return null;
+    }
+    const rows: string[] = [];
+    for (let i: number = 0; i < this.dataSource.totalCount(); i++) {
+      rows.push(this.compactRowIdentity(i));
+    }
+    return resolveCompactShelfTarget(anchor, this.shelfScope(), rows);
+  }
+
+  private applyCompactRestore(): void {
+    const target: CompactShelfTarget | null = this.compactRestoreTarget();
+    this.compactRestore = null;
+    if (target === null) {
+      return;
+    }
+    try {
+      this.listScroller.scrollToIndex(target.index, false, ScrollAlign.START, {
+        extraOffset: LengthMetrics.vp(target.offsetVp),
+      });
+    } catch (_caught) {
+      // Native initialIndex still restores the row if clipped offset is unsupported.
+    }
+  }
+
+  private openFromShelf(threadId: string): void {
+    const memory: CompactShelfReturnState | null = this.compactShelfReturn;
+    if (memory !== null) {
+      const index: number = this.firstVisibleIndex;
+      let offset: number = 0;
+      if (index >= 0 && index < this.dataSource.totalCount()) {
+        try {
+          const rect: RectResult = this.listScroller.getItemRect(index);
+          offset = Math.max(0, -rect.y);
+        } catch (_caught) {
+          // Some layouts cannot provide a rectangle; still remember the first visible row.
+        }
+      }
+      memory.save({
+        workspace: this.compactWorkspaceKey, filters: this.shelfFilters(),
+        anchor: {
+          scope: this.shelfScope(), row: this.compactRowIdentity(index),
+          nextRow: index >= 0 ? this.compactRowIdentity(index + 1) : '',
+          previousRow: this.compactRowIdentity(index - 1), offsetVp: offset,
+        },
+      });
+    }
+    this.onSelectThread(threadId);
+  }
+
+  private closeSwipeActions(): void {
+    try {
+      this.listScroller.closeAllSwipeActions();
+    } catch (_caught) {
+      // The list may not be mounted yet; its data still receives the latest state.
+    }
+  }
+
+  private onSwipePreferenceChanged(): void {
+    if (!this.swipeActionsEnabled()) {
+      this.closeSwipeActions();
+    }
+    this.rebuildListData();
+  }
+
+  private onSwipeAvailabilityChanged(): void {
+    this.closeSwipeActions();
     this.rebuildListData();
   }
 
   onPropsChanged(): void {
     this.rebuildListData();
+  }
+
+  /** iOS homeListFilterEnvironments: machineByEnvironmentId.get(id) ?? "server". */
+  /** iOS unloadedOlderSettledCount: only the environments and project the filter keeps. */
+  private unloadedSettledInScope(): number {
+    let total: number = 0;
+    const lines: string[] = this.olderSettledScopes.split('\n');
+    for (let i: number = 0; i < lines.length; i++) {
+      const parts: string[] = lines[i].split('\t');
+      if (parts.length < 3) {
+        continue;
+      }
+      if (this.selectedEnvironmentKey.length > 0 && parts[0] !== this.selectedEnvironmentKey) {
+        continue;
+      }
+      if (this.selectedProjectKey.length > 0 && parts[1] !== this.selectedProjectKey) {
+        continue;
+      }
+      const count: number = Number(parts[2]);
+      if (count > 0) {
+        total += count;
+      }
+    }
+    return total;
+  }
+
+  private machineIconFor(environmentId: string): string {
+    const lines: string[] = this.environmentMachineKinds.split('\n');
+    for (let i: number = 0; i < lines.length; i++) {
+      const at: number = lines[i].indexOf('=');
+      if (at > 0 && lines[i].substring(0, at) === environmentId) {
+        return machineIconNameForKind(lines[i].substring(at + 1));
+      }
+    }
+    return machineIconNameForKind('server');
   }
 
   private rebuildListData(): void {
@@ -149,7 +334,47 @@ export struct ThreadList {
       Date.now(),
       this.fallbackHostLabel,
     );
-    this.filterEnvironments = options.environments;
+    const mergedEnvs: FilterOption[] = [];
+    const seenEnvKeys: Set<string> = new Set<string>();
+    const labelCounts: Map<string, number> = new Map<string, number>();
+    for (let i: number = 0; i < this.savedEnvironments.length; i++) {
+      const lbl: string = this.savedEnvironments[i].label.trim();
+      labelCounts.set(lbl, (labelCounts.get(lbl) ?? 0) + 1);
+    }
+    const seenLabels: Set<string> = new Set<string>();
+    for (let i: number = 0; i < this.savedEnvironments.length; i++) {
+      const saved: SavedEnvironmentSummary = this.savedEnvironments[i];
+      if (saved.environmentId.length > 0 && !seenEnvKeys.has(saved.environmentId)) {
+        seenEnvKeys.add(saved.environmentId);
+        const baseLabel: string = saved.label.trim().length > 0 ? saved.label.trim() : saved.environmentId;
+        seenLabels.add(baseLabel);
+        // iOS home-list-filter-menu: the saved label as is; selection is the menu's checkmark.
+        mergedEnvs.push({ key: saved.environmentId, label: baseLabel, icon: this.machineIconFor(saved.environmentId) });
+      }
+    }
+    if (this.activeEnvironmentId.length > 0 && !seenEnvKeys.has(this.activeEnvironmentId)) {
+      seenEnvKeys.add(this.activeEnvironmentId);
+      const label: string = this.fallbackHostLabel.trim().length > 0 ? this.fallbackHostLabel.trim() : this.activeEnvironmentId;
+      seenLabels.add(label);
+      mergedEnvs.push({ key: this.activeEnvironmentId, label: label, icon: this.machineIconFor(this.activeEnvironmentId) });
+    }
+    for (let i: number = 0; i < options.environments.length; i++) {
+      const opt: FilterOption = options.environments[i];
+      if (opt.key.length > 0 && !seenEnvKeys.has(opt.key) && !seenLabels.has(opt.label.trim())) {
+        seenEnvKeys.add(opt.key);
+        mergedEnvs.push(opt);
+      }
+    }
+    // iOS orderPinnedEnvironmentsFirst: stable, pinned environments lead the menu.
+    const pinnedKeys: Set<string> = new Set<string>();
+    for (let i: number = 0; i < this.savedEnvironments.length; i++) {
+      if (this.savedEnvironments[i].pinned) {
+        pinnedKeys.add(this.savedEnvironments[i].environmentId);
+      }
+    }
+    const pinnedFirst: FilterOption[] = mergedEnvs.filter((opt: FilterOption): boolean => pinnedKeys.has(opt.key));
+    const restEnvs: FilterOption[] = mergedEnvs.filter((opt: FilterOption): boolean => !pinnedKeys.has(opt.key));
+    this.filterEnvironments = pinnedFirst.concat(restEnvs);
     this.filterProjects = options.projects;
 
     const result: ThreadListBuildResult = buildThreadListEntries({
@@ -165,12 +390,25 @@ export struct ThreadList {
       pane: this.pane === 'sidebar' ? 'sidebar' : 'screen',
       fallbackHostLabel: this.fallbackHostLabel,
       unsentDrafts: this.unsentDrafts,
-      unsentExpanded: this.unsentExpanded,
-      unloadedSettledCount: this.unloadedSettledCount,
+      unsentExpanded: true,
+      unloadedSettledCount: this.unloadedSettledInScope(),
     });
     this.totalVisibleThreads = result.totalVisibleThreads;
     this.totalVisibleUnsent = result.totalVisibleUnsent;
     this.totalNonArchivedThreads = result.totalNonArchivedThreads;
+    // LazyForEach may keep a cached ListItem when a reload returns the same key.
+    // Key its native swipe registration by permission/presentation changes, not
+    // transient connection phase; a reconnect must not discard an open gesture.
+    // Disconnected tiles are disabled separately. Compact anchor identity is stable.
+    for (const entry of result.entries) {
+      if (entry.kind === 'thread') {
+        entry.swipePresentation = this.threadSwipePolicy(entry);
+        entry.renderKey = threadSwipeRenderKey(entry.renderKey, entry.swipePresentation);
+      } else if (entry.kind === 'unsent') {
+        entry.renderKey += this.unsentSwipeActionsEnabled() ? ':swipe:discard' : ':swipe:none';
+      }
+    }
+    hilog.info(0x3201, 'ThreadListScroll', 'reload entries=%{public}d', result.entries.length);
     this.dataSource.replaceData(result.entries);
   }
 
@@ -188,8 +426,8 @@ export struct ThreadList {
       this.settledExpanded = !this.settledExpanded;
       persistShelfExpanded(SHELF_SETTLED_KEY, this.settledExpanded);
       // Expanding Settled with only trimmed rows must page them in (iOS olderSettledShelf).
-      if (this.settledExpanded && this.hasMore) {
-        this.onLoadMore();
+      if (this.settledExpanded && this.unloadedSettledInScope() > 0) {
+        this.onLoadMore(this.selectedEnvironmentKey);
       }
     }
     this.rebuildListData();
@@ -221,26 +459,85 @@ export struct ThreadList {
     );
   }
 
-  private swipeActionWidth(): number {
-    return this.pane === 'sidebar' ? 56 : 64;
+  /** A fixed column or a tap-dismissed fold overlay leaves the pan to the native row. */
+  private swipeActionsEnabled(): boolean {
+    return this.swipeGesturesEnabled &&
+      (this.pane === 'screen' || (this.pane === 'sidebar' && this.sidebarSupportsRowSwipe));
   }
 
-  /**
-   * Drawer sidebar shares left-pan dismiss with row swipe actions. On device,
-   * ListItem swipeAction wins the gesture arena even under an ancestor
-   * priorityGesture (QA 0.1.13/0.1.16: row left-swipe still revealed
-   * Settle/Snooze/Archive). Omit swipeAction entirely when `pane === 'sidebar'`
-   * so left-pan closes the drawer; keep swipe on the full-screen list.
-   */
-  private swipeActionsEnabled(): boolean {
-    return this.pane !== 'sidebar';
+  private unsentSwipeActionsEnabled(): boolean {
+    return this.swipeGesturesEnabled && this.pane === 'screen';
+  }
+
+  private threadSwipePolicy(entry: ThreadListEntry): ThreadSwipePolicy {
+    const thread: ThreadSummary | null = entry.thread;
+    if (!this.swipeActionsEnabled() || thread === null || entry.metadata === null) {
+      return { primary: null, secondary: null };
+    }
+    return resolveThreadSwipePolicy({
+      variant: entry.variant, settlementSupported: this.threadSettlementSupported,
+      snoozeSupported: this.threadSnoozeSupported, snoozed: entry.metadata.isSnoozed,
+      authorization: this.threadSwipeAuthorization,
+      snoozable: canShowThreadSnoozeSwipe({
+        pendingApproval: entry.metadata.rawStatus === 'approval', pendingRequestKind: thread.pendingRuntimeRequestKind,
+        pendingThreadWait: thread.blockedOnThreadWait, pendingGuestMessageCount: thread.pendingGuestMessageCount,
+        runtimeStatus: thread.runtimeStatus, latestUserMessageAt: thread.latestUserMessageAt,
+        latestRunRequestedAt: thread.latestRunRequestedAt, latestRunStartedAt: thread.latestRunStartedAt,
+        latestRunCompletedAt: thread.latestRunCompletedAt,
+      }, Date.now()),
+    });
+  }
+
+  private canUseSnoozeAction(): boolean {
+    return !this.disconnected && this.threadSnoozeSupported && this.threadSwipeAuthorization !== 'read-only';
+  }
+
+  private snoozePresetSettingsFor(thread: ThreadSummary): SnoozePresetSetting[] | undefined {
+    if (this.snoozePresetSettingsJson.length === 0) {
+      return undefined;
+    }
+    try {
+      const all: Record<string, SnoozePresetSetting[]> =
+        JSON.parse(this.snoozePresetSettingsJson) as Record<string, SnoozePresetSetting[]>;
+      const own: SnoozePresetSetting[] | undefined = all[thread.environmentId];
+      return Array.isArray(own) ? own : undefined;
+    } catch (_caught) {
+      return undefined;
+    }
   }
 
   private openSnoozeSheet(thread: ThreadSummary): void {
+    if (!this.canUseSnoozeAction()) {
+      return;
+    }
     this.actionTargetThread = thread;
-    this.snoozePresets = buildSnoozePresetOptions(Date.now());
+    this.snoozePresets = buildSnoozePresetOptions(Date.now(), this.snoozePresetSettingsFor(thread));
+    this.snoozeCustomExpanded = false;
+    this.customSnoozeDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
     this.actionSheetMode = 'snooze';
     this.actionSheetVisible = true;
+  }
+
+  private formatCustomSnoozeLabel(date: Date): string {
+    const mm: string = `${date.getMonth() + 1}`.padStart(2, '0');
+    const dd: string = `${date.getDate()}`.padStart(2, '0');
+    const hh: string = `${date.getHours()}`.padStart(2, '0');
+    const mi: string = `${date.getMinutes()}`.padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${mi}`;
+  }
+
+  private applyCustomSnoozeOffset(minutes: number): void {
+    const until: Date = new Date(Date.now() + minutes * 60 * 1000);
+    this.commitSnoozeAction(until.toISOString());
+  }
+
+  private commitSnoozeAction(iso: string): void {
+    const target: ThreadSummary | null = this.actionTargetThread;
+    if (!this.canUseSnoozeAction() || target === null) {
+      return;
+    }
+    this.closeActionSheet();
+    this.onSnoozeThread(target.id, iso);
   }
 
   private openRenameSheet(thread: ThreadSummary): void {
@@ -306,7 +603,7 @@ export struct ThreadList {
     Row({ space: 10 }) {
       Search({
         value: this.searchQuery,
-        placeholder: 'Search threads',
+        placeholder: appText(this.appLocale, 'Search threads'),
         controller: this.searchController,
       })
         .layoutWeight(1)
@@ -392,7 +689,7 @@ export struct ThreadList {
       .border({ width: 1, color: IosTheme.BORDER })
       .justifyContent(FlexAlign.Center)
       .alignItems(VerticalAlign.Center)
-      .accessibilityText('Search threads')
+      .accessibilityText(appText(this.appLocale, 'Search threads'))
       .onClick(() => {
         this.searchVisible = true;
       });
@@ -446,7 +743,7 @@ export struct ThreadList {
           iconName: NativeIcons.TRASH,
           label: 'Discard',
           bgColor: IosTheme.DANGER_FG,
-          cellWidth: this.swipeActionWidth(),
+          accessibilityLabel: 'Discard draft',
           onTap: (): void => {
             this.listScroller.closeAllSwipeActions();
             if (entry.draft !== null) {
@@ -459,91 +756,70 @@ export struct ThreadList {
     .height('100%');
   }
 
-  @Builder
-  private ThreadStartSwipeActions(entry: ThreadListEntry) {
-    Row() {
-      if (entry.thread !== null && entry.metadata !== null) {
-        ThreadSwipeActionTile({
-          iconName: NativeIcons.PIN,
-          label: entry.metadata.isPinned ? 'Unpin' : 'Pin',
-          bgColor: IosTheme.AMBER,
-          cellWidth: this.swipeActionWidth(),
-          onTap: (): void => {
-            this.listScroller.closeAllSwipeActions();
-            if (entry.thread !== null && entry.metadata !== null) {
-              if (entry.metadata.isPinned) {
-                this.onUnpinThread(entry.thread.id);
-              } else {
-                this.onPinThread(entry.thread.id);
-              }
-            }
-          },
-        });
-        ThreadSwipeActionTile({
-          iconName: NativeIcons.BELL,
-          label: 'Unread',
-          bgColor: IosTheme.PRIMARY,
-          cellWidth: this.swipeActionWidth(),
-          onTap: (): void => {
-            this.listScroller.closeAllSwipeActions();
-            if (entry.thread !== null) {
-              this.onMarkUnread(entry.thread.id);
-            }
-          },
-        });
-      }
+  private swipeLabel(kind: ThreadSwipeActionKind): string {
+    switch (kind) {
+      case 'settle': return 'Settle';
+      case 'unsettle': return 'Un-settle';
+      case 'unsnooze': return 'Wake';
+      case 'archive': return 'Archive';
+      default: return 'Snooze';
     }
-    .height('100%');
+  }
+
+  private swipeIcon(kind: ThreadSwipeActionKind): string {
+    switch (kind) {
+      case 'settle': return NativeIcons.STATUS_DONE;
+      case 'unsettle': return NativeIcons.REFRESH;
+      case 'archive': return NativeIcons.FOLDER;
+      default: return NativeIcons.CLOCK;
+    }
+  }
+
+  private invokeThreadSwipe(entry: ThreadListEntry, action: ThreadSwipeActionKind): void {
+    // Do not collapse or dispatch an action while a brief reconnect is ongoing.
+    if (this.disconnected) {
+      return;
+    }
+    const thread: ThreadSummary | null = entry.thread;
+    const policy: ThreadSwipePolicy = this.threadSwipePolicy(entry);
+    if (thread === null || (policy.primary !== action && policy.secondary !== action)) {
+      this.listScroller.closeAllSwipeActions();
+      return;
+    }
+    this.listScroller.closeAllSwipeActions();
+    switch (action) {
+      case 'settle': this.onSettleThread(thread.id); break;
+      case 'unsettle': this.onUnsettleThread(thread.id); break;
+      case 'unsnooze': this.onUnsnoozeThread(thread.id); break;
+      case 'archive': this.onArchiveThread(thread.id); break;
+      case 'snooze': this.openSnoozeSheet(thread); break;
+    }
+  }
+
+  @Builder
+  private TrailingThreadAction(entry: ThreadListEntry, action: ThreadSwipeActionKind, secondary: boolean) {
+    ThreadSwipeActionTile({
+      iconName: this.swipeIcon(action),
+      label: this.swipeLabel(action),
+      bgColor: secondary ? IosTheme.ROW_HOVER_BG : IosTheme.PRIMARY,
+      iconColor: secondary ? IosTheme.FOREGROUND : IosTheme.PRIMARY_FOREGROUND,
+      compact: entry.variant === 'slim',
+      interactionEnabled: !this.disconnected,
+      accessibilityLabel: this.swipeLabel(action) + ' ' + (entry.thread?.title ?? ''),
+      onTap: (): void => {
+        this.invokeThreadSwipe(entry, action);
+      },
+    });
   }
 
   @Builder
   private ThreadEndSwipeActions(entry: ThreadListEntry) {
     Row() {
-      if (entry.thread !== null && entry.metadata !== null) {
-        ThreadSwipeActionTile({
-          iconName: entry.metadata.isSettled ? NativeIcons.REFRESH : NativeIcons.STATUS_DONE,
-          label: entry.metadata.isSettled ? 'Unsettle' : 'Settle',
-          bgColor: IosTheme.EMERALD,
-          cellWidth: this.swipeActionWidth(),
-          onTap: (): void => {
-            this.listScroller.closeAllSwipeActions();
-            if (entry.thread !== null && entry.metadata !== null) {
-              if (entry.metadata.isSettled) {
-                this.onUnsettleThread(entry.thread.id);
-              } else {
-                this.onSettleThread(entry.thread.id);
-              }
-            }
-          },
-        });
-        ThreadSwipeActionTile({
-          iconName: NativeIcons.CLOCK,
-          label: entry.metadata.isSnoozed ? 'Wake' : 'Snooze',
-          bgColor: IosTheme.INDIGO,
-          cellWidth: this.swipeActionWidth(),
-          onTap: (): void => {
-            this.listScroller.closeAllSwipeActions();
-            if (entry.thread !== null && entry.metadata !== null) {
-              if (entry.metadata.isSnoozed) {
-                this.onUnsnoozeThread(entry.thread.id);
-              } else {
-                this.openSnoozeSheet(entry.thread);
-              }
-            }
-          },
-        });
-        ThreadSwipeActionTile({
-          iconName: NativeIcons.FOLDER,
-          label: 'Archive',
-          bgColor: ARCHIVE_SWIPE_BG,
-          cellWidth: this.swipeActionWidth(),
-          onTap: (): void => {
-            this.listScroller.closeAllSwipeActions();
-            if (entry.thread !== null) {
-              this.onArchiveThread(entry.thread.id);
-            }
-          },
-        });
+      if (entry.swipePresentation !== undefined && entry.swipePresentation.primary !== null) {
+        this.TrailingThreadAction(entry, entry.swipePresentation.primary, false);
+      }
+      if (entry.swipePresentation !== undefined && entry.swipePresentation.secondary !== null) {
+        this.TrailingThreadAction(entry, entry.swipePresentation.secondary, true);
       }
     }
     .height('100%');
@@ -590,40 +866,129 @@ export struct ThreadList {
         .color(IosTheme.BORDER_SUBTLE);
 
       if (this.actionSheetMode === 'snooze') {
-        Column({ space: 8 }) {
-          ForEach(
-            this.snoozePresets,
-            (preset: SnoozePresetOption) => {
-              Row({ space: 12 }) {
-                NativeIcon({ name: NativeIcons.CLOCK, glyphSize: 16, color: IosTheme.INDIGO });
-                Text(preset.label)
-                  .fontSize(15)
+        Scroll() {
+          Column({ space: 8 }) {
+            ForEach(
+              this.snoozePresets,
+              (preset: SnoozePresetOption) => {
+                Row({ space: 12 }) {
+                  NativeIcon({ name: NativeIcons.CLOCK, glyphSize: 16, color: IosTheme.INDIGO });
+                  Text(preset.label)
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(IosTheme.FOREGROUND)
+                    .layoutWeight(1);
+                  Text(preset.whenLabel)
+                    .fontSize(13)
+                    .fontColor(IosTheme.FOREGROUND_MUTED);
+                }
+                .width('100%')
+                .height(48)
+                .padding({ left: 14, right: 14 })
+                .borderRadius(12)
+                .backgroundColor(IosTheme.CARD_BG)
+                .border({ width: 1, color: IosTheme.BORDER })
+                .alignItems(VerticalAlign.Center)
+                .enabled(this.canUseSnoozeAction())
+                .onClick(() => {
+                  this.commitSnoozeAction(preset.snoozedUntil);
+                });
+              },
+              (preset: SnoozePresetOption): string => `${preset.id}:${preset.snoozedUntil}`,
+            );
+
+            Row({ space: 8 }) {
+              Button('+30m')
+                .layoutWeight(1)
+                .height(34)
+                .fontSize(12)
+                .backgroundColor(IosTheme.ROW_HOVER_BG)
+                .fontColor(IosTheme.FOREGROUND)
+                .enabled(this.canUseSnoozeAction())
+                .onClick(() => {
+                  this.applyCustomSnoozeOffset(30);
+                });
+              Button('+2h')
+                .layoutWeight(1)
+                .height(34)
+                .fontSize(12)
+                .backgroundColor(IosTheme.ROW_HOVER_BG)
+                .fontColor(IosTheme.FOREGROUND)
+                .enabled(this.canUseSnoozeAction())
+                .onClick(() => {
+                  this.applyCustomSnoozeOffset(120);
+                });
+              Button('+6h')
+                .layoutWeight(1)
+                .height(34)
+                .fontSize(12)
+                .backgroundColor(IosTheme.ROW_HOVER_BG)
+                .fontColor(IosTheme.FOREGROUND)
+                .enabled(this.canUseSnoozeAction())
+                .onClick(() => {
+                  this.applyCustomSnoozeOffset(360);
+                });
+              Button(this.snoozeCustomExpanded ? 'Hide picker' : 'Custom…')
+                .layoutWeight(1.3)
+                .height(34)
+                .fontSize(12)
+                .backgroundColor(this.snoozeCustomExpanded ? IosTheme.PRIMARY : IosTheme.ROW_HOVER_BG)
+                .fontColor(this.snoozeCustomExpanded ? IosTheme.PRIMARY_FOREGROUND : IosTheme.PRIMARY)
+                .onClick(() => {
+                  this.snoozeCustomExpanded = !this.snoozeCustomExpanded;
+                });
+            }
+            .width('100%')
+            .padding({ top: 4 });
+
+            if (this.snoozeCustomExpanded) {
+              Column({ space: 8 }) {
+                DatePicker({
+                  start: new Date(),
+                  end: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
+                  selected: this.customSnoozeDate,
+                })
+                  .height(110)
+                  .onDateChange((value: Date) => {
+                    const next: Date = new Date(this.customSnoozeDate.getTime());
+                    next.setFullYear(value.getFullYear(), value.getMonth(), value.getDate());
+                    this.customSnoozeDate = next;
+                  });
+
+                TimePicker({ selected: this.customSnoozeDate })
+                  .useMilitaryTime(true)
+                  .height(110)
+                  .onChange((value: TimePickerResult) => {
+                    const next: Date = new Date(this.customSnoozeDate.getTime());
+                    next.setHours(value.hour, value.minute, 0, 0);
+                    this.customSnoozeDate = next;
+                  });
+
+                Button(`Snooze until ${this.formatCustomSnoozeLabel(this.customSnoozeDate)}`)
+                  .width('100%')
+                  .height(42)
+                  .fontSize(14)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(IosTheme.FOREGROUND)
-                  .layoutWeight(1);
-                Text(preset.whenLabel)
-                  .fontSize(13)
-                  .fontColor(IosTheme.FOREGROUND_MUTED);
+                  .backgroundColor(IosTheme.PRIMARY)
+                  .fontColor(IosTheme.PRIMARY_FOREGROUND)
+                  .borderRadius(12)
+                  .enabled(this.canUseSnoozeAction())
+                  .onClick(() => {
+                    this.commitSnoozeAction(this.customSnoozeDate.toISOString());
+                  });
               }
               .width('100%')
-              .height(48)
-              .padding({ left: 14, right: 14 })
+              .padding(12)
               .borderRadius(12)
               .backgroundColor(IosTheme.CARD_BG)
-              .border({ width: 1, color: IosTheme.BORDER })
-              .alignItems(VerticalAlign.Center)
-              .onClick(() => {
-                const target: ThreadSummary | null = this.actionTargetThread;
-                this.closeActionSheet();
-                if (target !== null) {
-                  this.onSnoozeThread(target.id, preset.snoozedUntil);
-                }
-              });
-            },
-            (preset: SnoozePresetOption): string => `${preset.id}:${preset.snoozedUntil}`,
-          );
+              .border({ width: 1, color: IosTheme.BORDER });
+            }
+          }
+          .width('100%');
         }
-        .width('100%');
+        .width('100%')
+        .constraintSize({ maxHeight: 420 })
+        .scrollBar(BarState.Off);
       } else if (this.actionSheetMode === 'rename') {
         Column({ space: 14 }) {
           TextInput({ placeholder: 'Thread title', text: this.renameInputText })
@@ -716,7 +1081,7 @@ export struct ThreadList {
   @Builder
   private NoThreadsState() {
     Column({ space: 10 }) {
-      Text('No threads yet')
+      Text(appText(this.appLocale, 'No threads yet'))
         .fontSize(17)
         .fontWeight(FontWeight.Bold)
         .fontColor(IosTheme.FOREGROUND);
@@ -743,7 +1108,7 @@ export struct ThreadList {
   @Builder
   private NoMatchesState() {
     Column({ space: 10 }) {
-      Text(this.searchQuery.trim().length > 0 ? 'No results' : 'No threads in this filter')
+      Text(appText(this.appLocale, this.searchQuery.trim().length > 0 ? 'No results' : 'No threads in this filter'))
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
         .fontColor(IosTheme.FOREGROUND);
@@ -784,6 +1149,7 @@ export struct ThreadList {
         selectedEnvironmentKey: this.selectedEnvironmentKey,
         selectedProjectKey: this.selectedProjectKey,
         onSelectEnvironment: (key: string): void => {
+          // iOS filters the merged list by environment; it never switches the connection.
           this.selectedEnvironmentKey = key;
           this.settledLimit = SETTLED_INITIAL_COUNT;
           this.rebuildListData();
@@ -816,7 +1182,7 @@ export struct ThreadList {
       }
 
       if (this.totalVisibleThreads > 0 || this.totalVisibleUnsent > 0) {
-        List({ space: 0, scroller: this.listScroller }) {
+        List({ space: 0, scroller: this.listScroller, initialIndex: this.compactInitialIndex }) {
           LazyForEach(
             this.dataSource,
             (entry: ThreadListEntry) => {
@@ -824,8 +1190,9 @@ export struct ThreadList {
                 ListItem() {
                   ThreadListSectionHeader({
                     label: entry.sectionLabel,
+                    count: entry.sectionCount,
                     expanded: entry.sectionExpanded,
-                    isSnoozed: entry.sectionKind === 'snoozed',
+                    divider: entry.sectionKind === 'unsent',
                     pane: entry.pane,
                     onToggle: (): void => {
                       this.toggleSection(entry.sectionKind);
@@ -842,12 +1209,12 @@ export struct ThreadList {
                       this.rebuildListData();
                       // The trimmed shell snapshot only carries the newest slice,
                       // so the row also asks the store for the next server page.
-                      this.onLoadMore();
+                      this.onLoadMore(this.selectedEnvironmentKey);
                     },
                   });
                 };
               } else if (entry.kind === 'unsent') {
-                if (this.swipeActionsEnabled()) {
+                if (this.unsentSwipeActionsEnabled()) {
                   ListItem() {
                     UnsentDraftRowCard({
                       draft: entry.draft,
@@ -894,19 +1261,25 @@ export struct ThreadList {
                     });
                   }
                 }
-              } else if (this.swipeActionsEnabled()) {
+              } else if (entry.swipePresentation !== undefined && entry.swipePresentation.primary !== null) {
                 ListItem() {
                   ThreadListRowCard({
                     thread: entry.thread,
                     metadata: entry.metadata,
                     fallbackHostLabel: this.fallbackHostLabel,
+                    showHostLine: this.savedEnvironments.length > 1,
                     variant: entry.variant,
                     pane: entry.pane,
                     selected: entry.selected,
                     showTrailingDivider: entry.showTrailingDivider,
                     onSelect: (): void => {
                       if (entry.thread !== null) {
-                        this.onSelectThread(entry.thread.id);
+                        this.openFromShelf(entry.thread.id);
+                      }
+                    },
+                    onOpenPullRequests: (): void => {
+                      if (entry.thread !== null) {
+                        this.onOpenThreadPullRequests(entry.thread);
                       }
                     },
                     onPin: (): void => {
@@ -967,11 +1340,6 @@ export struct ThreadList {
                   });
                 }
                 .swipeAction({
-                  start: {
-                    builder: () => {
-                      this.ThreadStartSwipeActions(entry);
-                    },
-                  },
                   end: {
                     builder: () => {
                       this.ThreadEndSwipeActions(entry);
@@ -985,13 +1353,19 @@ export struct ThreadList {
                     thread: entry.thread,
                     metadata: entry.metadata,
                     fallbackHostLabel: this.fallbackHostLabel,
+                    showHostLine: this.savedEnvironments.length > 1,
                     variant: entry.variant,
                     pane: entry.pane,
                     selected: entry.selected,
                     showTrailingDivider: entry.showTrailingDivider,
                     onSelect: (): void => {
                       if (entry.thread !== null) {
-                        this.onSelectThread(entry.thread.id);
+                        this.openFromShelf(entry.thread.id);
+                      }
+                    },
+                    onOpenPullRequests: (): void => {
+                      if (entry.thread !== null) {
+                        this.onOpenThreadPullRequests(entry.thread);
                       }
                     },
                     onPin: (): void => {
@@ -1056,10 +1430,21 @@ export struct ThreadList {
             (entry: ThreadListEntry): string => entry.renderKey,
           );
         }
+        .contentEndOffset(92)
         .width('100%')
         .layoutWeight(1)
         .backgroundColor(this.pane === 'sidebar' ? IosTheme.DRAWER_BG : IosTheme.SCREEN_BG)
-        .contentEndOffset(this.pane === 'sidebar' ? 12 : this.bottomInset)
+        .contentEndOffset(this.pane === 'sidebar' ? this.bottomInset : this.bottomInset)
+        // iOS sidebar list content is inset 8 on each side, top 6 (ThreadNavigationSidebar.tsx:834-837, 929-931).
+        .padding(this.pane === 'sidebar' ? { left: 8, right: 8, top: 6 } : {})
+        .onScrollVisibleContentChange((start: VisibleListContentInfo, _end: VisibleListContentInfo) => {
+          this.firstVisibleIndex = start.index;
+        })
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          if (this.compactRestore !== null && Number(newArea.height) > 0) {
+            this.applyCompactRestore();
+          }
+        })
         .edgeEffect(EdgeEffect.Spring);
       } else if (this.hasActiveFilter() && (this.totalNonArchivedThreads > 0 || this.unsentDrafts.length > 0)) {
         this.NoMatchesState();

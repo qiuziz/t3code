@@ -722,6 +722,7 @@ export struct ThreadFiles {
   @Prop threadId: string = '';
   /** This environment's HTTP origin; the signed asset URL is only ever joined to it. */
   @Prop httpBaseUrl: string = '';
+  @Prop initialPreviewPath: string = '';
 
   /** Not @Prop: a class instance passed at construction; contextKey drives reloads. */
   filesStore: FilesStore | null = null;
@@ -793,6 +794,42 @@ export struct ThreadFiles {
     this.registerBackHandler((): boolean => this.handleInnerBack());
     this.lastWorkspaceIdentity = this.workspaceIdentity();
     this.resetAndLoad();
+    this.maybeOpenInitialPreview();
+  }
+
+  private maybeOpenInitialPreview(): void {
+    const raw: string = this.initialPreviewPath.trim();
+    if (raw.length === 0) {
+      return;
+    }
+    let clean: string = raw.split('#')[0];
+    const colonLine: number = clean.search(/:\d+(?::\d+)?$/);
+    if (colonLine > 0) {
+      clean = clean.substring(0, colonLine);
+    }
+    let rel: string = clean;
+    const root: string = this.cwd.trim().replace(/\/+$/, '');
+    if (root.length > 0 && rel.startsWith(`${root}/`)) {
+      rel = rel.substring(root.length + 1);
+    }
+    rel = rel.replace(/^\.\//, '');
+    const slash: number = Math.max(rel.lastIndexOf('/'), rel.lastIndexOf('\\'));
+    const name: string = slash >= 0 ? rel.substring(slash + 1) : rel;
+    if (rel.length === 0 || name.length === 0) {
+      return;
+    }
+    const row: FilesRowView = {
+      path: rel,
+      name: name,
+      kind: 'file',
+      depth: 0,
+      expanded: false,
+      pending: false,
+      ancestor: false,
+      errorText: '',
+      ignored: false,
+    };
+    void this.openPreview(row);
   }
 
   aboutToDisappear(): void {

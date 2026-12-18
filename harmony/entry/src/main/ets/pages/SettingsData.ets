@@ -31,6 +31,10 @@ export interface SettingsValues {
   sidebarAutoSettleOnMerge: boolean;
   sidebarAutoSettleAfterDays: number | null;
   defaultRuntimeMode: string;
+  defaultThreadEnvMode: string;
+  newWorktreesStartFromOrigin: boolean;
+  worktreeSubmodules: string;
+  defaultAutoPull: boolean;
 }
 
 export interface SettingsSnapshot {
@@ -81,6 +85,10 @@ interface RawSettingsValues {
   sidebarAutoSettleOnMerge?: boolean;
   sidebarAutoSettleAfterDays?: number | null;
   defaultRuntimeMode?: string;
+  defaultThreadEnvMode?: string | null;
+  newWorktreesStartFromOrigin?: boolean;
+  worktreeSubmodules?: string | null;
+  defaultAutoPull?: boolean;
 }
 
 function trimmed(value: string | undefined): string {
@@ -151,6 +159,14 @@ export function parseSettingsValues(raw: object): SettingsValues {
     defaultRuntimeMode: typeof wire.defaultRuntimeMode === 'string'
       ? wire.defaultRuntimeMode
       : 'full-access',
+    defaultThreadEnvMode: typeof wire.defaultThreadEnvMode === 'string'
+      ? wire.defaultThreadEnvMode
+      : '',
+    newWorktreesStartFromOrigin: wire.newWorktreesStartFromOrigin !== false,
+    worktreeSubmodules: typeof wire.worktreeSubmodules === 'string'
+      ? wire.worktreeSubmodules
+      : '',
+    defaultAutoPull: wire.defaultAutoPull === true,
   };
 }
 

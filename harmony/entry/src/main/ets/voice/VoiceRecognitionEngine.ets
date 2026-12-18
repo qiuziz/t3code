@@ -250,7 +250,6 @@ export class VoiceRecognitionEngine {
       await this.startCapturer();
       this.ensureStartupActive();
       this.phase = 'recording';
-      this.tryEnqueueFixturePcm(context);
       this.pumpTimer = setInterval(() => {
         this.pump();
       }, FRAME_INTERVAL_MS);
@@ -568,32 +567,6 @@ export class VoiceRecognitionEngine {
     }
   }
 
-
-  private tryEnqueueFixturePcm(context: Context): void {
-    const enabled: boolean | undefined = AppStorage.get<boolean>('t3VoiceQaFixture');
-    if (enabled !== true) {
-      return;
-    }
-    try {
-      const raw: Uint8Array = context.resourceManager.getRawFileContentSync('voice_fixture_zh.pcm');
-      if (raw.length <= 0 || raw.length > MAX_AUDIO_BYTES) {
-        return;
-      }
-      let offset: number = 0;
-      let frames: number = 0;
-      while (offset + FRAME_BYTES <= raw.length) {
-        if (this.queue.length >= MAX_QUEUED_FRAMES) {
-          break;
-        }
-        this.queue.push(raw.slice(offset, offset + FRAME_BYTES));
-        offset += FRAME_BYTES;
-        frames += 1;
-      }
-      hilog.info(DOMAIN, TAG, 'fixture pcm enqueued frames=%{public}d bytes=%{public}d', frames, raw.length);
-    } catch (caught) {
-      hilog.warn(DOMAIN, TAG, 'fixture pcm skipped %{public}s', JSON.stringify(caught));
-    }
-  }
 
   private handleAudio(buffer: ArrayBuffer): void {
     if (this.phase !== 'recording') {

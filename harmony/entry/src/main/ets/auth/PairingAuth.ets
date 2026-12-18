@@ -9,7 +9,7 @@ import {
   decodeEnvironmentDescriptor,
   decodeWebSocketTicketResult,
 } from '../model/Contracts';
-import { CredentialStore, StoredCredential } from './CredentialStore';
+import { CredentialStore, RendererCredentialRead, RendererCredentialReadState, StoredCredential } from './CredentialStore';
 import { DpopProofInput, DpopSigner } from './DpopSigner';
 
 const ORCHESTRATION_PROTOCOL_VERSION = 2;
@@ -47,6 +47,35 @@ export interface PairedEnvironment {
   tokenType: string;
   expiresAtMs: number;
   dpop?: DpopSigner;
+}
+
+export interface RendererPairingOwner {
+  environmentId: string;
+  httpBaseUrl: string;
+}
+
+export type RendererPairingRestoreState = RendererCredentialReadState | 'owner-changed' | 'legacy-dpop' |
+  'unsupported-scheme' | 'about-to-expire';
+
+/** Native-only result. Never return this object or its credentials through the RN bridge. */
+export interface RendererPairingRestoreResult {
+  state: RendererPairingRestoreState;
+  environment: PairedEnvironment | null;
+}
+
+const RENDERER_RESTART_MINIMUM_VALIDITY_MS: number = 30_000;
+
+function rendererRestoreFailure(state: RendererPairingRestoreState): RendererPairingRestoreResult {
+  return { state: state, environment: null };
+}
+
+/** Only a direct HTTP(S) origin saved by the native pairer. No path, user info, query or fragment. */
+function restartRendererOrigin(raw: string): string {
+  if (typeof raw !== 'string' || raw.length > 2048 ||
+    !/^https?:\/\/[^/?#\\@\u0000-\u0020\u007f]+\/?$/i.test(raw)) {
+    return '';
+  }
+  return parseOrigin(raw);
 }
 
 /** The ticket endpoint declares no payload; the POST still needs a body type. */
@@ -146,22 +175,74 @@ export class PairingAuth {
     return environment;
   }
 
+  /**
+   * In settings pass the active native owner before arming a process restart.
+   * On cold entry use the exact persisted selection, not the ordinary recovery fallback.
+   * No exchange, signer load/provision, token rotation, or persistent write belongs here.
+   */
+  restoreExactRendererBinding(expected?: RendererPairingOwner): RendererPairingRestoreResult {
+    const read: RendererCredentialRead = this.store.loadExactActiveForRenderer();
+    const credential: StoredCredential | null = read.credential;
+    if (read.state !== 'ready' || credential === null) {
+      return rendererRestoreFailure(read.state === 'ready' ? 'invalid-record' : read.state);
+    }
+    if (typeof credential.tokenType !== 'string') {
+      return rendererRestoreFailure('invalid-record');
+    }
+    const kind: string = credential.tokenType.toLowerCase();
+    if (kind === 'dpop') {
+      // The original DpopSigner stores only a process-local reusable signer.
+      return rendererRestoreFailure('legacy-dpop');
+    }
+    if (kind !== 'bearer') {
+      return rendererRestoreFailure('unsupported-scheme');
+    }
+    if (typeof credential.accessToken !== 'string' || credential.accessToken.length === 0 ||
+      credential.accessToken.length > 32768 || /[^!-~]/.test(credential.accessToken) ||
+      !Number.isSafeInteger(credential.expiresAtMs)) {
+      return rendererRestoreFailure('invalid-record');
+    }
+    if (credential.expiresAtMs <= Date.now() + RENDERER_RESTART_MINIMUM_VALIDITY_MS) {
+      return rendererRestoreFailure('about-to-expire');
+    }
+    try {
+      const base: string = restartRendererOrigin(credential.httpBaseUrl);
+      if (base.length === 0) {
+        return rendererRestoreFailure('invalid-record');
+      }
+      if (expected !== undefined && (credential.environmentId !== expected.environmentId ||
+        base !== restartRendererOrigin(expected.httpBaseUrl))) {
+        return rendererRestoreFailure('owner-changed');
+      }
+      const env: PairedEnvironment = {
+        httpBaseUrl: base,
+        wsBaseUrl: deriveWsBaseUrl(base),
+        environmentId: credential.environmentId,
+        accessToken: credential.accessToken,
+        tokenType: credential.tokenType,
+        expiresAtMs: credential.expiresAtMs,
+      };
+      return { state: 'ready', environment: env };
+    } catch (_caught) {
+      return rendererRestoreFailure('invalid-record');
+    }
+  }
+
   /** Returns null when the saved credential is expired or its DPoP key cannot be restored. */
   async resume(): Promise<PairedEnvironment | null> {
     const credential: StoredCredential | null = await this.store.load();
-    if (credential === null) {
-      return null;
-    }
+    return credential === null ? null : await this.restoreCredential(credential);
+  }
+
+  private async restoreCredential(credential: StoredCredential): Promise<PairedEnvironment | null> {
     if (credential.expiresAtMs <= Date.now()) {
       return null;
     }
-    // Re-save so a legacy single-credential preference migrates into the multi-env list.
-    await this.store.save(credential);
     const isDpopBound: boolean = credential.tokenType.toLowerCase() === 'dpop';
     let signer: DpopSigner | undefined = undefined;
     if (isDpopBound) {
       try {
-        signer = await DpopSigner.loadOrCreate(this.store);
+        signer = await DpopSigner.loadOrCreate(credential.dpopPrivateJwk);
       } catch (_caught) {
         return null;
       }
@@ -216,13 +297,32 @@ export class PairingAuth {
     return await this.store.list();
   }
 
-  /** Switch the active saved credential and rebuild a PairedEnvironment (same as resume). */
+  /** Validate the exact credential without changing the active selection. */
+  async restoreSaved(environmentId: string): Promise<PairedEnvironment | null> {
+    const credentials: StoredCredential[] = await this.store.list();
+    for (let i: number = 0; i < credentials.length; i++) {
+      if (credentials[i].environmentId === environmentId) {
+        return await this.restoreCredential(credentials[i]);
+      }
+    }
+    return null;
+  }
+
+  async activateSaved(environmentId: string): Promise<boolean> {
+    return (await this.store.setActive(environmentId)) !== null;
+  }
+
   async resumeSaved(environmentId: string): Promise<PairedEnvironment | null> {
-    const selected: StoredCredential | null = await this.store.setActive(environmentId);
-    if (selected === null) {
+    const env: PairedEnvironment | null = await this.restoreSaved(environmentId);
+    if (env === null || !(await this.activateSaved(environmentId))) {
       return null;
     }
-    return await this.resume();
+    return env;
+  }
+
+  /** Remove a saved credential from local storage. */
+  async removeSaved(environmentId: string): Promise<void> {
+    await this.store.remove(environmentId);
   }
 
 }

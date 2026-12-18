@@ -1,5 +1,6 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
+import { writeExactRendererCheckpoint } from './RendererLocalCheckpoint';
 
 const DRAFTS_FILE_NAME: string = 't3_unsent_drafts_v1.json';
 export const UNSENT_DRAFTS_SCHEMA_VERSION: number = 1;
@@ -14,6 +15,9 @@ export interface UnsentTaskDraft {
   projectRoot: string;
   text: string;
   updatedAtMs: number;
+  triageEnvironmentId?: string;
+  /** iOS PendingNewTask.environmentId: the environment the draft's project lives in. */
+  environmentId?: string;
   workspaceMode?: string;
   workspaceBranch?: string;
   workspaceWorktreePath?: string;
@@ -38,6 +42,8 @@ function copyTaskDraft(draft: UnsentTaskDraft): UnsentTaskDraft {
     projectRoot: draft.projectRoot,
     text: draft.text,
     updatedAtMs: draft.updatedAtMs,
+    triageEnvironmentId: draft.triageEnvironmentId,
+    environmentId: draft.environmentId,
     workspaceMode: normalizeWorkspaceMode(draft.workspaceMode),
     workspaceBranch: typeof draft.workspaceBranch === 'string' ? draft.workspaceBranch : '',
     workspaceWorktreePath:
@@ -59,6 +65,8 @@ function sanitizeTaskDraft(raw: UnsentTaskDraft | null | undefined): UnsentTaskD
     projectTitle: typeof raw.projectTitle === 'string' ? raw.projectTitle : '',
     projectRoot: typeof raw.projectRoot === 'string' ? raw.projectRoot : '',
     text: typeof raw.text === 'string' ? raw.text : '',
+    triageEnvironmentId: typeof raw.triageEnvironmentId === 'string' ? raw.triageEnvironmentId : undefined,
+    environmentId: typeof raw.environmentId === 'string' && raw.environmentId.length > 0 ? raw.environmentId : undefined,
     updatedAtMs: typeof raw.updatedAtMs === 'number' && !Number.isNaN(raw.updatedAtMs) ? raw.updatedAtMs : 0,
     workspaceMode: normalizeWorkspaceMode(raw.workspaceMode),
     workspaceBranch: typeof raw.workspaceBranch === 'string' ? raw.workspaceBranch : '',
@@ -84,13 +92,22 @@ function sanitizeThreadDrafts(raw: Record<string, string> | null | undefined): R
   return clean;
 }
 
+/** A copy of the draft owned by the given environment (legacy drafts saved before environmentId). */
+export function withDraftEnvironment(draft: UnsentTaskDraft, environmentId: string): UnsentTaskDraft {
+  const copy: UnsentTaskDraft = copyTaskDraft(draft);
+  copy.environmentId = environmentId.length > 0 ? environmentId : undefined;
+  return copy;
+}
+
 export class UnsentDraftsStore {
   private readonly filePath: string;
   private taskDrafts: UnsentTaskDraft[] = [];
   private threadDrafts: Record<string, string> = {};
   private loaded: boolean = false;
+  private loadedSafely: boolean = false;
   private persistTimer: number = -1;
   private dirty: boolean = false;
+  private mutationVersion: number = 0;
 
   private constructor(filePath: string) {
     this.filePath = filePath;
@@ -111,6 +128,7 @@ export class UnsentDraftsStore {
       if (!fs.accessSync(this.filePath)) {
         this.taskDrafts = [];
         this.threadDrafts = {};
+        this.loadedSafely = true;
         return;
       }
       const raw: string = fs.readTextSync(this.filePath);
@@ -133,6 +151,8 @@ export class UnsentDraftsStore {
       nextTasks.sort((a: UnsentTaskDraft, b: UnsentTaskDraft): number => b.updatedAtMs - a.updatedAtMs);
       this.taskDrafts = nextTasks.length > MAX_TASK_DRAFTS ? nextTasks.slice(0, MAX_TASK_DRAFTS) : nextTasks;
       this.threadDrafts = sanitizeThreadDrafts(parsed.threadDrafts);
+      this.loadedSafely = Array.isArray(parsed.taskDrafts) && parsed.threadDrafts !== null &&
+        typeof parsed.threadDrafts === 'object' && !Array.isArray(parsed.threadDrafts);
     } catch (_caught) {
       // A draft read failure must never interrupt the live session.
     } finally {
@@ -162,9 +182,9 @@ export class UnsentDraftsStore {
     }
     next.sort((a: UnsentTaskDraft, b: UnsentTaskDraft): number => b.updatedAtMs - a.updatedAtMs);
     this.taskDrafts = next.length > MAX_TASK_DRAFTS ? next.slice(0, MAX_TASK_DRAFTS) : next;
+    this.mutationVersion += 1;
     this.cancelPendingPersist();
-    this.dirty = false;
-    this.persist();
+    this.dirty = !this.persist();
   }
 
   removeTaskDraft(id: string): void {
@@ -185,9 +205,9 @@ export class UnsentDraftsStore {
       return;
     }
     this.taskDrafts = next;
+    this.mutationVersion += 1;
     this.cancelPendingPersist();
-    this.dirty = false;
-    this.persist();
+    this.dirty = !this.persist();
   }
 
   getThreadDraft(threadId: string): string {
@@ -220,6 +240,7 @@ export class UnsentDraftsStore {
       next[threadId] = text;
     }
     this.threadDrafts = next;
+    this.mutationVersion += 1;
     this.schedulePersist();
   }
 
@@ -228,14 +249,26 @@ export class UnsentDraftsStore {
     if (!this.dirty) {
       return;
     }
-    this.dirty = false;
-    this.persist();
+    this.dirty = !this.persist();
+  }
+
+  rendererDraftRevision(): number { return this.mutationVersion; }
+
+  checkpointForRendererRestart(): boolean {
+    this.ensureLoaded();
+    if (!this.loadedSafely) { return false; }
+    this.cancelPendingPersist();
+    const persisted = this.persist(true);
+    this.dirty = !persisted;
+    return persisted;
   }
 
   clear(): void {
+    this.mutationVersion += 1;
     this.cancelPendingPersist();
     this.dirty = false;
     this.loaded = true;
+    this.loadedSafely = true;
     this.taskDrafts = [];
     this.threadDrafts = {};
     try {
@@ -265,7 +298,7 @@ export class UnsentDraftsStore {
     }, THREAD_DRAFT_PERSIST_DEBOUNCE_MS);
   }
 
-  private persist(): void {
+  private persist(verifyForRendererRestart: boolean = false): boolean {
     try {
       const payload: UnsentDraftsPayload = {
         schemaVersion: UNSENT_DRAFTS_SCHEMA_VERSION,
@@ -274,8 +307,9 @@ export class UnsentDraftsStore {
       };
       const json: string = JSON.stringify(payload);
       if (json.length > MAX_SERIALIZED_LENGTH) {
-        return;
+        return false;
       }
+      if (verifyForRendererRestart) { return writeExactRendererCheckpoint(this.filePath, json); }
       const file: fs.File = fs.openSync(
         this.filePath,
         fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC,
@@ -285,8 +319,10 @@ export class UnsentDraftsStore {
       } finally {
         fs.closeSync(file);
       }
+      return true;
     } catch (_caught) {
-      // Ignore cache write errors so composer editing stays responsive.
+      // Editing remains available, but an explicit restart must not treat this as saved.
+      return false;
     }
   }
 }

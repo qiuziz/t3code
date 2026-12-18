@@ -11,6 +11,8 @@ import { notificationManager } from '@kit.NotificationKit';
 import { wantAgent, WantAgent } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { NotificationRoute, notificationRouteFromFields, remoteNotificationId } from './NotificationRoute';
+import { agentAlertPreferenceKey } from './NotificationPresentation';
 
 const DOMAIN: number = 0x3200;
 const TAG: string = 'PushLocalNotifier';
@@ -27,6 +29,9 @@ export interface LocalPushContent {
   notificationId?: number;
   /** Optional thread id for tap-to-open deep link via Want parameters. */
   threadId?: string;
+  environmentId?: string;
+  eventId?: string;
+  preferenceKey?: string;
 }
 
 function clipText(text: string, maxChars: number): string {
@@ -59,12 +64,18 @@ export async function ensureServiceInformationSlot(): Promise<void> {
   }
 }
 
-async function buildOpenAppWantAgent(threadId: string): Promise<WantAgent | null> {
+async function buildOpenAppWantAgent(content: LocalPushContent): Promise<WantAgent | null> {
   try {
     const parameters: Record<string, Object> = {};
     parameters['t3_from_notification'] = true as Object;
-    if (threadId.length > 0) {
-      parameters['t3_thread_id'] = threadId as Object;
+    if (content.threadId !== undefined && content.threadId.length > 0) {
+      parameters['t3_thread_id'] = content.threadId as Object;
+    }
+    if (content.environmentId !== undefined && content.environmentId.length > 0) {
+      parameters['t3_environment_id'] = content.environmentId as Object;
+    }
+    if (content.eventId !== undefined && content.eventId.length > 0) {
+      parameters['t3_event_id'] = content.eventId as Object;
     }
     const info: wantAgent.WantAgentInfo = {
       wants: [
@@ -79,7 +90,7 @@ async function buildOpenAppWantAgent(threadId: string): Promise<WantAgent | null
         },
       ],
       actionType: wantAgent.OperationType.START_ABILITY,
-      requestCode: Date.now() % 100000,
+      requestCode: content.notificationId ?? (Date.now() % 100000),
       actionFlags: [wantAgent.WantAgentFlags.CONSTANT_FLAG],
     };
     return await wantAgent.getWantAgent(info);
@@ -97,9 +108,8 @@ export async function publishLocalPushNotification(content: LocalPushContent): P
   const title: string = clipText(content.title.length > 0 ? content.title : 'T3 Code', TITLE_MAX);
   const body: string = clipText(content.body, BODY_MAX);
   const id: number = content.notificationId !== undefined ? content.notificationId : (Date.now() % 100000000);
-  const threadId: string = content.threadId !== undefined ? content.threadId : '';
   await ensureServiceInformationSlot();
-  const agent: WantAgent | null = await buildOpenAppWantAgent(threadId);
+  const agent: WantAgent | null = await buildOpenAppWantAgent(content);
   // API12 NotificationRequest has no visibility field; SERVICE_INFORMATION slot
   // is the lock-screen-capable channel for agent-activity style alerts.
   const request: notificationManager.NotificationRequest = {
@@ -137,13 +147,12 @@ export function localPushContentFromReceiveData(raw: string): LocalPushContent |
     const root: Record<string, Object> = parsed as Record<string, Object>;
     let title: string = '';
     let body: string = '';
-    let threadId: string = '';
     const notificationRaw: Object | undefined = root['notification'];
     if (notificationRaw !== undefined && notificationRaw !== null) {
       const notification: Record<string, Object> = notificationRaw as Record<string, Object>;
       const titleVal: Object | undefined = notification['title'];
       const bodyVal: Object | undefined = notification['body'];
-      title = typeof titleVal === 'string' ? titleVal : 'T3 Code';
+      title = typeof titleVal === 'string' ? titleVal : '';
       body = typeof bodyVal === 'string' ? bodyVal : '';
     }
     const titleDirect: Object | undefined = root['title'];
@@ -162,17 +171,21 @@ export function localPushContentFromReceiveData(raw: string): LocalPushContent |
     if (typeof alertBody === 'string' && alertBody.length > 0) {
       body = alertBody;
     }
-    const threadVal: Object | undefined = root['threadId'] !== undefined ? root['threadId'] : root['thread_id'];
-    if (typeof threadVal === 'string') {
-      threadId = threadVal;
-    }
+    const route: NotificationRoute | null = notificationRouteFromFields(root);
     if (title.length > 0 || body.length > 0) {
       const content: LocalPushContent = {
         title: title.length > 0 ? title : 'T3 Code',
         body: body,
       };
-      if (threadId.length > 0) {
-        content.threadId = threadId;
+      const preferenceKey: string = agentAlertPreferenceKey(root, route);
+      if (preferenceKey.length > 0) {
+        content.preferenceKey = preferenceKey;
+      }
+      if (route !== null) {
+        content.threadId = route.threadId;
+        content.environmentId = route.environmentId;
+        content.eventId = route.eventId;
+        content.notificationId = remoteNotificationId(route);
       }
       return content;
     }

@@ -271,8 +271,17 @@ export struct ThreadDiffView {
   diffStore: DiffStore | null = null;
 
   onBack: () => void = (): void => {};
+  onSendReviewComments: (prompt: string) => void = (_prompt: string): void => {};
   registerBackHandler: (handler: (() => boolean) | null) => void =
     (_handler: (() => boolean) | null): void => {};
+
+  @State reviewCommentsCount: number = 0;
+  @State reviewCommentPayloads: string[] = [];
+  @State commentSheetVisible: boolean = false;
+  @State commentTargetFile: string = '';
+  @State commentTargetLine: string = '';
+  @State commentTargetCode: string = '';
+  @State commentInputText: string = '';
 
   @State mode: ReviewMode = 'working-tree';
   @State ignoreWhitespace: boolean = false;
@@ -1059,7 +1068,155 @@ export struct ThreadDiffView {
     .width('100%')
     .height(DIFF_ROW_HEIGHT)
     .backgroundColor(rowBackground(row.kind))
-    .alignItems(VerticalAlign.Center);
+    .alignItems(VerticalAlign.Center)
+    .onClick((): void => {
+      if (row.kind !== 'hunk' && row.filePath.length > 0) {
+        const lineNum: string = row.newLine.trim().length > 0 ? row.newLine.trim() : row.oldLine.trim();
+        this.commentTargetFile = row.filePath;
+        this.commentTargetLine = lineNum;
+        this.commentTargetCode = row.title;
+        this.commentInputText = '';
+        this.commentSheetVisible = true;
+      }
+    });
+  }
+
+  private formatSingleReviewComment(filePath: string, line: string, code: string, note: string): string {
+    const loc: string = line.length > 0 ? `${filePath}:${line}` : filePath;
+    const snippet: string = code.trim().length > 0 ? `\n> \`${code.trim()}\`` : '';
+    return `- **${loc}**${snippet}\n  ${note.trim()}`;
+  }
+
+  private addCurrentCommentToBatch(): void {
+    const trimmed: string = this.commentInputText.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    const entry: string = this.formatSingleReviewComment(
+      this.commentTargetFile,
+      this.commentTargetLine,
+      this.commentTargetCode,
+      trimmed,
+    );
+    const next: string[] = this.reviewCommentPayloads.slice();
+    next.push(entry);
+    this.reviewCommentPayloads = next;
+    this.reviewCommentsCount = next.length;
+    this.commentInputText = '';
+    this.commentSheetVisible = false;
+  }
+
+  private sendCurrentCommentNow(): void {
+    const trimmed: string = this.commentInputText.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    const entry: string = this.formatSingleReviewComment(
+      this.commentTargetFile,
+      this.commentTargetLine,
+      this.commentTargetCode,
+      trimmed,
+    );
+    const all: string[] = this.reviewCommentPayloads.slice();
+    all.push(entry);
+    this.reviewCommentPayloads = [];
+    this.reviewCommentsCount = 0;
+    this.commentInputText = '';
+    this.commentSheetVisible = false;
+    this.onSendReviewComments(`Please address the following code review comments:\n\n${all.join('\n\n')}`);
+  }
+
+  private flushReviewBatch(): void {
+    if (this.reviewCommentPayloads.length === 0) {
+      return;
+    }
+    const body: string = this.reviewCommentPayloads.join('\n\n');
+    this.reviewCommentPayloads = [];
+    this.reviewCommentsCount = 0;
+    this.onSendReviewComments(`Please address the following code review comments:\n\n${body}`);
+  }
+
+  @Builder
+  private ReviewCommentSheet() {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('Add review comment')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(IosTheme.FOREGROUND);
+          Text(this.commentTargetLine.length > 0 ? `${this.commentTargetFile}:${this.commentTargetLine}` : this.commentTargetFile)
+            .fontSize(12)
+            .fontFamily('monospace')
+            .fontColor(IosTheme.FOREGROUND_MUTED)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start);
+        Text('✕')
+          .fontSize(15)
+          .fontColor(IosTheme.FOREGROUND_MUTED)
+          .padding(8)
+          .onClick(() => {
+            this.commentSheetVisible = false;
+          });
+      }
+      .width('100%');
+
+      if (this.commentTargetCode.trim().length > 0) {
+        Text(this.commentTargetCode.trim())
+          .fontSize(12)
+          .fontFamily('monospace')
+          .fontColor(IosTheme.FOREGROUND)
+          .width('100%')
+          .padding(10)
+          .borderRadius(10)
+          .backgroundColor(IosTheme.SUBTLE_BG)
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+
+      TextArea({ placeholder: 'Write your review comment for the agent…', text: this.commentInputText })
+        .width('100%')
+        .height(96)
+        .fontSize(14)
+        .fontColor(IosTheme.FOREGROUND)
+        .backgroundColor(IosTheme.CARD_BG)
+        .borderRadius(12)
+        .border({ width: 1, color: IosTheme.BORDER })
+        .padding(10)
+        .onChange((value: string) => {
+          this.commentInputText = value;
+        });
+
+      Row({ space: 10 }) {
+        Button('Add to batch')
+          .layoutWeight(1)
+          .height(40)
+          .fontSize(14)
+          .backgroundColor(IosTheme.ROW_HOVER_BG)
+          .fontColor(IosTheme.FOREGROUND)
+          .enabled(this.commentInputText.trim().length > 0)
+          .onClick(() => {
+            this.addCurrentCommentToBatch();
+          });
+        Button('Send to Agent')
+          .layoutWeight(1)
+          .height(40)
+          .fontSize(14)
+          .backgroundColor(IosTheme.PRIMARY)
+          .fontColor(IosTheme.PRIMARY_FOREGROUND)
+          .enabled(this.commentInputText.trim().length > 0)
+          .onClick(() => {
+            this.sendCurrentCommentNow();
+          });
+      }
+      .width('100%');
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 16, bottom: 24 })
+    .backgroundColor(IosTheme.SCREEN_BG);
   }
 
   @Builder
@@ -1187,11 +1344,49 @@ export struct ThreadDiffView {
           this.Notice(this.errorText, IosTheme.DANGER_FG);
         }
         this.DiffList();
+        if (this.reviewCommentsCount > 0) {
+          Row({ space: 10 }) {
+            Text(`${this.reviewCommentsCount} review comment${this.reviewCommentsCount > 1 ? 's' : ''}`)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(IosTheme.FOREGROUND)
+              .layoutWeight(1);
+            Button('Clear')
+              .height(32)
+              .fontSize(12)
+              .backgroundColor(IosTheme.ROW_HOVER_BG)
+              .fontColor(IosTheme.FOREGROUND_MUTED)
+              .onClick(() => {
+                this.reviewCommentPayloads = [];
+                this.reviewCommentsCount = 0;
+              });
+            Button('Send to Agent')
+              .height(32)
+              .fontSize(12)
+              .backgroundColor(IosTheme.PRIMARY)
+              .fontColor(IosTheme.PRIMARY_FOREGROUND)
+              .onClick(() => {
+                this.flushReviewBatch();
+              });
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 8, bottom: 10 })
+          .backgroundColor(IosTheme.CARD_BG)
+          .border({ width: { top: 1 }, color: IosTheme.BORDER });
+        }
       }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(IosTheme.SCREEN_BG);
+    .backgroundColor(IosTheme.SCREEN_BG)
+    .bindSheet($$this.commentSheetVisible, this.ReviewCommentSheet(), {
+      height: SheetSize.MEDIUM,
+      showClose: false,
+      backgroundColor: IosTheme.SCREEN_BG,
+      onDisappear: (): void => {
+        this.commentSheetVisible = false;
+      },
+    });
   }
 }
 
