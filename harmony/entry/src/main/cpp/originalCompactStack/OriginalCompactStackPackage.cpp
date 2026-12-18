@@ -24,6 +24,7 @@ using CompactHostNode = react::ConcreteViewShadowNode<
     kStackHostName, react::RNSStackHostProps, react::RNSStackHostEventEmitter>;
 struct CompactViewportState {
   react::Size frame{};
+  react::Float topInset{0.0f};
   uint32_t sequence{};
 };
 using CompactScreenBase = react::ConcreteViewShadowNode<
@@ -35,6 +36,13 @@ class CompactScreenNode final : public CompactScreenBase {
     auto traits = CompactScreenBase::BaseTraits();
     traits.set(react::ShadowNodeTraits::Trait::RootNodeKind);
     return traits;
+  }
+  void setTopInset(react::Float topInset) {
+    auto yogaStyle = yogaNode_.style();
+    yogaStyle.setPadding(
+        facebook::yoga::Edge::Top,
+        facebook::yoga::StyleLength::points(topInset > 0.0f ? topInset : 0.0f));
+    yogaNode_.setStyle(yogaStyle);
   }
 };
 // 1:1 iOS UINavigationController touch isolation: only the topmost attached
@@ -77,8 +85,9 @@ class CompactScreenDescriptor final : public react::ConcreteComponentDescriptor<
   using ConcreteComponentDescriptor::ConcreteComponentDescriptor;
   void adopt(react::ShadowNode& node) const override {
     auto& screen = static_cast<CompactScreenNode&>(node);
-    const auto &frame = screen.getStateData().frame;
-    if (frame.width > 0 && frame.height > 0) screen.setSize(frame);
+    const auto &data = screen.getStateData();
+    if (data.frame.width > 0 && data.frame.height > 0) screen.setSize(data.frame);
+    screen.setTopInset(data.topInset);
     ConcreteComponentDescriptor::adopt(node);
   }
 };
@@ -104,6 +113,7 @@ class CompactViewportBinder final : public BaseComponentNapiBinder {
     if (!state) return out.build();
     const auto data = state->getData();
     return out.addProperty("viewportWidth", data.frame.width).addProperty("viewportHeight", data.frame.height)
+        .addProperty("headerHeight", data.topInset)
         .addProperty("viewportSequence", static_cast<double>(data.sequence)).build();
   }
 
@@ -118,7 +128,13 @@ class CompactViewportBinder final : public BaseComponentNapiBinder {
         !std::isfinite(height) || height <= 0 || height > 32768 ||
         !std::isfinite(sequence) || sequence < 1 || sequence > UINT32_MAX ||
         std::floor(sequence) != sequence) return;
+    double headerHeight{0.0};
+    if (!readMeasure(update.env, update.newState, "headerHeight", headerHeight) ||
+        !std::isfinite(headerHeight) || headerHeight < 0.0 || headerHeight > 1024.0) {
+      headerHeight = 0.0;
+    }
     const CompactViewportState next{{static_cast<react::Float>(width),static_cast<react::Float>(height)},
+                                    static_cast<react::Float>(headerHeight),
                                     static_cast<uint32_t>(sequence)};
     state->updateState([next](const CompactViewportState& old) -> react::StateData::Shared {
       if (next.sequence <= old.sequence) return nullptr;

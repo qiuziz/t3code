@@ -9,10 +9,12 @@ class CompactLifecyclePayload {}
 class CompactBodyMeasure {
   public viewportWidth: number;
   public viewportHeight: number;
+  public headerHeight: number;
   public viewportSequence: number;
-  constructor(width: number, height: number, sequence: number) {
+  constructor(width: number, height: number, headerHeight: number, sequence: number) {
     this.viewportWidth = width;
     this.viewportHeight = height;
+    this.headerHeight = headerHeight;
     this.viewportSequence = sequence;
   }
 }
@@ -70,18 +72,31 @@ struct CompactStackDestination {
     this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', new CompactLifecyclePayload());
   }
 
-  private updateBody(real: Area): void {
+  private commitViewport(width: number, height: number, headerHeight: number): void {
     const tag = this.destination.identity.tag;
     if (liveScreen(this.ctx, this.owner, this.destination.identity) === undefined) return;
-    const width = Number(real.width);
-    const height = Number(real.height);
+    const topInset = Number.isFinite(headerHeight) && headerHeight > 0 && headerHeight <= 1024 ? headerHeight : 0;
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
       width > 32768 || height > 32768 ||
-      (this.lastViewport?.viewportWidth === width && this.lastViewport?.viewportHeight === height)) return;
+      (this.lastViewport?.viewportWidth === width && this.lastViewport?.viewportHeight === height &&
+        this.lastViewport?.headerHeight === topInset)) return;
     const screen = this.ctx.descriptorRegistry.getDescriptor<CompactScreenWithViewport>(tag);
     const next = Math.max(screen.state.viewportSequence ?? 0, this.lastViewport?.viewportSequence ?? 0) + 1;
-    this.lastViewport = new CompactBodyMeasure(width, height, next);
+    this.lastViewport = new CompactBodyMeasure(width, height, topInset, next);
     this.ctx.rnInstance.updateState(RNSStackScreen.NAME, tag, this.lastViewport);
+  }
+
+  private updateBody(real: Area): void {
+    this.commitViewport(Number(real.width), Number(real.height), this.headerHeight);
+  }
+
+  private updateHeaderHeight(height: number): void {
+    const nextHeight = Number.isFinite(height) && height > 0 && height <= 1024 ? height : 0;
+    if (this.headerHeight === nextHeight) return;
+    this.headerHeight = nextHeight;
+    if (this.lastViewport !== undefined) {
+      this.commitViewport(this.lastViewport.viewportWidth, this.lastViewport.viewportHeight, nextHeight);
+    }
   }
 
   private getEmitter(): RNSStackScreen.EventEmitter | undefined {
@@ -108,7 +123,7 @@ struct CompactStackDestination {
           isCurrent: (): boolean => this.canDispatchBack(),
           nativeDepth: this.routeDepth,
           requestBack: (): void => { this.forwardOriginalBack(); },
-          reserveBodyTop: (height: number): void => { this.headerHeight = height; },
+          reserveBodyTop: (height: number): void => { this.updateHeaderHeight(height); },
         })
       }.width('100%').height('100%')
     }

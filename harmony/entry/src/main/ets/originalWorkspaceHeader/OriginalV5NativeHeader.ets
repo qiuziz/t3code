@@ -137,6 +137,7 @@ function itemInput(item: RNSStackHeaderItemIOS.Descriptor): HeaderRowInput {
     title: p.title ?? '', hasReactChild: item.childrenTags.length !== 0,
     actualWidth: bounded(item.layoutMetrics.frame.size.width), actualHeight: bounded(item.layoutMetrics.frame.size.height),
     reactsToPress: p.respondsToOnPress === true, disabled: p.disabled === true,
+    hasIcon: extractIconName(p.icon as Object | undefined).length > 0,
     hasMenu: p.menu != null || p.menuRepresentation != null, searches: p.searchBarPlacement === true,
     spacerSizing: '', spacerWidth: 0,
   };
@@ -146,7 +147,7 @@ function spacerInput(item: RNSStackHeaderItemSpacerIOS.Descriptor): HeaderRowInp
   return {
     tag: item.tag, owner: item.parentTag ?? 0, component: item.type, placement: p.placement ?? 'trailing',
     title: '', hasReactChild: false, actualWidth: 0, actualHeight: 0,
-    reactsToPress: false, disabled: false, hasMenu: false, searches: false,
+    reactsToPress: false, disabled: false, hasIcon: false, hasMenu: false, searches: false,
     spacerSizing: p.sizing ?? 'flexible', spacerWidth: typeof p.width === 'number' ? p.width : -1,
   };
 }
@@ -299,6 +300,7 @@ export struct OriginalV5NativeHeader {
         if (child.type === RNSStackHeaderItemIOS.NAME) {
           const itemDesc = reg.getDescriptor<RNSStackHeaderItemIOS.Descriptor>(tag);
           iconName = extractIconName(itemDesc.rawProps.icon as Object | undefined);
+          if (iconName.length === 0 && input.searches) iconName = 'magnifyingglass';
           const ox = itemDesc.layoutMetrics.frame.origin.x;
           if (Number.isFinite(ox)) originX = ox;
         }
