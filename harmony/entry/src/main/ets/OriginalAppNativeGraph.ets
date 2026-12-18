@@ -33,6 +33,7 @@ import { createOriginalExpoSecureStoreModule } from './originalRuntime/OriginalE
 import { createOriginalExpoSharingModule } from './originalRuntime/OriginalExpoSharingModule';
 import { createOriginalExpoNetworkModule } from './originalRuntime/OriginalExpoNetworkModule';
 import { createOriginalExpoCameraModule } from './originalRuntime/OriginalExpoCameraModule';
+import { createOriginalExpoAudioModule } from './originalRuntime/OriginalExpoAudioModule';
 import {
   createOriginalExpoGlassEffectModule,
   createOriginalT3VoiceTranscriptionModule,
@@ -59,6 +60,7 @@ class OriginalOwnedRuntimePackage extends RNOHPackage {
       ['ExpoCamera', createOriginalExpoCameraModule],
       ['ExpoGlassEffect', createOriginalExpoGlassEffectModule],
       ['T3VoiceTranscription', createOriginalT3VoiceTranscriptionModule],
+      ['ExpoAudio', createOriginalExpoAudioModule],
     ]);
   }
 }
