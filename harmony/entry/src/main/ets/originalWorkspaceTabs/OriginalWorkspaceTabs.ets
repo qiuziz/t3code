@@ -137,6 +137,8 @@ struct OriginalWorkspaceTabsHost {
   @State private tintArgb: number = 0;
   @State private hasTintArgb: boolean = false;
   @State private metaVersion: number = 0;
+  @State private hostWidth: number = 0;
+  @State private hostHeight: number = 0;
   private initialIndex: number = 0;
   private visualIndex: number = -1;
   private mountEpoch: number = 0;
@@ -314,6 +316,10 @@ struct OriginalWorkspaceTabsHost {
     }
   }
 
+  private isExpandedWide(): boolean {
+    return this.hostWidth >= 720 && this.hostHeight >= 600;
+  }
+
   private tabBarTap(index: number): void {
     if (this.inputLocked || !this.tabsReady || this.syncTimer !== -1 || index < 0 || index >= this.slots.length ||
       !this.screenIsLive(this.slots[index])) return;
@@ -321,6 +327,15 @@ struct OriginalWorkspaceTabsHost {
     this.selectedKey = this.protocol.selectedScreenKey;
     // Apply measured selection separately from the native click callback,
     // after ArkUI's own click-driven index proposal has been intercepted.
+    this.queueAlignment();
+  }
+
+  private floatingRailTap(index: number): void {
+    if (this.inputLocked || !this.tabsReady || this.syncTimer !== -1 || index < 0 || index >= this.slots.length ||
+      !this.screenIsLive(this.slots[index])) return;
+    // Widefold floating vertical rail is visible even when compact system barHidden is true.
+    this.emitSelection(this.protocol.nativeTap(this.slots[index].id.screenKey, false, this.rows));
+    this.selectedKey = this.protocol.selectedScreenKey;
     this.queueAlignment();
   }
 
@@ -505,26 +520,111 @@ struct OriginalWorkspaceTabsHost {
       .onWillHide((): void => { this.onWillHideTab(slot); })
   }
 
-  build() {
-    if (this.slots.length > 0) {
-      Tabs({ barPosition: BarPosition.End, index: this.initialIndex, controller: this.controller }) {
-        ForEach(this.slots, (slot: TabContentBinding): void => { this.realTab(slot); },
-          (slot: TabContentBinding): string => slot.id.tag.toString() + ':' + slot.id.screenKey)
-      }
-        // The property applies to the genuine ArkUI TabBar, not TabContent.
-        .barHeight(originalBarHeight(this.barHidden))
-        .barBackgroundColor(this.isDarkScheme ? '#CC1C1C1E' : '#CCF8F8FA')
-        .barBackgroundBlurStyle(BlurStyle.Thin)
-        .divider({ strokeWidth: 0.5, color: this.isDarkScheme ? '#26FFFFFF' : '#1A000000' })
-        .scrollable(false)
-        .animationDuration(200)
-        .onAppear((): void => { this.tabsDidAppear(); })
-        .onTabBarClick((index: number): void => { this.tabBarTap(index); })
-        .onContentWillChange((_current: number, next: number): boolean => { return this.admitArkUIIndex(next); })
-        .onChange((index: number): void => { this.tabsDidChange(index); })
-        .width('100%')
-        .height('100%')
+  private railBg(): string {
+    return this.isDarkScheme ? '#80222428' : '#8CFFFFFF';
+  }
+
+  private railBorder(): string {
+    return this.isDarkScheme ? '#30FFFFFF' : '#B8FFFFFF';
+  }
+
+  private railShadow(): string {
+    return this.isDarkScheme ? '#48000000' : '#1C000000';
+  }
+
+  private railItemArgb(selected: boolean): number {
+    if (selected) {
+      if (this.hasTintArgb) return this.tintArgb;
+      return 0xFFD9468F;
     }
+    return this.isDarkScheme ? 0xFFE8EAED : 0xFF28303C;
+  }
+
+  @Builder
+  private floatingVerticalRail(): void {
+    Column({ space: 6 }) {
+      ForEach(this.slots, (slot: TabContentBinding, idx: number): void => {
+        Button({ type: ButtonType.Circle, stateEffect: true }) {
+          Stack({ alignContent: Alignment.TopEnd }) {
+            if (tabImageKind(slot.iconType, slot.iconName, slot.id.screenKey, slot.label) === 'pullRequests') {
+              Image($r('app.media.t3_sidebar_dock_pull_request'))
+                .width(21).height(21).objectFit(ImageFit.Contain)
+                .colorFilter(new ColorFilter(templatePngTint(this.railItemArgb(this.selectedKey === slot.id.screenKey))))
+            } else if (tabImageKind(slot.iconType, slot.iconName, slot.id.screenKey, slot.label) === 'issues') {
+              Image($r('app.media.t3_sidebar_dock_issue'))
+                .width(21).height(21).objectFit(ImageFit.Contain)
+                .colorFilter(new ColorFilter(templatePngTint(this.railItemArgb(this.selectedKey === slot.id.screenKey))))
+            } else {
+              SymbolGlyph(resolveWorkspaceTabSymbol(slot.iconName, slot.selectedIconName, slot.id.screenKey,
+                slot.label, this.selectedKey === slot.id.screenKey))
+                .fontSize(21)
+                .fontColor([argbToHex(this.railItemArgb(this.selectedKey === slot.id.screenKey))])
+            }
+            if (this.metaVersion >= 0 && slot.badge.length > 0) {
+              Text(slot.badge)
+                .fontSize(9).fontWeight(FontWeight.Bold).fontColor('#FFFFFFFF')
+                .backgroundColor('#FFFF3B30')
+                .borderRadius(7)
+                .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+                .offset({ x: 6, y: -4 })
+            }
+          }
+        }
+        .width(44).height(44)
+        .backgroundColor(this.selectedKey === slot.id.screenKey
+          ? (this.isDarkScheme ? '#30D9468F' : '#1FD9468F')
+          : Color.Transparent)
+        .animation({ duration: 180, curve: Curve.EaseOut })
+        .accessibilityText(slot.label.length > 0 ? slot.label : slot.id.screenKey)
+        .onClick((): void => { this.floatingRailTap(idx); })
+      }, (slot: TabContentBinding): string => 'rail:' + slot.id.tag.toString() + ':' + slot.id.screenKey)
+    }
+    .padding({ top: 7, bottom: 7, left: 5, right: 5 })
+    .borderRadius(28)
+    .backgroundColor(this.railBg())
+    .backgroundBlurStyle(BlurStyle.Thin)
+    .border({ width: 1, color: this.railBorder() })
+    .shadow({ radius: 18, color: this.railShadow(), offsetX: 0, offsetY: 6 })
+    .margin({ right: 12 })
+    .zIndex(20)
+    .hitTestBehavior(HitTestMode.Default)
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.End }) {
+      if (this.slots.length > 0) {
+        Tabs({ barPosition: BarPosition.End, index: this.initialIndex, controller: this.controller }) {
+          ForEach(this.slots, (slot: TabContentBinding): void => { this.realTab(slot); },
+            (slot: TabContentBinding): string => slot.id.tag.toString() + ':' + slot.id.screenKey)
+        }
+          // The property applies to the genuine ArkUI TabBar, not TabContent.
+          .barHeight(this.isExpandedWide() ? 0 : originalBarHeight(this.barHidden))
+          .barBackgroundColor(this.isDarkScheme ? '#CC1C1C1E' : '#CCF8F8FA')
+          .barBackgroundBlurStyle(BlurStyle.Thin)
+          .divider({ strokeWidth: 0.5, color: this.isDarkScheme ? '#26FFFFFF' : '#1A000000' })
+          .scrollable(false)
+          .animationDuration(200)
+          .onAppear((): void => { this.tabsDidAppear(); })
+          .onTabBarClick((index: number): void => { this.tabBarTap(index); })
+          .onContentWillChange((_current: number, next: number): boolean => { return this.admitArkUIIndex(next); })
+          .onChange((index: number): void => { this.tabsDidChange(index); })
+          .width('100%')
+          .height('100%')
+        if (this.isExpandedWide()) {
+          this.floatingVerticalRail()
+        }
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .onAreaChange((_old: Area, area: Area): void => {
+      const w = Number(area.width);
+      const h = Number(area.height);
+      if (Number.isFinite(w) && Number.isFinite(h) && (w !== this.hostWidth || h !== this.hostHeight)) {
+        this.hostWidth = w;
+        this.hostHeight = h;
+      }
+    })
   }
 }
 

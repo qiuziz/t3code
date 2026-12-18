@@ -254,7 +254,7 @@ struct OriginalHarmonySidebarDock {
                   .fontColor([colorText(dockThemeColor(false, undefined, this.dock.appearance))])
                   .accessibilityLevel('no')
               }
-              .id('workspace-compose').width(DOCK_ROW_VP).height(DOCK_ROW_VP)
+              .id('workspace-compose-vertical').width(DOCK_ROW_VP).height(DOCK_ROW_VP)
               .backgroundColor(this.pillBg())
               .backgroundBlurStyle(BlurStyle.Thin)
               .border({ width: 1, color: this.pillBorder() })

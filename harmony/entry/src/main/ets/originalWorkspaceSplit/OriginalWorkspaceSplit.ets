@@ -240,6 +240,7 @@ struct OriginalWorkspaceSplitHost {
       if (this.primary !== undefined) this.willChangeVisibility(this.primary, current?.primaryVisible ?? false, plan.primaryVisible);
       if (this.secondary !== undefined) this.willChangeVisibility(this.secondary, current?.secondaryVisible ?? false, plan.secondaryVisible);
       this.wanted = plan;
+      AppStorage.setOrCreate<boolean>('t3OriginalWideSplitActive', !plan.collapsed && plan.viewportWidth >= 720);
     }
     this.applyLayoutReceipt();
   }
@@ -346,6 +347,9 @@ struct OriginalWorkspaceSplitHost {
     }
       .width('100%')
       .height('100%')
+      .backgroundColor(binding.slot.role === 'primary'
+        ? (IosTheme.isDark ? '#FF151518' : '#FFF3F2F8')
+        : Color.Transparent)
       .hitTestBehavior(active ? HitTestMode.Default : HitTestMode.None)
       .accessibilityLevel(active ? 'auto' : 'no-hide-descendants')
       .onAreaChange((_old: Area, area: Area): void => { this.observeColumnBox(binding, area); })
