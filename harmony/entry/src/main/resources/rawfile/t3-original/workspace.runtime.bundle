@@ -648374,113 +648374,104 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
 },2645,[431,137,138,142,232,147,2646,2647,2644,2650]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
-
-  Object.defineProperty(exports, '__esModule', {
-    value: true
-  });
-  function _interopDefault(e) {
-    return e && e.__esModule ? e : {
-      default: e
-    };
+  Object.defineProperty(exports, "__esModule", { value: true });
+  Object.defineProperty(exports, "default", { enumerable: true, get: function () { return _default; } });
+  function getNativeFs() {
+    try {
+      var rn = require(128);
+      return rn && rn.TurboModuleRegistry ? rn.TurboModuleRegistry.get("ExpoFileSystem") : null;
+    } catch (_e) { return null; }
   }
-  Object.defineProperty(exports, "default", {
-    enumerable: true,
-    get: function () {
-      return _default;
+  function joinUri(args) {
+    var parts = [];
+    for (var i = 0; i < args.length; i++) {
+      var a = args[i];
+      if (a == null) continue;
+      var s = typeof a === "string" ? a : (typeof a.uri === "string" ? a.uri : String(a));
+      if (!s) continue;
+      if (parts.length === 0) parts.push(s.replace(/\/+$/, ""));
+      else parts.push(s.replace(/^\/+|\/+$/g, ""));
     }
-  });
-  var _babelRuntimeHelpersAsyncToGenerator = require(_dependencyMap[0]);
-  var _asyncToGenerator = _interopDefault(_babelRuntimeHelpersAsyncToGenerator);
-  var _babelRuntimeHelpersCreateClass = require(_dependencyMap[1]);
-  var _createClass = _interopDefault(_babelRuntimeHelpersCreateClass);
-  var _babelRuntimeHelpersClassCallCheck = require(_dependencyMap[2]);
-  var _classCallCheck = _interopDefault(_babelRuntimeHelpersClassCallCheck);
-  // This is a local read-only profile boundary, not a replacement native module.
-  // Expo's actual File and Directory definitions still need a base class at import.
-  // Every attempted construction/operation stops here, before any path is opened.
-  function unavailable(operation) {
-    throw Object.assign(new Error("File access is unavailable in the Harmony read-only profile: " + operation), {
-      code: "E_T3_HARMONY_READ_ONLY_FILE_SYSTEM"
-    });
+    return parts.join("/");
   }
-  var NoFile = /*#__PURE__*/(0, _createClass.default)(function NoFile() {
-    (0, _classCallCheck.default)(this, NoFile);
-    unavailable("File");
+  function decodeBase64ToBytes(b64) {
+    var bin = typeof global.atob === "function" ? global.atob(b64) : "";
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function HarmonyFile() {
+    this.uri = joinUri(arguments);
+  }
+  Object.defineProperties(HarmonyFile.prototype, {
+    exists: { get: function () { var n = getNativeFs(); return n ? !!n.existsSync(this.uri) : false; } },
+    size: { get: function () { var n = getNativeFs(); if (!n) return null; var s = n.sizeSync(this.uri); return s >= 0 ? s : null; } },
   });
-  var NoDirectory = /*#__PURE__*/(0, _createClass.default)(function NoDirectory() {
-    (0, _classCallCheck.default)(this, NoDirectory);
-    unavailable("Directory");
+  HarmonyFile.prototype.create = function () {
+    var n = getNativeFs();
+    if (n && !n.existsSync(this.uri)) { void n.writeAsStringAsync(this.uri, "", "utf8"); }
+  };
+  HarmonyFile.prototype.copy = function (destination) {
+    var n = getNativeFs();
+    var destUri = typeof destination === "string" ? destination : (destination && destination.uri ? destination.uri : "");
+    if (!n || !n.copySync(this.uri, destUri)) throw new Error("Failed to copy file to " + destUri);
+  };
+  HarmonyFile.prototype.delete = function () {
+    var n = getNativeFs();
+    if (n) n.deleteSync(this.uri);
+  };
+  HarmonyFile.prototype.base64 = function () {
+    var n = getNativeFs();
+    if (!n) return Promise.reject(new Error("ExpoFileSystem unavailable"));
+    return n.readAsStringAsync(this.uri, "base64");
+  };
+  HarmonyFile.prototype.text = function () {
+    var n = getNativeFs();
+    if (!n) return Promise.reject(new Error("ExpoFileSystem unavailable"));
+    return n.readAsStringAsync(this.uri, "utf8");
+  };
+  HarmonyFile.prototype.bytes = function () {
+    return this.base64().then(function (b64) { return decodeBase64ToBytes(b64); });
+  };
+  HarmonyFile.prototype.info = function () {
+    var n = getNativeFs();
+    return n ? n.getInfoAsync(this.uri) : Promise.resolve({ exists: false, isDirectory: false, size: 0, uri: this.uri });
+  };
+  function HarmonyDirectory() {
+    this.uri = joinUri(arguments);
+  }
+  Object.defineProperties(HarmonyDirectory.prototype, {
+    exists: { get: function () { var n = getNativeFs(); return n ? !!n.existsSync(this.uri) : false; } },
   });
-  var NoUploadTask = /*#__PURE__*/(0, _createClass.default)(function NoUploadTask() {
-    (0, _classCallCheck.default)(this, NoUploadTask);
-    unavailable("UploadTask");
-  });
-  var NoDownloadTask = /*#__PURE__*/(0, _createClass.default)(function NoDownloadTask() {
-    (0, _classCallCheck.default)(this, NoDownloadTask);
-    unavailable("DownloadTask");
-  });
-  var NoWatcher = /*#__PURE__*/(0, _createClass.default)(function NoWatcher() {
-    (0, _classCallCheck.default)(this, NoWatcher);
-    unavailable("watch");
-  });
+  HarmonyDirectory.prototype.create = function (options) {
+    var n = getNativeFs();
+    if (n) n.mkdirSync(this.uri, !!(options && options.intermediates));
+  };
+  HarmonyDirectory.prototype.delete = function () {
+    var n = getNativeFs();
+    if (n) n.deleteSync(this.uri);
+  };
+  function NoTask() { throw new Error("E_T3_HARMONY_FS_TASK_UNAVAILABLE"); }
   var _default = Object.freeze({
-    FileSystemFile: NoFile,
-    FileSystemDirectory: NoDirectory,
-    FileSystemUploadTask: NoUploadTask,
-    FileSystemDownloadTask: NoDownloadTask,
-    FileSystemWatcher: NoWatcher,
-    get cacheDirectory() {
-      return unavailable("Paths.cache");
-    },
-    get documentDirectory() {
-      return unavailable("Paths.document");
-    },
-    get bundleDirectory() {
-      return unavailable("Paths.bundle");
-    },
-    get appleSharedContainers() {
-      return unavailable("Paths.appleSharedContainers");
-    },
-    get totalDiskSpace() {
-      return unavailable("Paths.totalDiskSpace");
-    },
-    get availableDiskSpace() {
-      return unavailable("Paths.availableDiskSpace");
-    },
-    info() {
-      return unavailable("Paths.info");
-    },
-    addListener() {
-      return unavailable("addListener");
-    },
-    cancelDownloadAsync() {
-      return unavailable("cancelDownloadAsync");
-    },
-    downloadFileAsync() {
-      return (0, _asyncToGenerator.default)(function* () {
-        return unavailable("downloadFileAsync");
-      })();
-    },
-    pickDirectoryAsync() {
-      return (0, _asyncToGenerator.default)(function* () {
-        return unavailable("pickDirectoryAsync");
-      })();
-    },
-    pickFileAsync() {
-      return (0, _asyncToGenerator.default)(function* () {
-        return unavailable("pickFileAsync");
-      })();
-    },
-    canPreview() {
-      return (0, _asyncToGenerator.default)(function* () {
-        return unavailable("canPreview");
-      })();
-    },
-    preview() {
-      return (0, _asyncToGenerator.default)(function* () {
-        return unavailable("preview");
-      })();
-    }
+    FileSystemFile: HarmonyFile,
+    FileSystemDirectory: HarmonyDirectory,
+    FileSystemUploadTask: NoTask,
+    FileSystemDownloadTask: NoTask,
+    FileSystemWatcher: NoTask,
+    get cacheDirectory() { var n = getNativeFs(); return n ? n.getConstants().cacheDirectory : ""; },
+    get documentDirectory() { var n = getNativeFs(); return n ? n.getConstants().documentDirectory : ""; },
+    get bundleDirectory() { return ""; },
+    get appleSharedContainers() { return {}; },
+    get totalDiskSpace() { return 0; },
+    get availableDiskSpace() { return 0; },
+    info: function (uri) { var n = getNativeFs(); return n ? { exists: !!n.existsSync(uri), isDirectory: !!n.isDirectorySync(uri) } : { exists: false, isDirectory: false }; },
+    addListener: function () { return { remove: function () {} }; },
+    cancelDownloadAsync: function () { return Promise.resolve(); },
+    downloadFileAsync: function () { return Promise.reject(new Error("E_T3_HARMONY_DOWNLOAD_UNAVAILABLE")); },
+    pickDirectoryAsync: function () { return Promise.reject(new Error("E_T3_HARMONY_PICK_DIR_UNAVAILABLE")); },
+    pickFileAsync: function () { return Promise.reject(new Error("E_T3_HARMONY_PICK_FILE_UNAVAILABLE")); },
+    canPreview: function () { return Promise.resolve(false); },
+    preview: function () { return Promise.resolve(); }
   });
 },2646,[431,138,137]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
@@ -750737,107 +750728,45 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
 },3241,[431,3242,128,3243,3244,3236]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
-
-  Object.defineProperty(exports, '__esModule', {
-    value: true
-  });
-  function _interopDefault(e) {
-    return e && e.__esModule ? e : {
-      default: e
-    };
+  Object.defineProperty(exports, "__esModule", { value: true });
+  var AndroidImportance = Object.freeze({ NONE: 0, MIN: 1, LOW: 2, DEFAULT: 3, HIGH: 4, MAX: 5 });
+  function getNativeNotif() {
+    try {
+      var rn = require(128);
+      return rn && rn.TurboModuleRegistry ? rn.TurboModuleRegistry.get("ExpoNotifications") : null;
+    } catch (_e) { return null; }
   }
-  Object.defineProperty(exports, "AndroidImportance", {
-    enumerable: true,
-    get: function () {
-      return AndroidImportance;
-    }
-  });
-  Object.defineProperty(exports, "getPermissionsAsync", {
-    enumerable: true,
-    get: function () {
-      return getPermissionsAsync;
-    }
-  });
+  var DENIED = Object.freeze({ status: "denied", granted: false, canAskAgain: false, expires: "never" });
+  function getPermissionsAsync() {
+    var n = getNativeNotif();
+    return n ? n.getPermissionsAsync().catch(function () { return DENIED; }) : Promise.resolve(DENIED);
+  }
+  function requestPermissionsAsync(options) {
+    var n = getNativeNotif();
+    return n ? n.requestPermissionsAsync(options || null).catch(function () { return DENIED; }) : Promise.resolve(DENIED);
+  }
+  function getDevicePushTokenAsync() {
+    var n = getNativeNotif();
+    if (!n) return Promise.resolve({ type: "harmony", data: "", status: "unavailable", message: "ExpoNotifications unavailable" });
+    return n.getDevicePushTokenAsync().catch(function () {
+      return { type: "harmony", data: "", status: "unavailable", message: "PushKit token unavailable" };
+    });
+  }
+  function getNotificationChannelAsync(_id) { return Promise.resolve(null); }
+  function setNotificationChannelAsync(_id, _options) { return Promise.resolve(null); }
+  function dismissAllNotificationsAsync() {
+    var n = getNativeNotif();
+    return n ? n.dismissAllNotificationsAsync().catch(function () {}) : Promise.resolve();
+  }
+  function addPushTokenListener(_callback) { return { remove: function () {} }; }
+  exports.AndroidImportance = AndroidImportance;
+  exports.getPermissionsAsync = getPermissionsAsync;
   exports.requestPermissionsAsync = requestPermissionsAsync;
   exports.getDevicePushTokenAsync = getDevicePushTokenAsync;
   exports.getNotificationChannelAsync = getNotificationChannelAsync;
   exports.setNotificationChannelAsync = setNotificationChannelAsync;
   exports.dismissAllNotificationsAsync = dismissAllNotificationsAsync;
   exports.addPushTokenListener = addPushTokenListener;
-  var _babelRuntimeHelpersAsyncToGenerator = require(_dependencyMap[0]);
-  var _asyncToGenerator = _interopDefault(_babelRuntimeHelpersAsyncToGenerator);
-  var AndroidImportance = Object.freeze({
-    NONE: 0,
-    MIN: 1,
-    LOW: 2,
-    DEFAULT: 3,
-    HIGH: 4,
-    MAX: 5
-  });
-  var getPermissionsAsync = /*#__PURE__*/function () {
-    var _ref = (0, _asyncToGenerator.default)(function* () {
-      return Object.freeze({
-        status: 'denied',
-        granted: false,
-        canAskAgain: false,
-        expires: 'never'
-      });
-    });
-    return function getPermissionsAsync() {
-      return _ref.apply(this, arguments);
-    };
-  }();
-  var fail = () => {
-    throw new Error('E_ORIGINAL_HARMONY_NOTIFICATIONS_UNSUPPORTED');
-  };
-  function requestPermissionsAsync(_x) {
-    return _requestPermissionsAsync.apply(this, arguments);
-  }
-  function _requestPermissionsAsync() {
-    _requestPermissionsAsync = (0, _asyncToGenerator.default)(function* (_options) {
-      return fail();
-    });
-    return _requestPermissionsAsync.apply(this, arguments);
-  }
-  function getDevicePushTokenAsync() {
-    return _getDevicePushTokenAsync.apply(this, arguments);
-  }
-  function _getDevicePushTokenAsync() {
-    _getDevicePushTokenAsync = (0, _asyncToGenerator.default)(function* () {
-      return fail();
-    });
-    return _getDevicePushTokenAsync.apply(this, arguments);
-  }
-  function getNotificationChannelAsync(_x2) {
-    return _getNotificationChannelAsync.apply(this, arguments);
-  }
-  function _getNotificationChannelAsync() {
-    _getNotificationChannelAsync = (0, _asyncToGenerator.default)(function* (_id) {
-      return fail();
-    });
-    return _getNotificationChannelAsync.apply(this, arguments);
-  }
-  function setNotificationChannelAsync(_x3, _x4) {
-    return _setNotificationChannelAsync.apply(this, arguments);
-  }
-  function _setNotificationChannelAsync() {
-    _setNotificationChannelAsync = (0, _asyncToGenerator.default)(function* (_id, _options) {
-      return fail();
-    });
-    return _setNotificationChannelAsync.apply(this, arguments);
-  }
-  function dismissAllNotificationsAsync() {
-    return _dismissAllNotificationsAsync.apply(this, arguments);
-  }
-  function _dismissAllNotificationsAsync() {
-    _dismissAllNotificationsAsync = (0, _asyncToGenerator.default)(function* () {
-      return fail();
-    });
-    return _dismissAllNotificationsAsync.apply(this, arguments);
-  }
-  function addPushTokenListener(_callback) {
-    return fail();
-  }
 },3242,[431]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
@@ -1010464,7 +1010393,6 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   function useAndroidWorkspaceBack() {
     var goBack = useWorkspaceBackNavigation();
     (0, _reactNavigationNative.useFocusEffect)((0, _react.useCallback)(() => {
-      return;
       var subscription = _reactNative.BackHandler.addEventListener("hardwareBackPress", () => {
         if (_reactNative.Keyboard.isVisible()) _reactNative.Keyboard.dismiss();else goBack();
         return true;
