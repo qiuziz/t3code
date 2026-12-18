@@ -12,6 +12,7 @@
 #include "originalRuntime/OriginalReanimated048Package.h"
 #include "originalRuntime/OriginalExpoDevice088.h"
 #include "originalRuntime/OriginalExpoClipboard088.h"
+#include "originalRuntime/OriginalShare088.h"
 #include "originalRuntime/OriginalFileCollation088.h"
 #include <stdexcept>
 #include <utility>
@@ -41,6 +42,7 @@ std::vector<std::shared_ptr<rnoh::Package>> makeQualifiedOriginalNativeFactories
       original::makeBoundOriginalExpoCore058Package(context),
       original::makeOriginalExpoDevice088Package(context),
       original::makeOriginalExpoClipboard088Package(context),
+      original::makeOriginalShare088Package(context),
       original::makeOriginalFileCollation088Package(context),
       makeOriginalCompactStackPackage(context),
       makeOriginalLegacyEnvelopePackage(context),
