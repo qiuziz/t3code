@@ -244,8 +244,69 @@ struct OriginalHarmonySidebarDock {
 
   build() {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
-      Stack({ alignContent: Alignment.BottomStart }) {
-        if (this.plan !== null) {
+      Stack({ alignContent: this.plan?.vertical === true ? Alignment.BottomEnd : Alignment.BottomStart }) {
+        if (this.plan !== null && this.plan.vertical) {
+          Column({ space: 10 }) {
+            if (this.plan.composeSlot > 0) {
+              Button({ type: ButtonType.Circle, stateEffect: true }) {
+                SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(22)
+                  .fontColor([colorText(dockThemeColor(false, undefined, this.dock.appearance))])
+                  .accessibilityLevel('no')
+              }
+              .id('workspace-compose').width(DOCK_ROW_VP).height(DOCK_ROW_VP)
+              .backgroundColor(this.pillBg())
+              .backgroundBlurStyle(BlurStyle.Thin)
+              .border({ width: 1, color: this.pillBorder() })
+              .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
+              .accessibilityText('New chat')
+              .onClick((): void => { this.onNativeCompose(); })
+            }
+            Column({ space: 4 }) {
+              ForEach(this.dock.tabs, (tab: string): void => {
+                Button({ type: ButtonType.Normal, stateEffect: true }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    if (tab === 'pullRequests') {
+                      Image($r('app.media.t3_sidebar_dock_pull_request'))
+                        .width(22).height(22).objectFit(ImageFit.Contain)
+                        .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
+                        .accessibilityLevel('no')
+                    } else if (tab === 'issues') {
+                      Image($r('app.media.t3_sidebar_dock_issue'))
+                        .width(22).height(22).objectFit(ImageFit.Contain)
+                        .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
+                        .accessibilityLevel('no')
+                    } else {
+                      SymbolGlyph(harmonySymbol(tab, this.dock.selectedTab === tab))
+                        .fontSize(22).fontColor([colorText(this.tabColor(tab))]).accessibilityLevel('no')
+                    }
+                  }
+                  .width(DOCK_ROW_VP - 8).height(DOCK_TARGET_VP)
+                  .borderRadius((DOCK_ROW_VP - 8) / 2)
+                  .backgroundColor(this.dock.selectedTab === tab ? this.activeTabBg() : Color.Transparent)
+                  .animation({ duration: 200, curve: Curve.EaseOut })
+                }
+                .id('workspace-tab-' + tab)
+                .width(DOCK_ROW_VP).height(DOCK_TARGET_VP + 4)
+                .backgroundColor(Color.Transparent)
+                .accessibilityText(dockLabel(tab)).accessibilitySelected(this.dock.selectedTab === tab)
+                .onClick((): void => { this.onNativeTab(tab); })
+              }, (tab: string): string => tab)
+            }
+            .width(DOCK_ROW_VP)
+            .padding({ top: 4, bottom: 4 })
+            .borderRadius(DOCK_ROW_VP / 2)
+            .backgroundColor(this.pillBg())
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .border({ width: 1, color: this.pillBorder() })
+            .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
+            if (this.floatingLift() > 0) {
+              Blank().width(1).height(this.floatingLift())
+                .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+            }
+          }
+          .padding({ right: 8 })
+          .hitTestBehavior(HitTestMode.Transparent)
+        } else if (this.plan !== null) {
           Column() {
             Row({ space: this.composeGap() }) {
               Scroll() {
