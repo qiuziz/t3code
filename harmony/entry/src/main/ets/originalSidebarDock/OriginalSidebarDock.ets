@@ -121,23 +121,20 @@ struct OriginalHarmonySidebarDock {
   }
 
   private updateGeometry(retryPosition: boolean): void {
-    if (!this.mounted || !this.parentInsetsReady || !this.scope() || this.boxWidth <= 0 || this.boxHeight <= 0) {
+    if (!this.mounted || !this.scope() || this.boxWidth <= 0 || this.boxHeight <= 0) {
       this.plan = null;
       return;
     }
     const windowPx = this.ctx.getDisplayMetrics().windowPhysicalPixels;
-    const bottom = this.ctx.safeAreaInsetsProvider.safeAreaInsets.bottom;
-    const overlay = dockAvoidanceOverlap(this.measuredWindowY(), this.boxHeight,
+    const bottom = this.parentInsetsReady ? this.ctx.safeAreaInsetsProvider.safeAreaInsets.bottom : 0;
+    const measured = dockAvoidanceOverlap(this.measuredWindowY(), this.boxHeight,
       windowPx.height / windowPx.scale, bottom);
-    if (overlay === null) {
-      this.plan = null;
-      if (retryPosition && this.positionRetry === -1) {
-        this.positionRetry = setTimeout((): void => {
-          this.positionRetry = -1;
-          this.updateGeometry(false);
-        }, 0);
-      }
-      return;
+    const overlay = measured !== null ? measured : Math.min(Math.max(0, bottom), Math.max(0, this.boxHeight - DOCK_ROW_VP));
+    if (measured === null && retryPosition && this.positionRetry === -1) {
+      this.positionRetry = setTimeout((): void => {
+        this.positionRetry = -1;
+        this.updateGeometry(false);
+      }, 0);
     }
     const next = planNativeDock(this.boxWidth, this.boxHeight, overlay, this.dock.tabs.length,
       this.dock.showsCompose, this.dock.compact);

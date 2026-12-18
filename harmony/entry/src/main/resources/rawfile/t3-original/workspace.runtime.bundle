@@ -593047,6 +593047,10 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     isReady: false,
     entries: new Map()
   };
+  var READY_EMPTY_CATALOG = {
+    isReady: true,
+    entries: new Map()
+  };
   var emptyDetail = _effectReactivity.AsyncResult.success(_t3toolsClientRuntimeStateThreads.EMPTY_ENVIRONMENT_THREAD_STATE);
   var detailCodec = Schema.decodeUnknownSync(Schema.toCodecJson(_t3toolsContracts.OrchestrationV2ThreadDetailSnapshot));
   var same = (a, b) => a !== null && b !== null && a.environmentId === b.environmentId && a.generation === b.generation;
@@ -593090,9 +593094,10 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   function makeOriginalWorkspaceProjection(native, registry, preloaded) {
     var source = (0, _originalNativeCatalogTs.makeOriginalNativeCatalog)(native, registry);
     var displayed = _effectReactivity.Atom.make(null).pipe(_effectReactivity.Atom.keepAlive);
+    var settled = _effectReactivity.Atom.make(false).pipe(_effectReactivity.Atom.keepAlive);
     // Production calls this without preloaded. No runtime setter, loader or sidecar fallback.
     var detail = loadPreloaded(preloaded);
-    var catalogValueAtom = _effectReactivity.Atom.make(get => get(displayed) === null ? EMPTY_CATALOG : get(source.environmentCatalog.catalogValueAtom));
+    var catalogValueAtom = _effectReactivity.Atom.make(get => get(displayed) === null ? (get(settled) ? READY_EMPTY_CATALOG : EMPTY_CATALOG) : get(source.environmentCatalog.catalogValueAtom));
     var environmentCatalog = {
       catalogAtom: _effectReactivity.Atom.make(get => _effectReactivity.AsyncResult.success(get(catalogValueAtom))),
       catalogValueAtom,
@@ -593134,6 +593139,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
         var seen = registry.get(displayed);
         if (witness === null) {
           hide();
+          registry.set(settled, true);
           source.revoke();
           return false;
         }
@@ -601938,10 +601944,10 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   }
   function formatThreadError(cause) {
     var error = Cause.squash(cause);
-    return error instanceof Error && error.message.trim().length > 0 ? error.message : THREAD_SYNC_ERROR;
+    return error instanceof Error && (typeof error.message === "string" ? error.message : "").trim().length > 0 ? error.message : THREAD_SYNC_ERROR;
   }
   function formatHistoryError(error) {
-    if (error instanceof Error && error.message.trim().length > 0) {
+    if (error instanceof Error && (typeof error.message === "string" ? error.message : "").trim().length > 0) {
       return error.message;
     }
     return HISTORY_LOAD_ERROR;
@@ -685151,7 +685157,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     }, [subscribe, getSnapshot]);
     return currentSnapshot;
   };
-},3008,[158,198,128,672,667,670,671,668,3009]);
+},3008,[158,198,127,672,667,670,671,668,3009]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -697317,25 +697323,37 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   var LegendList = typedMemo(
   // biome-ignore lint/nursery/noShadow: const function name shadowing is intentional
   typedForwardRef(function LegendList2(props, forwardedRef) {
+    var _rn = require(127);
+    var FlatList = _rn.FlatList;
     var children = props.children,
       dataProp = props.data,
       renderItemProp = props.renderItem,
+      onLoad = props.onLoad,
       restProps = (0, _objectWithoutProperties.default)(props, _excluded13);
+    var listRef = (0, _react.useRef)(null);
     var isChildrenMode = children !== undefined && dataProp === undefined;
-    var processedProps = isChildrenMode ? Object.assign({}, restProps, {
-      childrenMode: true,
-      data: (isArray(children) ? children : React3.Children.toArray(children)).flat(1),
-      renderItem: _ref47 => {
-        var item = _ref47.item;
-        return item;
+    var data = isChildrenMode ? (isArray(children) ? children : React3.Children.toArray(children)).flat(1) : (dataProp || []);
+    var renderItem = isChildrenMode ? (_ref47 => _ref47.item) : renderItemProp;
+    (0, _react.useImperativeHandle)(forwardedRef, () => ({
+      scrollToOffset: params => { try { listRef.current && listRef.current.scrollToOffset && listRef.current.scrollToOffset(params); } catch (_e) {} },
+      scrollToIndex: params => { try { listRef.current && listRef.current.scrollToIndex && listRef.current.scrollToIndex(params); } catch (_e) {} },
+      scrollToEnd: params => { try { listRef.current && listRef.current.scrollToEnd && listRef.current.scrollToEnd(params); } catch (_e) {} },
+      scrollToItem: params => { try { listRef.current && listRef.current.scrollToItem && listRef.current.scrollToItem(params); } catch (_e) {} },
+      getState: () => ({ contentLength: 0, scrollLength: 0, scroll: 0, activeStickyIndex: undefined, isAtStart: true, isAtEnd: false, data: data }),
+      getNativeScrollRef: () => listRef.current
+    }), [data]);
+    (0, _react.useEffect)(() => {
+      if (typeof onLoad === "function") {
+        try { onLoad({ elapsedTimeInMs: 0 }); } catch (_e) {}
       }
-    }) : Object.assign({}, restProps, {
-      data: dataProp || [],
-      renderItem: renderItemProp
+    }, []);
+    var flatProps = Object.assign({}, restProps, {
+      ref: listRef,
+      data: data,
+      renderItem: renderItem
     });
-    return /* @__PURE__ */React3.createElement(StateProvider, null, /* @__PURE__ */React3.createElement(LegendListInner, Object.assign({}, processedProps, {
-      ref: forwardedRef
-    })));
+    delete flatProps.renderScrollComponent;
+    return /* @__PURE__ */React3.createElement(FlatList, flatProps);
   }));
   var LegendListInner = typedForwardRef(function LegendListInner2(props, forwardedRef) {
     var _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t;
@@ -698564,7 +698582,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }), trailing]
     });
   }
-},3031,[1651,128,3032,3035,3036,3041,3075,3076,3083,3085,399]);
+},3031,[1651,127,3032,3035,3036,3041,3075,3076,3083,3085,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -698924,7 +698942,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       selectionHandleColorClassName: undefined
     }, props));
   }
-},3036,[355,128,3037,3038,399]);
+},3036,[355,127,3037,3038,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -708342,7 +708360,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},3075,[158,3038,128,3041,399]);
+},3075,[158,3038,127,3041,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -718787,7 +718805,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   };
   function actionFailureMessage(action, cause) {
     var error = Cause.squash(cause);
-    if (error instanceof Error && error.message.trim().length > 0) {
+    if (error instanceof Error && (typeof error.message === "string" ? error.message : "").trim().length > 0) {
       return error.message;
     }
     return (0, _i18nMessages.m)(ACTION_FAILURES[action]);
@@ -748705,7 +748723,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     var resolve = arguments.length > 1 && arguments[1] !== undefined ? arguments[1] : _i18nMessages.m;
     if (Cause.hasInterruptsOnly(cause)) return resolve(ENVIRONMENT_REQUEST_INTERRUPTED);
     var error = Cause.squash(cause);
-    return error instanceof Error && error.message.trim().length > 0 ? error.message : resolve((0, _gtReactNative.msg)("The environment request failed."));
+    return error instanceof Error && (typeof error.message === "string" ? error.message : "").trim().length > 0 ? error.message : resolve((0, _gtReactNative.msg)("The environment request failed."));
   }
   function useEnvironmentQuery(atom) {
     var selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
@@ -754196,7 +754214,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},3263,[158,1651,3038,3264,198,128,1040,1145,3036,3265,3266,3085,3075,3035,3041,399]);
+},3263,[158,1651,3038,3264,198,127,1040,1145,3036,3265,3266,3085,3075,3035,3041,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -754284,7 +754302,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })]
     });
   }
-},3265,[158,3041,128,3035,3036,3038,399]);
+},3265,[158,3041,127,3035,3036,3038,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -754357,7 +754375,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }), children]
     }));
   }
-},3266,[355,3077,128,2996,3264,3038,3086,3267,399]);
+},3266,[355,3077,127,2996,3264,3038,3086,3267,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -754387,7 +754405,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })]
     });
   }
-},3267,[3268,128,3086,2665,399]);
+},3267,[3268,127,3086,2665,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -754660,7 +754678,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},3272,[3273,3299,128,1145,3383,3085,3384,399]);
+},3272,[3273,3299,127,1145,3383,3085,3384,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -763320,7 +763338,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},3385,[158,1651,198,128,1550,2996,3032,3386,3387,399]);
+},3385,[158,1651,198,127,1550,2996,3032,3386,3387,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -763435,7 +763453,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       children: body
     }) : body;
   }
-},3388,[3077,128,2996,3038,3389,3036,3041,399]);
+},3388,[3077,127,2996,3038,3389,3036,3041,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -763758,7 +763776,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }))
     });
   }
-},3396,[128,2996,3035,3397,3398,399]);
+},3396,[127,2996,3035,3397,3398,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -763823,7 +763841,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }) : null, accessory]
     });
   }
-},3397,[128,3038,3036,3041,399]);
+},3397,[127,3038,3036,3041,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -763871,7 +763889,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }))
     });
   }
-},3398,[355,128,1040,3038,3399,399]);
+},3398,[355,127,1040,3038,3399,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -763990,7 +764008,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},3400,[128,2996,3038,3041,3397,3401,3398,399]);
+},3400,[127,2996,3038,3041,3397,3401,3398,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -764066,7 +764084,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }))
     });
   }
-},3402,[128,2996,3041,3397,3401,3398,399]);
+},3402,[127,2996,3041,3397,3401,3398,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -764104,7 +764122,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }) : null]
     });
   }
-},3403,[3264,128,3036,399]);
+},3403,[3264,127,3036,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -764185,7 +764203,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},3404,[158,1651,198,128,3036,3397,3405,399]);
+},3404,[158,1651,198,127,3036,3397,3405,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -764248,7 +764266,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }) : null]
     });
   }
-},3407,[128,3036,3041,3038,399]);
+},3407,[127,3036,3041,3038,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -764355,7 +764373,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }) : null]
     });
   }
-},3408,[158,198,128,3041,3409,399]);
+},3408,[158,198,127,3041,3409,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -764463,7 +764481,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       children: content
     });
   }
-},3411,[1651,198,128,3038,3036,3041,3266,399]);
+},3411,[1651,198,127,3038,3036,3041,3266,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -764851,7 +764869,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }) : null]
     });
   }
-},3413,[355,1651,3076,3035,2762,198,128,3083,3414,3032,3415,3416,3417,3419,3687,3537,3688,3086,3689,3085,399]);
+},3413,[355,1651,3076,3035,2762,198,127,3083,3414,3032,3415,3416,3417,3419,3687,3537,3688,3086,3689,3085,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -777303,7 +777321,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })]
     });
   };
-},3503,[158,355,2762,198,128,399]);
+},3503,[158,355,2762,198,127,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -780000,7 +780018,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     }));
   }
-},3540,[355,128,1550,2996,3541,399]);
+},3540,[355,127,1550,2996,3541,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -782966,7 +782984,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     var isFetchingNextPage = results.length > 1 && lastResult?.waiting === true && Option.isNone(_effectReactivity.AsyncResult.value(lastResult));
     var error = failed?._tag === "Failure" ? (() => {
       var cause = Cause.squash(failed.cause);
-      return cause instanceof Error && cause.message.trim().length > 0 ? cause.message : resolve((0, _gtReactNative.msg)("Failed to load refs."));
+      return cause instanceof Error && (typeof cause.message === "string" ? cause.message : "").trim().length > 0 ? cause.message : resolve((0, _gtReactNative.msg)("Failed to load refs."));
     })() : null;
     var refresh = () => {
       var firstPage = pageAtoms[0];
@@ -785585,9 +785603,9 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       case "notification":
         return Boolean(item.detail?.trim()) || turnItemNeedsDetailFetch(item);
       case "system_notice":
-        return item.message.trim().length > 0;
+        return (typeof item.message === "string" ? item.message : "").trim().length > 0;
       case "error":
-        return item.failure.message.trim().length > 0;
+        return (typeof item.failure.message === "string" ? item.failure.message : "").trim().length > 0;
       case "proposed_plan":
         return item.markdown.trim().length > 0;
       case "todo_list":
@@ -794911,7 +794929,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},3627,[1651,128,3628,3641,3616,399]);
+},3627,[1651,127,3628,3641,3616,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -804155,7 +804173,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       contentContainerStyle: [props.contentContainerStyle, false]
     }));
   }
-},3690,[198,128,3038,3639,399]);
+},3690,[198,127,3038,3639,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -804203,7 +804221,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},3691,[932,128,3692,3693,3085,399]);
+},3691,[932,127,3692,3693,3085,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -804337,7 +804355,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},3692,[158,198,128,1145,3693,3036,3085,399]);
+},3692,[158,198,127,1145,3693,3036,3085,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -804470,7 +804488,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })]
     });
   }
-},3694,[3273,3299,3145,198,128,3036,3041,3383,3085,399]);
+},3694,[3273,3299,3145,198,127,3036,3041,3383,3085,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -894886,7 +894904,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},4049,[128,3272,399]);
+},4049,[127,3272,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -895234,7 +895252,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }) : null]
     });
   }
-},4051,[128,3036,3265,399]);
+},4051,[127,3036,3265,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -902448,7 +902466,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       children: props.children
     });
   }
-},4113,[355,128,2693,2753,4114,4115,399]);
+},4113,[355,127,2693,2753,4114,4115,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -902519,7 +902537,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},4115,[128,3421,399]);
+},4115,[127,3421,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -904621,7 +904639,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       layout = _useAdaptiveWorkspace2.layout;
     var deviceType = (0, _nativeNativeLayoutMetrics.useDeviceType)();
     // The compact glass picker reserves the trailing edge for a separate compose button.
-    return false;
+    return !layout.usesSplitView;
   }
 
   /** The workspace tab bar floats with compose beside it. Before iOS 26 UITabBar is opaque and
@@ -904631,7 +904649,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       layout = _useAdaptiveWorkspace3.layout;
     var deviceType = (0, _nativeNativeLayoutMetrics.useDeviceType)();
     var compactTabs = useCompactWorkspaceTabs();
-    return _nativeNativeGlass.NATIVE_LIQUID_GLASS_SUPPORTED && (compactTabs || deviceType === "pad" && !layout.usesSplitView);
+    return compactTabs || deviceType === "pad" && !layout.usesSplitView;
   }
   function useSystemWorkspaceTabBar() {
     var deviceType = (0, _nativeNativeLayoutMetrics.useDeviceType)();
@@ -905460,7 +905478,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       children: /*#__PURE__*/(0, _reactJsxRuntime.jsx)(WorkspaceRootContent, {})
     });
   }
-},4138,[4139,3458,4140,3457,4141,4172,4429,2762,1651,198,128,2693,2753,3617,3536,3032,3033,3417,3389,3416,4430,3621,3419,4443,4455,3460,4464,3461,4126,4125,3245,399]);
+},4138,[4139,3458,4140,3457,4141,4172,4429,2762,1651,198,127,2693,2753,3617,3536,3032,3033,3417,3389,3416,4430,3621,3419,4443,4455,3460,4464,3461,4126,4125,3245,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -905497,7 +905515,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},4139,[2762,1651,128,4051,3245,399]);
+},4139,[2762,1651,127,4051,3245,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -905582,7 +905600,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},4140,[158,1651,128,3041,3036,3391,3409,3458,4127,399]);
+},4140,[158,1651,127,3041,3036,3391,3409,3458,4127,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -921982,7 +922000,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
         try {
           if (!_classPrivateFieldLooseBase(this, _shouldRecordLog)[_shouldRecordLog](entry)) return;
           var levelIsValid = typeof entry?.level === "string" && VALID_LOG_LEVELS.has(entry.level);
-          var messageIsValid = typeof entry?.message === "string" && entry.message.trim().length > 0;
+          var messageIsValid = typeof entry?.message === "string" && (typeof entry.message === "string" ? entry.message : "").trim().length > 0;
           var normalizedTimestamp = null;
           var timestampInput = entry?.timestamp;
           if (typeof timestampInput === "number" || typeof timestampInput === "string") {
@@ -965398,7 +965416,7 @@ ${e.trim()}
             try {
               if (!_classPrivateFieldLooseBase(this, _$3)[_$3](e)) return;
               var _t227 = "string" == typeof e?.level && tk.has(e.level),
-                _a178 = "string" == typeof e?.message && e.message.trim().length > 0,
+                _a178 = "string" == typeof e?.message && (typeof e.message === "string" ? e.message : "").trim().length > 0,
                 _r149 = null,
                 _n104 = e?.timestamp;
               if ("number" == typeof _n104 || "string" == typeof _n104) {
@@ -1002416,7 +1002434,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     var selectedKey = props.selectedPullRequestKey ?? primaryColumn?.selectedPullRequestKey;
     var connectedKey = connectedTargets.map(target => target.environmentId).join("\n");
     var entries = (0, _react.useMemo)(() => (0, _pullRequestList.filterPullRequestList)(result.entries, controls, result.data?.viewers ?? {}, query, result.data.localSearchHosts, new Set(connectedKey.split("\n"))), [result.entries, controls, query, result.data, connectedKey]);
-    var facets = (0, _pullRequestList.pullRequestListFacets)(result.entries);
+    var facets = (0, _react.useMemo)(() => (0, _pullRequestList.pullRequestListFacets)(result.entries), [result.entries]);
     var _useState5 = (0, _react.useState)(Object.assign({
         environmentId,
         source: facets
@@ -1013281,7 +1013299,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }) : null]
     });
   }
-},4505,[128,3035,3036,3041,3391,399]);
+},4505,[127,3035,3036,3041,3391,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1014727,7 +1014745,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       children: row
     });
   }
-},4515,[128,3038,3041,3036,4516,399]);
+},4515,[127,3038,3041,3036,4516,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1014795,7 +1014813,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }) : null]
     }));
   }
-},4516,[355,128,3086,3038,3036,3041,3409,399]);
+},4516,[355,127,3086,3038,3036,3041,3409,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1026483,7 +1026501,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }) : null]
     });
   }
-},4584,[158,355,198,128,3036,4585,399]);
+},4584,[158,355,198,127,3036,4585,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1026517,7 +1026535,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},4585,[1651,128,3041,399]);
+},4585,[1651,127,3041,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1046216,7 +1046234,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }) : null]
     });
   }
-},4603,[128,3038,3041,3036,3075,3265,3409,399]);
+},4603,[127,3038,3041,3036,3075,3265,3409,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1095600,7 +1095618,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   var commandFailure = result => {
     var error = (0, _t3toolsClientRuntimeStateRuntime.squashAtomCommandFailure)(result);
     return new _t3toolsClientRuntimeMcpApps.McpAppHostRefusal({
-      message: error instanceof Error && error.message.trim() !== "" ? error.message : "Request failed."
+      message: error instanceof Error && (typeof error.message === "string" ? error.message : "").trim() !== "" ? error.message : "Request failed."
     });
   };
   var confirm = (title, message, action) => new Promise(resolve => {
@@ -1096423,7 +1096441,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       _meta: result._meta
     } : {});
   }
-  var errorMessage = error => isMcpAppHostRefusal(error) ? error.message : error instanceof Error && error.message.trim() !== "" ? error.message : "Request failed.";
+  var errorMessage = error => isMcpAppHostRefusal(error) ? error.message : error instanceof Error && (typeof error.message === "string" ? error.message : "").trim() !== "" ? error.message : "Request failed.";
   function makeMcpAppHost(options) {
     var initialized = false;
     var disposed = false;
@@ -1104030,7 +1104048,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       children: props.children
     });
   }
-},4855,[128,399]);
+},4855,[127,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1111958,7 +1111976,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},4901,[158,3026,2216,2671,2762,3138,2384,1780,3139,4902,1651,198,128,1040,3650,3266,3398,3036,3041,3038,4531,3106,3416,4900,3423,3565,3605,4903,3590,3667,3591,2330,3108,3095,2678,3233,3440,3086,3672,4904,4905,4846,3557,4906,3456,3604,3459,3245,4127,3464,4446,399]);
+},4901,[158,3026,2216,2671,2762,3138,2384,1780,3139,4902,1651,198,127,1040,3650,3266,3398,3036,3041,3038,4531,3106,3416,4900,3423,3565,3605,4903,3590,3667,3591,2330,3108,3095,2678,3233,3440,3086,3672,4904,4905,4846,3557,4906,3456,3604,3459,3245,4127,3464,4446,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1112693,7 +1112711,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       }) : null]
     });
   }
-},4908,[128,2693,2753,4434,399]);
+},4908,[127,2693,2753,4434,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1113747,7 +1113765,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
 
   /** The scroll content style for a ContentStatus with nothing else in the scroll view. */
   var contentStatusContainerStyle = undefined;
-},4912,[128,3038,3035,3036,399]);
+},4912,[127,3038,3035,3036,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1113769,7 +1113787,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       children: props.children
     });
   }
-},4913,[128,399]);
+},4913,[127,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1118671,7 +1118689,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       className: "rounded-[18px]"
     }));
   }
-},4942,[355,128,3036,399]);
+},4942,[355,127,3036,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1119201,7 +1119219,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })]
     });
   }
-},4946,[128,3036,399]);
+},4946,[127,3036,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1129633,7 +1129651,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })]
     });
   }
-},4992,[1651,198,128,2884,2996,2667,3041,3036,2665,3100,3038,3086,399]);
+},4992,[1651,198,127,2884,2996,2667,3041,3036,2665,3100,3038,3086,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1129699,7 +1129717,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })]
     });
   }
-},4993,[1651,2216,2186,128,3036,3400,3094,3095,4155,399]);
+},4993,[1651,2216,2186,127,3036,3400,3094,3095,4155,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
@@ -1270384,7 +1270402,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
         code: "language-unsupported"
       };
     }
-    return isVoiceTranscriptionError(error) && error.message.trim() ? {
+    return isVoiceTranscriptionError(error) && (typeof error.message === "string" ? error.message : "").trim() ? {
       message: (0, _errorsTranslatableTs.errorDisplayMessage)(error, resolve) ?? error.message
     } : {
       message: resolve((0, _gtI18n.msg)("Could not prepare voice transcription.")),
@@ -1283166,7 +1283184,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       })
     });
   }
-},5107,[158,198,128,399]);
+},5107,[158,198,127,399]);
 __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, exports, _dependencyMap) {
   "use strict";
 
