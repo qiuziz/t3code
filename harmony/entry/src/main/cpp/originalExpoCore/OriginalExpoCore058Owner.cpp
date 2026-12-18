@@ -40,6 +40,29 @@ jsi::Object makeExpoViewConfig(
 
 jsi::Value resolveNativeExpoViewConfig(
     jsi::Runtime& rt, const std::string& moduleName, const std::string& viewName) {
+  if (moduleName == "ExpoCamera") {
+    return makeExpoViewConfig(
+        rt,
+        {
+            "facing",
+            "active",
+            "flash",
+            "enableTorch",
+            "zoom",
+            "mode",
+            "mute",
+            "mirror",
+            "autofocus",
+            "barcodeScannerSettings",
+            "barcodeScannerEnabled",
+        },
+        {
+            {"topCameraReady", "onCameraReady"},
+            {"topMountError", "onMountError"},
+            {"topBarcodeScanned", "onBarcodeScanned"},
+            {"topPictureSaved", "onPictureSaved"},
+        });
+  }
   if (moduleName == "T3TerminalSurface") {
     return makeExpoViewConfig(
         rt,

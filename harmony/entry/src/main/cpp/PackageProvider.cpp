@@ -31,6 +31,7 @@ constexpr char kExpoGlassContainerName[] = "ViewManagerAdapter_ExpoGlassEffect_G
 constexpr char kMenuViewName[] = "MenuView";
 constexpr char kT3TerminalSurfaceName[] = "ViewManagerAdapter_T3TerminalSurface";
 constexpr char kT3ReviewDiffSurfaceName[] = "ViewManagerAdapter_T3ReviewDiffSurface";
+constexpr char kExpoCameraViewName[] = "ViewManagerAdapter_ExpoCamera";
 
 using T3KeyboardCommandsBase = facebook::react::ConcreteViewShadowNode<kT3KeyboardCommandsName, facebook::react::ViewProps>;
 class T3KeyboardCommandsShadowNode final : public T3KeyboardCommandsBase {
@@ -116,6 +117,11 @@ using T3TerminalSurfaceShadowNode = facebook::react::ConcreteViewShadowNode<
 
 using T3ReviewDiffSurfaceShadowNode = facebook::react::ConcreteViewShadowNode<
     kT3ReviewDiffSurfaceName,
+    facebook::react::ViewProps,
+    MenuViewEventEmitter>;
+
+using ExpoCameraViewShadowNode = facebook::react::ConcreteViewShadowNode<
+    kExpoCameraViewName,
     facebook::react::ViewProps,
     MenuViewEventEmitter>;
 
@@ -441,12 +447,44 @@ class T3ReviewDiffSurfaceJSIBinder final : public rnoh::ViewComponentJSIBinder {
   }
 };
 
+class ExpoCameraViewJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {
+             "facing",
+             "active",
+             "flash",
+             "enableTorch",
+             "zoom",
+             "mode",
+             "mute",
+             "mirror",
+             "autofocus",
+             "barcodeScannerSettings",
+             "barcodeScannerEnabled",
+         }) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
+  }
+
+  facebook::jsi::Object createDirectEventTypes(facebook::jsi::Runtime& rt) override {
+    auto events = ViewComponentJSIBinder::createDirectEventTypes(rt);
+    events.setProperty(rt, "topCameraReady", createDirectEvent(rt, "onCameraReady"));
+    events.setProperty(rt, "topMountError", createDirectEvent(rt, "onMountError"));
+    events.setProperty(rt, "topBarcodeScanned", createDirectEvent(rt, "onBarcodeScanned"));
+    events.setProperty(rt, "topPictureSaved", createDirectEvent(rt, "onPictureSaved"));
+    return events;
+  }
+};
+
 class T3SurfaceEvents final : public rnoh::EventEmitRequestHandler {
  public:
   void handleEvent(Context const& event) override {
     if (!event.shadowViewRegistry || !event.payload) return;
     const auto name = event.shadowViewRegistry->getComponentName(event.tag);
-    if (name != kT3TerminalSurfaceName && name != kT3ReviewDiffSurfaceName) return;
+    if (name != kT3TerminalSurfaceName && name != kT3ReviewDiffSurfaceName && name != kExpoCameraViewName) return;
     const auto emitter = event.shadowViewRegistry->getEventEmitter<MenuViewEventEmitter>(event.tag);
     if (!emitter) return;
     const auto payload = ArkJS(event.env).getDynamic(event.payload);
@@ -566,7 +604,8 @@ class OriginalPassthroughComponentInstanceFactoryDelegate final : public rnoh::C
         ctx.componentName == kExpoGlassContainerName ||
         ctx.componentName == kMenuViewName ||
         ctx.componentName == kT3TerminalSurfaceName ||
-        ctx.componentName == kT3ReviewDiffSurfaceName) {
+        ctx.componentName == kT3ReviewDiffSurfaceName ||
+        ctx.componentName == kExpoCameraViewName) {
       return std::make_shared<rnoh::ViewComponentInstance>(std::move(ctx));
     }
     return nullptr;
@@ -595,6 +634,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<MenuViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3TerminalSurfaceShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ReviewDiffSurfaceShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoCameraViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ComposerEditorShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<EnrichedMarkdownShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<EnrichedMarkdownTextShadowNode>>(),
@@ -615,6 +655,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         {kMenuViewName, std::make_shared<MenuViewJSIBinder>()},
         {kT3TerminalSurfaceName, std::make_shared<T3TerminalSurfaceJSIBinder>()},
         {kT3ReviewDiffSurfaceName, std::make_shared<T3ReviewDiffSurfaceJSIBinder>()},
+        {kExpoCameraViewName, std::make_shared<ExpoCameraViewJSIBinder>()},
         {kT3ComposerEditorName, std::make_shared<T3ComposerEditorJSIBinder>()},
         {kEnrichedMarkdownName, std::make_shared<EnrichedMarkdownJSIBinder>()},
         {kEnrichedMarkdownTextName, std::make_shared<EnrichedMarkdownJSIBinder>()},

@@ -1,4 +1,6 @@
 import { ENRICHED_MARKDOWN_NAME, ENRICHED_MARKDOWN_TEXT_NAME, buildOriginalEnrichedMarkdownView } from './OriginalEnrichedMarkdown';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
+import { common } from '@kit.AbilityKit';
 import {
   ComponentBuilderContext,
   Descriptor,
@@ -17,6 +19,12 @@ const EXPO_GLASS_CONTAINER_NAME: string = 'ViewManagerAdapter_ExpoGlassEffect_Gl
 const MENU_VIEW_NAME: string = 'MenuView';
 const T3_TERMINAL_SURFACE_NAME: string = 'ViewManagerAdapter_T3TerminalSurface';
 const T3_REVIEW_DIFF_SURFACE_NAME: string = 'ViewManagerAdapter_T3ReviewDiffSurface';
+const EXPO_CAMERA_VIEW_NAME: string = 'ViewManagerAdapter_ExpoCamera';
+
+interface BarcodeScannedPayload {
+  type: string;
+  data: string;
+}
 
 interface TerminalSurfaceRawProps {
   terminalKey?: string;
@@ -728,6 +736,72 @@ struct OriginalTerminalSurfaceView {
   }
 }
 
+@Component
+struct OriginalExpoCameraView {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  @State private scanning: boolean = false;
+
+  aboutToAppear(): void {
+    this.ctx.rnInstance.emitComponentEvent(this.tag, 'cameraReady', new Object());
+  }
+
+  private async triggerSystemScan(): Promise<void> {
+    if (this.scanning) {
+      return;
+    }
+    this.scanning = true;
+    try {
+      const abilityCtx = getContext(this) as common.UIAbilityContext;
+      const options: scanBarcode.ScanOptions = {
+        scanTypes: [scanCore.ScanType.QR_CODE, scanCore.ScanType.ALL],
+        enableMultiMode: false,
+        enableAlbum: true,
+      };
+      const result = await scanBarcode.startScanForResult(abilityCtx, options);
+      const value: string = result.originalValue ?? '';
+      if (value.length > 0) {
+        const payload: BarcodeScannedPayload = {
+          type: 'qr',
+          data: value,
+        };
+        this.ctx.rnInstance.emitComponentEvent(this.tag, 'barcodeScanned', payload);
+      }
+    } catch (_err) {
+      // User canceled or ScanKit unavailable on emulator.
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.qrcode'))
+            .fontSize(36)
+            .fontColor(['#FFFFFF'])
+          Text(this.scanning ? '正在调起系统扫码...' : '点击调起鸿蒙扫码配对')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+        }
+        .padding({ left: 20, right: 20, top: 14, bottom: 14 })
+        .backgroundColor('#66000000')
+        .borderRadius(14)
+        .onClick(() => {
+          void this.triggerSystemScan();
+        })
+
+        this.ctx.wrappedRNChildrenBuilder.builder(this.ctx, this.tag)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor('#141518')
+    }
+  }
+}
+
 @Builder
 function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
   if (ctx.componentName === RNS_SCREEN_CONTENT_WRAPPER_NAME) {
@@ -748,6 +822,8 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
     OriginalTerminalSurfaceView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === T3_REVIEW_DIFF_SURFACE_NAME) {
     OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === EXPO_CAMERA_VIEW_NAME) {
+    OriginalExpoCameraView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
 }
 
@@ -765,6 +841,7 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
     map.set(MENU_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(T3_TERMINAL_SURFACE_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(T3_REVIEW_DIFF_SURFACE_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(EXPO_CAMERA_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
     return map;
   }
 }
