@@ -23,6 +23,7 @@ export class RendererWorkspaceHost {
   private cached: RecentThreadSnapshot | null = null;
   private socket: T3WebSocket | null = null;
   private store: ThreadStore | null = null;
+  private api: EnvironmentApi | null = null;
   private stopped: boolean = false;
   private initiated: boolean = false;
   private firstFrameSeen: boolean = false;
@@ -70,6 +71,7 @@ export class RendererWorkspaceHost {
       return;
     }
     const api = new EnvironmentApi(this.http, env);
+    this.api = api;
     if (this.originalShellTap === null) { this.cached = this.cache.load(env.environmentId, env.httpBaseUrl); }
     else if (rendererStrictShellTarget(env.httpBaseUrl, api.shellSnapshotTarget()) === null) {
       this.status = 'saved-owner-unavailable';
@@ -158,12 +160,62 @@ export class RendererWorkspaceHost {
     return lease === null ? '' : this.originalShellTap?.read(lease, environmentId, generation) ?? '';
   }
 
+  private encodeOriginalNativeWire(payload: Object, env: PairedEnvironment): string {
+    const serialized: string = JSON.stringify(payload);
+    if (serialized.length > 4 * 1024 * 1024 ||
+      serialized.includes(env.accessToken) ||
+      /"(?:authorization|accessToken|refreshToken|wsTicket|pairingUrl|dpopProof|privateKey)"\s*:/i.test(serialized)) {
+      return '';
+    }
+    return serialized;
+  }
+
+  async readOriginalThread(environmentId: string, threadId: string): Promise<string> {
+    const lease = this.readOriginalShellLease();
+    const env = this.owner;
+    const api = this.api;
+    if (lease === null || env === null || api === null ||
+      lease.environmentId !== environmentId || !rendererSafeId(threadId)) {
+      return '';
+    }
+    try {
+      const snapshot: Object = await api.threadBoundedSnapshot(threadId);
+      if (this.readOriginalShellLease() !== lease || this.owner !== env || this.api !== api) {
+        return '';
+      }
+      return this.encodeOriginalNativeWire(snapshot, env);
+    } catch (_error) {
+      return '';
+    }
+  }
+
+  async readOriginalThreadHistory(environmentId: string, threadId: string, cursor: string): Promise<string> {
+    const lease = this.readOriginalShellLease();
+    const env = this.owner;
+    const api = this.api;
+    if (lease === null || env === null || api === null ||
+      lease.environmentId !== environmentId || !rendererSafeId(threadId) ||
+      typeof cursor !== 'string' || cursor.length > 512) {
+      return '';
+    }
+    try {
+      const page: Object = await api.threadHistoryRaw(threadId, cursor);
+      if (this.readOriginalShellLease() !== lease || this.owner !== env || this.api !== api) {
+        return '';
+      }
+      return this.encodeOriginalNativeWire(page, env);
+    } catch (_error) {
+      return '';
+    }
+  }
+
   private dropNativeConnection(): void {
     this.releaseOriginalShell();
     const store = this.store;
     const socket = this.socket;
     this.store = null;
     this.socket = null;
+    this.api = null;
     socket?.close();
     store?.close();
   }

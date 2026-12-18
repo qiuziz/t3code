@@ -288,13 +288,15 @@ export class EnvironmentApi {
   }
 
   /** The cursor is opaque and scoped to this environment and thread. */
-  async threadHistory(threadId: string, cursor: string, view?: string): Promise<ThreadHistoryPage> {
+  async threadHistoryRaw(threadId: string, cursor: string, view?: string): Promise<object> {
     const trimmed: string = threadId.trim();
     if (trimmed.length === 0) {
       throw new Error('threadId is empty');
     }
     const query: Record<string, string> = {};
-    query['cursor'] = cursor;
+    if (cursor.length > 0) {
+      query['cursor'] = cursor;
+    }
     if (view !== undefined && view.length > 0) {
       query['view'] = view;
     }
@@ -303,7 +305,11 @@ export class EnvironmentApi {
       `/api/orchestration/threads/${encodeURIComponent(trimmed)}/history`,
       query,
     );
-    const raw: object = await this.http.getJson(url, this.authGetHeaders());
+    return await this.http.getJson(url, this.authGetHeaders());
+  }
+
+  async threadHistory(threadId: string, cursor: string, view?: string): Promise<ThreadHistoryPage> {
+    const raw: object = await this.threadHistoryRaw(threadId, cursor, view);
     return parseThreadHistoryPage(raw);
   }
 

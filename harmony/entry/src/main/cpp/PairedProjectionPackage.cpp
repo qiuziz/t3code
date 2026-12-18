@@ -13,6 +13,8 @@ class UiProjectionModule final : public ArkTSTurboModule {
     methodMap_ = {
         ARK_METHOD_METADATA(originalShellBinding, 0),
         ARK_METHOD_METADATA(readOriginalShell, 2),
+        ARK_ASYNC_METHOD_METADATA(readOriginalThread, 2),
+        ARK_ASYNC_METHOD_METADATA(readOriginalThreadHistory, 3),
         ARK_ASYNC_METHOD_METADATA(restartInArkts, 0),
     };
   }

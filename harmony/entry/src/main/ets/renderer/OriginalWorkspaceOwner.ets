@@ -20,6 +20,12 @@ class OriginalWorkspaceReadModule extends EtsUITurboModule {
   readOriginalShell(environmentId: string, generation: number): string {
     return this.owner.readOriginalShell(environmentId, generation);
   }
+  readOriginalThread(environmentId: string, threadId: string): Promise<string> {
+    return this.owner.readOriginalThread(environmentId, threadId);
+  }
+  readOriginalThreadHistory(environmentId: string, threadId: string, cursor: string): Promise<string> {
+    return this.owner.readOriginalThreadHistory(environmentId, threadId, cursor);
+  }
   restartInArkts(): Promise<string> { return this.owner.restartInArkts(); }
 }
 
@@ -88,6 +94,12 @@ export class OriginalWorkspaceOwner implements OriginalWorkspaceOwnerPort {
   originalShellBinding(): string { return this.frameReady() ? this.host.originalShellBinding() : ''; }
   readOriginalShell(environmentId: string, generation: number): string {
     return this.frameReady() ? this.host.readOriginalShell(environmentId, generation) : '';
+  }
+  readOriginalThread(environmentId: string, threadId: string): Promise<string> {
+    return this.frameReady() ? this.host.readOriginalThread(environmentId, threadId) : Promise.resolve('');
+  }
+  readOriginalThreadHistory(environmentId: string, threadId: string, cursor: string): Promise<string> {
+    return this.frameReady() ? this.host.readOriginalThreadHistory(environmentId, threadId, cursor) : Promise.resolve('');
   }
   restartInArkts(): Promise<string> {
     return this.frameReady() ? this.host.restartInArkts() : Promise.resolve('not-current');
