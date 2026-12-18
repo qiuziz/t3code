@@ -236,12 +236,13 @@ struct OriginalCompactStackHost {
     }
     // API 13 supports the real native suffix operations, not setPathStack.
     // Nonanimated here; custom/interactive animation is a separate integration gate.
+    const animateTransition = before.length > 0 && renderSlots.length > 0;
     for (let i = before.length; i > prefix; i--) {
-      this.nativePath.pop(false);
+      this.nativePath.pop(animateTransition && i === prefix + 1);
     }
     for (let i = prefix; i < renderSlots.length; i++) {
       const slot = renderSlots[i];
-      this.nativePath.pushPathByName(slot.identity.screenKey, slot, false);
+      this.nativePath.pushPathByName(slot.identity.screenKey, slot, animateTransition && i === renderSlots.length - 1);
     }
     if (!observedPathEquals(this.nativePath.getAllPathName(), desired)) {
       throw new Error('Original compact stack native path did not commit');
