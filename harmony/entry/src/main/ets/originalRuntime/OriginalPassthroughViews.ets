@@ -15,6 +15,30 @@ const EXPO_BLUR_VIEW_NAME: string = 'ViewManagerAdapter_ExpoBlur_ExpoBlurView';
 const EXPO_GLASS_VIEW_NAME: string = 'ViewManagerAdapter_ExpoGlassEffect_GlassView';
 const EXPO_GLASS_CONTAINER_NAME: string = 'ViewManagerAdapter_ExpoGlassEffect_GlassContainer';
 const MENU_VIEW_NAME: string = 'MenuView';
+const T3_TERMINAL_SURFACE_NAME: string = 'ViewManagerAdapter_T3TerminalSurface';
+const T3_REVIEW_DIFF_SURFACE_NAME: string = 'ViewManagerAdapter_T3ReviewDiffSurface';
+
+interface TerminalSurfaceRawProps {
+  terminalKey?: string;
+  initialBuffer?: string;
+  fontSize?: number;
+  readOnly?: boolean;
+  backgroundColor?: string;
+  foregroundColor?: string;
+}
+
+interface TerminalResizePayload {
+  cols: number;
+  rows: number;
+}
+
+interface TerminalInputPayload {
+  data: string;
+}
+
+function stripAnsiEscapeCodes(input: string): string {
+  return input.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r\n/g, '\n');
+}
 
 interface MenuActionAttributes {
   destructive?: boolean;
@@ -604,6 +628,106 @@ struct OriginalMenuView {
   }
 }
 
+@Component
+struct OriginalTerminalSurfaceView {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  @State private bufferText: string = '';
+  @State private fontSizeVp: number = 12;
+  @State private bgColor: string = '#111318';
+  @State private fgColor: string = '#E5E7EB';
+  @State private isReadOnly: boolean = false;
+  @State private pendingInput: string = '';
+  private lastCols: number = 0;
+  private lastRows: number = 0;
+  private unregisterDescriptorChangesListener?: () => void = undefined;
+
+  private applyDescriptor(desc: Descriptor): void {
+    const raw = (desc.rawProps ?? {}) as TerminalSurfaceRawProps;
+    if (typeof raw.initialBuffer === 'string' && raw.initialBuffer.length > 0) {
+      this.bufferText = stripAnsiEscapeCodes(raw.initialBuffer);
+    }
+    if (typeof raw.fontSize === 'number' && raw.fontSize > 6 && raw.fontSize < 36) {
+      this.fontSizeVp = raw.fontSize;
+    }
+    if (typeof raw.backgroundColor === 'string' && raw.backgroundColor.length > 0) {
+      this.bgColor = raw.backgroundColor;
+    }
+    if (typeof raw.foregroundColor === 'string' && raw.foregroundColor.length > 0) {
+      this.fgColor = raw.foregroundColor;
+    }
+    this.isReadOnly = raw.readOnly === true;
+  }
+
+  aboutToAppear(): void {
+    this.applyDescriptor(this.ctx.descriptorRegistry.getDescriptor<Descriptor>(this.tag));
+    this.unregisterDescriptorChangesListener = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(
+      this.tag,
+      (newDescriptor) => {
+        this.applyDescriptor(newDescriptor as Descriptor);
+      }
+    );
+  }
+
+  aboutToDisappear(): void {
+    this.unregisterDescriptorChangesListener?.();
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      Column() {
+        Scroll() {
+          Text(this.bufferText)
+            .width('100%')
+            .fontSize(this.fontSizeVp)
+            .fontColor(this.fgColor)
+            .fontFamily('monospace')
+            .copyOption(CopyOptions.InApp)
+            .padding(8)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .align(Alignment.TopStart)
+
+        if (!this.isReadOnly) {
+          TextInput({ text: this.pendingInput, placeholder: '>' })
+            .width('100%')
+            .height(36)
+            .fontSize(this.fontSizeVp)
+            .fontColor(this.fgColor)
+            .backgroundColor('#1C1F26')
+            .enterKeyType(EnterKeyType.Send)
+            .onChange((val: string) => {
+              this.pendingInput = val;
+            })
+            .onSubmit(() => {
+              const payload: TerminalInputPayload = { data: this.pendingInput + '\r' };
+              this.ctx.rnInstance.emitComponentEvent(this.tag, 'input', payload);
+              this.pendingInput = '';
+            })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.bgColor)
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        const w: number = Number(newArea.width) || 0;
+        const h: number = Number(newArea.height) || 0;
+        const charW: number = Math.max(6, this.fontSizeVp * 0.6);
+        const lineH: number = Math.max(12, this.fontSizeVp * 1.35);
+        const cols: number = Math.max(20, Math.floor((w - 16) / charW));
+        const rows: number = Math.max(6, Math.floor((h - (this.isReadOnly ? 16 : 52)) / lineH));
+        if (cols !== this.lastCols || rows !== this.lastRows) {
+          this.lastCols = cols;
+          this.lastRows = rows;
+          const payload: TerminalResizePayload = { cols: cols, rows: rows };
+          this.ctx.rnInstance.emitComponentEvent(this.tag, 'resize', payload);
+        }
+      })
+    }
+  }
+}
+
 @Builder
 function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
   if (ctx.componentName === RNS_SCREEN_CONTENT_WRAPPER_NAME) {
@@ -620,6 +744,10 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
     OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === MENU_VIEW_NAME) {
     OriginalMenuView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === T3_TERMINAL_SURFACE_NAME) {
+    OriginalTerminalSurfaceView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === T3_REVIEW_DIFF_SURFACE_NAME) {
+    OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
 }
 
@@ -635,6 +763,8 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
     map.set(EXPO_GLASS_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(EXPO_GLASS_CONTAINER_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(MENU_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(T3_TERMINAL_SURFACE_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(T3_REVIEW_DIFF_SURFACE_NAME, wrapBuilder(buildOriginalPassthroughView));
     return map;
   }
 }

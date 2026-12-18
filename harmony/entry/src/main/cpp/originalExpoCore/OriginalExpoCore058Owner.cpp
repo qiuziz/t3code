@@ -40,6 +40,61 @@ jsi::Object makeExpoViewConfig(
 
 jsi::Value resolveNativeExpoViewConfig(
     jsi::Runtime& rt, const std::string& moduleName, const std::string& viewName) {
+  if (moduleName == "T3TerminalSurface") {
+    return makeExpoViewConfig(
+        rt,
+        {
+            "terminalKey",
+            "initialBuffer",
+            "fontSize",
+            "focusRequest",
+            "readOnly",
+            "autoFocus",
+            "appearanceScheme",
+            "themeConfig",
+            "backgroundColor",
+            "foregroundColor",
+            "mutedForegroundColor",
+            "captureRequest",
+            "sharedGrid",
+        },
+        {{"topInput", "onInput"}, {"topResize", "onResize"}, {"topCapture", "onCapture"}, {"topPaste", "onPaste"}});
+  }
+  if (moduleName == "T3ReviewDiffSurface") {
+    return makeExpoViewConfig(
+        rt,
+        {
+            "contentInsetTop",
+            "contentInsetBottom",
+            "tokensResetKey",
+            "contentResetKey",
+            "collapsedFileIdsJson",
+            "viewedFileIdsJson",
+            "selectedRowIdsJson",
+            "collapsedCommentIdsJson",
+            "appearanceScheme",
+            "themeJson",
+            "styleJson",
+            "rowHeight",
+            "contentWidth",
+            "initialRowIndex",
+            "initialFileId",
+            "scrollEnabled",
+            "bounces",
+            "refreshEnabled",
+            "refreshing",
+        },
+        {
+            {"topDebug", "onDebug"},
+            {"topVisibleFileChange", "onVisibleFileChange"},
+            {"topToggleFile", "onToggleFile"},
+            {"topToggleViewedFile", "onToggleViewedFile"},
+            {"topPressLine", "onPressLine"},
+            {"topToggleComment", "onToggleComment"},
+            {"topPressNotice", "onPressNotice"},
+            {"topPullToRefresh", "onPullToRefresh"},
+        });
+  }
   if (moduleName == "ExpoBlur" &&
       (viewName.empty() || viewName == "ExpoBlurView" || viewName == "ExpoBlur")) {
     return makeExpoViewConfig(
