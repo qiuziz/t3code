@@ -40,6 +40,20 @@ jsi::Object makeExpoViewConfig(
 
 jsi::Value resolveNativeExpoViewConfig(
     jsi::Runtime& rt, const std::string& moduleName, const std::string& viewName) {
+  if (moduleName == "ExpoBlur" &&
+      (viewName.empty() || viewName == "ExpoBlurView" || viewName == "ExpoBlur")) {
+    return makeExpoViewConfig(
+        rt,
+        {"tint", "intensity", "blurReductionFactor", "experimentalBlurMethod", "blurMethod", "blurTargetId"},
+        {});
+  }
+  if (moduleName == "ExpoGlassEffect" &&
+      (viewName.empty() || viewName == "GlassView" || viewName == "GlassContainer")) {
+    return makeExpoViewConfig(
+        rt,
+        {"glassEffectStyle", "tintColor", "isInteractive", "colorScheme", "spacing"},
+        {});
+  }
   if (moduleName == "SymbolModule" &&
       (viewName.empty() || viewName == "SymbolModule" || viewName == "SymbolView" || viewName == "SymbolModuleView")) {
     return makeExpoViewConfig(

@@ -10,6 +10,41 @@ import { resolveSfSymbolResource } from './OriginalSymbolMap';
 const RNS_SCREEN_CONTENT_WRAPPER_NAME: string = 'RNSScreenContentWrapper';
 const T3_COMPOSER_EDITOR_NAME: string = 'ViewManagerAdapter_T3ComposerEditor';
 const SYMBOL_MODULE_NAME: string = 'ViewManagerAdapter_SymbolModule';
+const EXPO_BLUR_VIEW_NAME: string = 'ViewManagerAdapter_ExpoBlur_ExpoBlurView';
+const EXPO_GLASS_VIEW_NAME: string = 'ViewManagerAdapter_ExpoGlassEffect_GlassView';
+const EXPO_GLASS_CONTAINER_NAME: string = 'ViewManagerAdapter_ExpoGlassEffect_GlassContainer';
+
+interface BlurGlassRawProps {
+  tint?: string;
+  intensity?: number;
+  glassEffectStyle?: string;
+  colorScheme?: string;
+}
+
+function resolveBlurStyle(raw: BlurGlassRawProps, isGlass: boolean): BlurStyle {
+  if (isGlass) {
+    return raw.glassEffectStyle === 'clear' ? BlurStyle.COMPONENT_ULTRA_THIN : BlurStyle.Thin;
+  }
+  const intensity: number = typeof raw.intensity === 'number' ? raw.intensity : 50;
+  if (intensity <= 20) {
+    return BlurStyle.COMPONENT_ULTRA_THIN;
+  }
+  if (intensity >= 75) {
+    return BlurStyle.Thick;
+  }
+  return BlurStyle.Regular;
+}
+
+function resolveBlurColorMode(raw: BlurGlassRawProps): ThemeColorMode {
+  const hint: string = (raw.tint ?? raw.colorScheme ?? '').toLowerCase();
+  if (hint.includes('dark')) {
+    return ThemeColorMode.DARK;
+  }
+  if (hint.includes('light')) {
+    return ThemeColorMode.LIGHT;
+  }
+  return ThemeColorMode.SYSTEM;
+}
 
 interface SymbolRawProps {
   name?: string;
@@ -351,6 +386,56 @@ struct OriginalSymbolView {
   }
 }
 
+@Component
+struct OriginalBlurGlassView {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  public isGlass: boolean = false;
+  @State private blurStyle: BlurStyle = BlurStyle.Thin;
+  @State private blurColorMode: ThemeColorMode = ThemeColorMode.SYSTEM;
+  @State private blurScale: number = 1.0;
+  private unregisterDescriptorChangesListener?: () => void = undefined;
+
+  private applyDescriptor(desc: Descriptor): void {
+    const raw = (desc.rawProps ?? {}) as BlurGlassRawProps;
+    this.blurStyle = resolveBlurStyle(raw, this.isGlass);
+    this.blurColorMode = resolveBlurColorMode(raw);
+    if (!this.isGlass && typeof raw.intensity === 'number' && Number.isFinite(raw.intensity)) {
+      this.blurScale = Math.max(0, Math.min(1, raw.intensity / 100));
+    } else {
+      this.blurScale = 1.0;
+    }
+  }
+
+  aboutToAppear(): void {
+    this.applyDescriptor(this.ctx.descriptorRegistry.getDescriptor<Descriptor>(this.tag));
+    this.unregisterDescriptorChangesListener = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(
+      this.tag,
+      (newDescriptor) => {
+        this.applyDescriptor(newDescriptor as Descriptor);
+      }
+    );
+  }
+
+  aboutToDisappear(): void {
+    this.unregisterDescriptorChangesListener?.();
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.ctx.wrappedRNChildrenBuilder.builder(this.ctx, this.tag)
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundBlurStyle(this.blurStyle, {
+        colorMode: this.blurColorMode,
+        scale: this.blurScale,
+      })
+    }
+  }
+}
+
 @Builder
 function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
   if (ctx.componentName === RNS_SCREEN_CONTENT_WRAPPER_NAME) {
@@ -359,6 +444,12 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
     OriginalComposerEditorView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === SYMBOL_MODULE_NAME) {
     OriginalSymbolView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === EXPO_BLUR_VIEW_NAME) {
+    OriginalBlurGlassView({ ctx: ctx.rnComponentContext, tag: ctx.tag, isGlass: false })
+  } else if (ctx.componentName === EXPO_GLASS_VIEW_NAME) {
+    OriginalBlurGlassView({ ctx: ctx.rnComponentContext, tag: ctx.tag, isGlass: true })
+  } else if (ctx.componentName === EXPO_GLASS_CONTAINER_NAME) {
+    OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
 }
 
@@ -368,6 +459,9 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
     map.set(RNS_SCREEN_CONTENT_WRAPPER_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(T3_COMPOSER_EDITOR_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(SYMBOL_MODULE_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(EXPO_BLUR_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(EXPO_GLASS_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(EXPO_GLASS_CONTAINER_NAME, wrapBuilder(buildOriginalPassthroughView));
     return map;
   }
 }
