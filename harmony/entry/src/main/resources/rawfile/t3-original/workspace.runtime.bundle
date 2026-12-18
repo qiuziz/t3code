@@ -593047,6 +593047,10 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     isReady: false,
     entries: new Map()
   };
+  var READY_EMPTY_CATALOG = {
+    isReady: true,
+    entries: new Map()
+  };
   var emptyDetail = _effectReactivity.AsyncResult.success(_t3toolsClientRuntimeStateThreads.EMPTY_ENVIRONMENT_THREAD_STATE);
   var detailCodec = Schema.decodeUnknownSync(Schema.toCodecJson(_t3toolsContracts.OrchestrationV2ThreadDetailSnapshot));
   var same = (a, b) => a !== null && b !== null && a.environmentId === b.environmentId && a.generation === b.generation;
@@ -593090,9 +593094,10 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   function makeOriginalWorkspaceProjection(native, registry, preloaded) {
     var source = (0, _originalNativeCatalogTs.makeOriginalNativeCatalog)(native, registry);
     var displayed = _effectReactivity.Atom.make(null).pipe(_effectReactivity.Atom.keepAlive);
+    var settled = _effectReactivity.Atom.make(false).pipe(_effectReactivity.Atom.keepAlive);
     // Production calls this without preloaded. No runtime setter, loader or sidecar fallback.
     var detail = loadPreloaded(preloaded);
-    var catalogValueAtom = _effectReactivity.Atom.make(get => get(displayed) === null ? EMPTY_CATALOG : get(source.environmentCatalog.catalogValueAtom));
+    var catalogValueAtom = _effectReactivity.Atom.make(get => get(displayed) === null ? (get(settled) ? READY_EMPTY_CATALOG : EMPTY_CATALOG) : get(source.environmentCatalog.catalogValueAtom));
     var environmentCatalog = {
       catalogAtom: _effectReactivity.Atom.make(get => _effectReactivity.AsyncResult.success(get(catalogValueAtom))),
       catalogValueAtom,
@@ -593134,6 +593139,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
         var seen = registry.get(displayed);
         if (witness === null) {
           hide();
+          registry.set(settled, true);
           source.revoke();
           return false;
         }
@@ -697317,25 +697323,35 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   var LegendList = typedMemo(
   // biome-ignore lint/nursery/noShadow: const function name shadowing is intentional
   typedForwardRef(function LegendList2(props, forwardedRef) {
+    var _rn = require(128);
+    var FlatList = _rn.FlatList;
     var children = props.children,
       dataProp = props.data,
       renderItemProp = props.renderItem,
+      onLoad = props.onLoad,
       restProps = (0, _objectWithoutProperties.default)(props, _excluded13);
+    var listRef = (0, _react.useRef)(null);
     var isChildrenMode = children !== undefined && dataProp === undefined;
-    var processedProps = isChildrenMode ? Object.assign({}, restProps, {
-      childrenMode: true,
-      data: (isArray(children) ? children : React3.Children.toArray(children)).flat(1),
-      renderItem: _ref47 => {
-        var item = _ref47.item;
-        return item;
+    var data = isChildrenMode ? (isArray(children) ? children : React3.Children.toArray(children)).flat(1) : (dataProp || []);
+    var renderItem = isChildrenMode ? (_ref47 => _ref47.item) : renderItemProp;
+    (0, _react.useImperativeHandle)(forwardedRef, () => ({
+      scrollToOffset: params => { try { listRef.current && listRef.current.scrollToOffset && listRef.current.scrollToOffset(params); } catch (_e) {} },
+      scrollToIndex: params => { try { listRef.current && listRef.current.scrollToIndex && listRef.current.scrollToIndex(params); } catch (_e) {} },
+      scrollToEnd: params => { try { listRef.current && listRef.current.scrollToEnd && listRef.current.scrollToEnd(params); } catch (_e) {} },
+      scrollToItem: params => { try { listRef.current && listRef.current.scrollToItem && listRef.current.scrollToItem(params); } catch (_e) {} },
+      getState: () => ({ contentLength: 0, scrollLength: 0, scroll: 0, activeStickyIndex: undefined, isAtStart: true, isAtEnd: false, data: data }),
+      getNativeScrollRef: () => listRef.current
+    }), [data]);
+    (0, _react.useEffect)(() => {
+      if (typeof onLoad === "function") {
+        try { onLoad({ elapsedTimeInMs: 0 }); } catch (_e) {}
       }
-    }) : Object.assign({}, restProps, {
-      data: dataProp || [],
-      renderItem: renderItemProp
-    });
-    return /* @__PURE__ */React3.createElement(StateProvider, null, /* @__PURE__ */React3.createElement(LegendListInner, Object.assign({}, processedProps, {
-      ref: forwardedRef
-    })));
+    }, []);
+    return /* @__PURE__ */React3.createElement(FlatList, Object.assign({}, restProps, {
+      ref: listRef,
+      data: data,
+      renderItem: renderItem
+    }));
   }));
   var LegendListInner = typedForwardRef(function LegendListInner2(props, forwardedRef) {
     var _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t;
@@ -904621,7 +904637,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       layout = _useAdaptiveWorkspace2.layout;
     var deviceType = (0, _nativeNativeLayoutMetrics.useDeviceType)();
     // The compact glass picker reserves the trailing edge for a separate compose button.
-    return false;
+    return !layout.usesSplitView;
   }
 
   /** The workspace tab bar floats with compose beside it. Before iOS 26 UITabBar is opaque and
@@ -1002416,7 +1002432,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     var selectedKey = props.selectedPullRequestKey ?? primaryColumn?.selectedPullRequestKey;
     var connectedKey = connectedTargets.map(target => target.environmentId).join("\n");
     var entries = (0, _react.useMemo)(() => (0, _pullRequestList.filterPullRequestList)(result.entries, controls, result.data?.viewers ?? {}, query, result.data.localSearchHosts, new Set(connectedKey.split("\n"))), [result.entries, controls, query, result.data, connectedKey]);
-    var facets = (0, _pullRequestList.pullRequestListFacets)(result.entries);
+    var facets = (0, _react.useMemo)(() => (0, _pullRequestList.pullRequestListFacets)(result.entries), [result.entries]);
     var _useState5 = (0, _react.useState)(Object.assign({
         environmentId,
         source: facets
