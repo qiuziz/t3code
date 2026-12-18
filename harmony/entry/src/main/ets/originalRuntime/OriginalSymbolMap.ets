@@ -13,7 +13,8 @@ export function resolveSfSymbolResource(name: string): Resource {
     case 'arrow.left.arrow.right': return $r('sys.symbol.arrow_left_arrow_right');
     case 'arrow.right': return $r('sys.symbol.arrow_right');
     case 'arrow.right.circle': return $r('sys.symbol.arrow_right_circle');
-    case 'arrow.triangle.branch': return $r('sys.symbol.arrow_triangle_merge');
+    case 'arrow.triangle.2.circlepath': return $r('sys.symbol.arrow_2_circlepath');
+    case 'arrow.triangle.branch': return $r('sys.symbol.arrow_left_arrow_right');
     case 'arrow.triangle.merge': return $r('sys.symbol.arrow_triangle_merge');
     case 'arrow.triangle.pull': return $r('sys.symbol.arrow_triangle_merge');
     case 'arrow.turn.left.up': return $r('sys.symbol.arrowshape_turn_up_left');
@@ -166,6 +167,9 @@ export function resolveSfSymbolResource(name: string): Resource {
     case 'xmark': return $r('sys.symbol.xmark');
     case 'xmark.circle': return $r('sys.symbol.xmark_circle');
     case 'xmark.circle.fill': return $r('sys.symbol.xmark_circle_fill');
+    case 'flask': return $r('sys.symbol.lightbulb');
+    case 'internaldrive': return $r('sys.symbol.externaldrive');
+    case 'stethoscope': return $r('sys.symbol.heart');
     default:
       return $r('sys.symbol.circle');
   }

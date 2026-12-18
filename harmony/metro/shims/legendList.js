@@ -1,7 +1,23 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const React = require("react");
-const { FlatList } = require("react-native");
+const { FlatList, StyleSheet } = require("react-native");
+
+function readInsetNumber(src) {
+  if (typeof src === "number" && Number.isFinite(src) && src > 0) return src;
+  if (src && typeof src === "object") {
+    if (typeof src.get === "function") {
+      try {
+        const v = src.get();
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) return v;
+      } catch {}
+    }
+    if (typeof src.value === "number" && Number.isFinite(src.value) && src.value > 0) {
+      return src.value;
+    }
+  }
+  return 0;
+}
 
 const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   const innerRef = React.useRef(null);
@@ -69,6 +85,28 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   } = props;
 
   const safeData = Array.isArray(data) ? data : [];
+  const [reportedBottomInset, setReportedBottomInset] = React.useState(function () {
+    return readInsetNumber(contentInsetEndAdjustment);
+  });
+  const [reportedTopInset, setReportedTopInset] = React.useState(0);
+  const syncEndAdjustment = React.useCallback(function () {
+    const next = readInsetNumber(contentInsetEndAdjustment);
+    if (next > 0) {
+      setReportedBottomInset(function (prev) {
+        return Math.abs(prev - next) >= 1 ? next : prev;
+      });
+    }
+  }, [contentInsetEndAdjustment]);
+  React.useEffect(function () {
+    syncEndAdjustment();
+    if (!contentInsetEndAdjustment) return undefined;
+    const t1 = setTimeout(syncEndAdjustment, 120);
+    const t2 = setTimeout(syncEndAdjustment, 400);
+    return function () {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [syncEndAdjustment, safeData.length, dataKey]);
   const startReachedFiredRef = React.useRef(false);
   const prevFirstKeyRef = React.useRef(null);
   const prevDataLenRef = React.useRef(safeData.length);
@@ -107,7 +145,19 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
       scrollToItem: function (params) { try { innerRef.current && innerRef.current.scrollToItem(params); } catch {} },
       getNativeScrollRef: function () { return innerRef.current; },
       getState: function () { return scrollMetricsRef.current; },
-      reportContentInset: function () {},
+      reportContentInset: function (inset) {
+        if (!inset || typeof inset !== "object") return;
+        if (typeof inset.bottom === "number" && Number.isFinite(inset.bottom) && inset.bottom >= 0) {
+          setReportedBottomInset(function (prev) {
+            return Math.abs(prev - inset.bottom) >= 1 ? inset.bottom : prev;
+          });
+        }
+        if (typeof inset.top === "number" && Number.isFinite(inset.top) && inset.top >= 0) {
+          setReportedTopInset(function (prev) {
+            return Math.abs(prev - inset.top) >= 1 ? inset.top : prev;
+          });
+        }
+      },
       scrollIndexIntoView: function (params) { try { innerRef.current && innerRef.current.scrollToIndex(params); } catch {} },
       flashScrollIndicators: function () { try { innerRef.current && innerRef.current.flashScrollIndicators && innerRef.current.flashScrollIndicators(); } catch {} },
     };
@@ -224,9 +274,38 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         ? maintainVisibleContentPosition
         : undefined;
 
+  const propContentInset = rest && rest.contentInset && typeof rest.contentInset === "object"
+    ? rest.contentInset
+    : null;
+  const endAdjNow = readInsetNumber(contentInsetEndAdjustment);
+  const propBottomInset = propContentInset && typeof propContentInset.bottom === "number" && Number.isFinite(propContentInset.bottom)
+    ? Math.max(0, propContentInset.bottom)
+    : 0;
+  const propTopInset = propContentInset && typeof propContentInset.top === "number" && Number.isFinite(propContentInset.top)
+    ? Math.max(0, propContentInset.top)
+    : 0;
+  const effectiveBottomInset = Math.max(reportedBottomInset, endAdjNow, propBottomInset);
+  const effectiveTopInset = Math.max(reportedTopInset, propTopInset);
+  const flatContentStyle = contentContainerStyle ? StyleSheet.flatten(contentContainerStyle) : null;
+  const basePaddingBottom = flatContentStyle && typeof flatContentStyle.paddingBottom === "number"
+    ? flatContentStyle.paddingBottom
+    : 0;
+  const basePaddingTop = flatContentStyle && typeof flatContentStyle.paddingTop === "number"
+    ? flatContentStyle.paddingTop
+    : 0;
+  const insetStyle =
+    effectiveBottomInset > 0 || effectiveTopInset > 0
+      ? {
+          ...(effectiveBottomInset > 0 ? { paddingBottom: basePaddingBottom + effectiveBottomInset } : null),
+          ...(effectiveTopInset > 0 ? { paddingTop: basePaddingTop + effectiveTopInset } : null),
+        }
+      : null;
+
   const resolvedContentContainerStyle = alignItemsAtEnd
-    ? [{ flexGrow: 1, justifyContent: "flex-end" }, contentContainerStyle]
-    : contentContainerStyle;
+    ? [{ flexGrow: 1, justifyContent: "flex-end" }, contentContainerStyle, insetStyle]
+    : insetStyle
+      ? [contentContainerStyle, insetStyle]
+      : contentContainerStyle;
 
   return React.createElement(FlatList, {
     ...rest,

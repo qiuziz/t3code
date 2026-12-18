@@ -1,3 +1,4 @@
+import { dispatchActiveCompactStackBack } from './originalCompactStack/OriginalCompactStackHost';
 import { materializeOriginalRnohAssets } from './originalExpoVisualAssets/OriginalRnohAssetPaths';
 import {
   RNApp, RNInstance, RNInstancesCoordinator, RNPackageContext, RNOHCoreContext,
@@ -224,6 +225,9 @@ export class OriginalWorkspaceWindow {
   onBackPress(): boolean {
     if (!this.current() || this.instance === null || this.core === null ||
       !this.ownsPublishedFrameworkContext(this.core)) { return false; }
+    if (dispatchActiveCompactStackBack()) {
+      return true;
+    }
     // Official .88 API. This private coordinator has exactly the original root instance.
     this.core.dispatchBackPress();
     return true;
