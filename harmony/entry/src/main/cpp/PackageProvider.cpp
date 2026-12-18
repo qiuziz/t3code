@@ -25,6 +25,8 @@ constexpr char kExpoBlurViewName[] = "ViewManagerAdapter_ExpoBlur_ExpoBlurView";
 constexpr char kExpoGlassViewName[] = "ViewManagerAdapter_ExpoGlassEffect_GlassView";
 constexpr char kExpoGlassContainerName[] = "ViewManagerAdapter_ExpoGlassEffect_GlassContainer";
 constexpr char kMenuViewName[] = "MenuView";
+constexpr char kT3TerminalSurfaceName[] = "ViewManagerAdapter_T3TerminalSurface";
+constexpr char kT3ReviewDiffSurfaceName[] = "ViewManagerAdapter_T3ReviewDiffSurface";
 
 using T3KeyboardCommandsBase = facebook::react::ConcreteViewShadowNode<kT3KeyboardCommandsName, facebook::react::ViewProps>;
 class T3KeyboardCommandsShadowNode final : public T3KeyboardCommandsBase {
@@ -103,6 +105,16 @@ using MenuViewShadowNode = facebook::react::ConcreteViewShadowNode<
     facebook::react::ViewProps,
     MenuViewEventEmitter>;
 
+using T3TerminalSurfaceShadowNode = facebook::react::ConcreteViewShadowNode<
+    kT3TerminalSurfaceName,
+    facebook::react::ViewProps,
+    MenuViewEventEmitter>;
+
+using T3ReviewDiffSurfaceShadowNode = facebook::react::ConcreteViewShadowNode<
+    kT3ReviewDiffSurfaceName,
+    facebook::react::ViewProps,
+    MenuViewEventEmitter>;
+
 class T3ComposerEditorEventEmitter final : public facebook::react::ViewEventEmitter {
  public:
   using ViewEventEmitter::ViewEventEmitter;
@@ -173,6 +185,97 @@ class MenuViewEvents final : public rnoh::EventEmitRequestHandler {
         event.eventName == "menuInteractionStart") {
       emitter->emitDynamic(event.eventName, payload);
     }
+  }
+};
+
+class T3TerminalSurfaceJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {
+             "terminalKey",
+             "initialBuffer",
+             "fontSize",
+             "focusRequest",
+             "readOnly",
+             "autoFocus",
+             "appearanceScheme",
+             "themeConfig",
+             "backgroundColor",
+             "foregroundColor",
+             "mutedForegroundColor",
+             "captureRequest",
+             "sharedGrid",
+         }) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
+  }
+
+  facebook::jsi::Object createDirectEventTypes(facebook::jsi::Runtime& rt) override {
+    auto events = ViewComponentJSIBinder::createDirectEventTypes(rt);
+    events.setProperty(rt, "topInput", createDirectEvent(rt, "onInput"));
+    events.setProperty(rt, "topResize", createDirectEvent(rt, "onResize"));
+    events.setProperty(rt, "topCapture", createDirectEvent(rt, "onCapture"));
+    events.setProperty(rt, "topPaste", createDirectEvent(rt, "onPaste"));
+    return events;
+  }
+};
+
+class T3ReviewDiffSurfaceJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {
+             "contentInsetTop",
+             "contentInsetBottom",
+             "tokensResetKey",
+             "contentResetKey",
+             "collapsedFileIdsJson",
+             "viewedFileIdsJson",
+             "selectedRowIdsJson",
+             "collapsedCommentIdsJson",
+             "appearanceScheme",
+             "themeJson",
+             "styleJson",
+             "rowHeight",
+             "contentWidth",
+             "initialRowIndex",
+             "initialFileId",
+             "scrollEnabled",
+             "bounces",
+             "refreshEnabled",
+             "refreshing",
+         }) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
+  }
+
+  facebook::jsi::Object createDirectEventTypes(facebook::jsi::Runtime& rt) override {
+    auto events = ViewComponentJSIBinder::createDirectEventTypes(rt);
+    events.setProperty(rt, "topDebug", createDirectEvent(rt, "onDebug"));
+    events.setProperty(rt, "topVisibleFileChange", createDirectEvent(rt, "onVisibleFileChange"));
+    events.setProperty(rt, "topToggleFile", createDirectEvent(rt, "onToggleFile"));
+    events.setProperty(rt, "topToggleViewedFile", createDirectEvent(rt, "onToggleViewedFile"));
+    events.setProperty(rt, "topPressLine", createDirectEvent(rt, "onPressLine"));
+    events.setProperty(rt, "topToggleComment", createDirectEvent(rt, "onToggleComment"));
+    events.setProperty(rt, "topPressNotice", createDirectEvent(rt, "onPressNotice"));
+    events.setProperty(rt, "topPullToRefresh", createDirectEvent(rt, "onPullToRefresh"));
+    return events;
+  }
+};
+
+class T3SurfaceEvents final : public rnoh::EventEmitRequestHandler {
+ public:
+  void handleEvent(Context const& event) override {
+    if (!event.shadowViewRegistry || !event.payload) return;
+    const auto name = event.shadowViewRegistry->getComponentName(event.tag);
+    if (name != kT3TerminalSurfaceName && name != kT3ReviewDiffSurfaceName) return;
+    const auto emitter = event.shadowViewRegistry->getEventEmitter<MenuViewEventEmitter>(event.tag);
+    if (!emitter) return;
+    const auto payload = ArkJS(event.env).getDynamic(event.payload);
+    emitter->emitDynamic(event.eventName, payload);
   }
 };
 
@@ -283,7 +386,9 @@ class OriginalPassthroughComponentInstanceFactoryDelegate final : public rnoh::C
         ctx.componentName == kExpoBlurViewName ||
         ctx.componentName == kExpoGlassViewName ||
         ctx.componentName == kExpoGlassContainerName ||
-        ctx.componentName == kMenuViewName) {
+        ctx.componentName == kMenuViewName ||
+        ctx.componentName == kT3TerminalSurfaceName ||
+        ctx.componentName == kT3ReviewDiffSurfaceName) {
       return std::make_shared<rnoh::ViewComponentInstance>(std::move(ctx));
     }
     return nullptr;
@@ -310,6 +415,8 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoGlassViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoGlassContainerShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<MenuViewShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3TerminalSurfaceShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ReviewDiffSurfaceShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ComposerEditorShadowNode>>(),
     };
   }
@@ -326,12 +433,14 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         {kExpoGlassViewName, std::make_shared<ExpoGlassEffectJSIBinder>()},
         {kExpoGlassContainerName, std::make_shared<ExpoGlassEffectJSIBinder>()},
         {kMenuViewName, std::make_shared<MenuViewJSIBinder>()},
+        {kT3TerminalSurfaceName, std::make_shared<T3TerminalSurfaceJSIBinder>()},
+        {kT3ReviewDiffSurfaceName, std::make_shared<T3ReviewDiffSurfaceJSIBinder>()},
         {kT3ComposerEditorName, std::make_shared<T3ComposerEditorJSIBinder>()},
     };
   }
 
   rnoh::EventEmitRequestHandlers createEventEmitRequestHandlers() override {
-    return {std::make_shared<T3ComposerEditorEvents>(), std::make_shared<MenuViewEvents>()};
+    return {std::make_shared<T3ComposerEditorEvents>(), std::make_shared<MenuViewEvents>(), std::make_shared<T3SurfaceEvents>()};
   }
 };
 }  // namespace
