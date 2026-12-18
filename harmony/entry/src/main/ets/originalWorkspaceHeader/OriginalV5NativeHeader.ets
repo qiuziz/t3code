@@ -38,13 +38,16 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
   if (key.includes('square.and.pencil') || label.includes('new task') || label.includes('new thread') || label.includes('new chat') || label.includes('compose')) return $r('sys.symbol.square_and_pencil');
   if (key === 'plus' || key.includes('plus') || label.includes('add')) return $r('sys.symbol.plus');
   if (key.includes('magnifyingglass') || label.includes('search') || label.includes('搜索')) return $r('sys.symbol.magnifyingglass');
+  if (key.includes('arrow.up.left.and.arrow.down.right') || label.includes('maximize')) return $r('sys.symbol.arrow_up_left_and_arrow_down_right');
+  if (key.includes('arrow.down.right.and.arrow.up.left') || label.includes('minimize')) return $r('sys.symbol.arrow_down_right_and_arrow_up_left');
   if (key.includes('sidebar.left') || key.includes('sidebar.leading') || label.includes('sidebar') || label.includes('侧边')) return $r('sys.symbol.open_sidebar');
   if (key.includes('sidebar.right') || label.includes('inspector')) return $r('sys.symbol.open_sidebar');
   if (key.includes('ellipsis') || label.includes('more')) return $r('sys.symbol.dot_grid_1x2');
   if (key.includes('xmark') || label.includes('close') || label.includes('关闭')) return $r('sys.symbol.xmark');
   if (key.includes('arrow.clockwise') || label.includes('refresh')) return $r('sys.symbol.arrow_clockwise');
   if (key.includes('checkmark') || label.includes('done')) return $r('sys.symbol.checkmark');
-  if (key.includes('line.3.horizontal') || key.includes('slider.horizontal') || label.includes('filter')) return $r('sys.symbol.line_3_horizontal');
+  if (key.includes('slider.horizontal') || label.includes('filter')) return $r('sys.symbol.slider_horizontal_2');
+  if (key.includes('line.3.horizontal')) return $r('sys.symbol.line_3_horizontal');
   if (key.includes('keyboard') || key.includes('chevron.down')) return $r('sys.symbol.chevron_down');
   if (key.includes('chevron.left') || label.includes('back')) return $r('sys.symbol.chevron_left');
   if (key.includes('chevron.right')) return $r('sys.symbol.chevron_right');
@@ -163,6 +166,7 @@ export struct OriginalV5NativeHeader {
   public requestBack!: () => void;
   public reserveBodyTop!: ReserveHeight;
   @StorageProp('t3SafeAreaTopVp') private topSafeAreaVp: number = 0;
+  @StorageProp('t3OriginalWideSplitActive') @Watch('onWideSplitChange') private wideSplitActive: boolean = false;
   @State private header: HeaderShape = new HeaderShape();
   @State private layout: HeaderPlan = { left: 0, middle: 0, right: 0, margin: 0, back: 0 };
   private localWidth: number = 0;
@@ -185,6 +189,10 @@ export struct OriginalV5NativeHeader {
     this.timer = -1;
     for (const off of this.subscriptions.values()) off();
     this.subscriptions.clear();
+  }
+
+  private onWideSplitChange(): void {
+    this.schedule(true);
   }
 
   private schedule(keepRetry: boolean): void {
@@ -317,6 +325,37 @@ export struct OriginalV5NativeHeader {
           case 'subtitle': if (shape.customSubtitle === undefined) shape.customSubtitle = slot; break;
         }
       }
+      // Deduplicate compose buttons when both leading/trailing or multiple trailing items declare square.and.pencil.
+      const isComposeSlot = (s: HeaderSlot): boolean => {
+        if (s.mode !== 'button') return false;
+        const k = s.iconName.toLowerCase();
+        const t = s.title.toLowerCase();
+        return k.includes('square.and.pencil') || t.includes('new task') || t.includes('new thread') || t.includes('new chat') || t.includes('compose');
+      };
+      const trailingHasCompose = shape.trailing.some((s: HeaderSlot): boolean => isComposeSlot(s));
+      if (trailingHasCompose) {
+        shape.leading = shape.leading.filter((s: HeaderSlot): boolean => !isComposeSlot(s));
+        let seenTrailingCompose = false;
+        const dedupedTrailing: HeaderSlot[] = [];
+        for (let i = shape.trailing.length - 1; i >= 0; i--) {
+          const item = shape.trailing[i];
+          if (isComposeSlot(item)) {
+            if (seenTrailingCompose) continue;
+            seenTrailingCompose = true;
+          }
+          dedupedTrailing.unshift(item);
+        }
+        shape.trailing = dedupedTrailing;
+      }
+      // In widefold split mode, Settings lives in the floating vertical tab rail on the right;
+      // drop the redundant gearshape button from the left sidebar header.
+      const isWideSplit = this.wideSplitActive;
+      if (isWideSplit) {
+        const isGearSlot = (s: HeaderSlot): boolean =>
+          s.mode === 'button' && (s.iconName.toLowerCase().includes('gear') || s.title.toLowerCase().includes('setting'));
+        shape.leading = shape.leading.filter((s: HeaderSlot): boolean => !isGearSlot(s));
+        shape.trailing = shape.trailing.filter((s: HeaderSlot): boolean => !isGearSlot(s));
+      }
     }
     for (const tag of this.subscriptions.keys()) {
       if (!used.has(tag)) {
@@ -397,15 +436,15 @@ export struct OriginalV5NativeHeader {
   }
 
   private headerPillBg(): string {
-    return this.isDarkHeader() ? '#EB202124' : '#F5FFFFFF';
+    return this.isDarkHeader() ? '#75222428' : '#85FFFFFF';
   }
 
   private headerPillBorder(): string {
-    return this.isDarkHeader() ? '#24FFFFFF' : '#14000000';
+    return this.isDarkHeader() ? '#33FFFFFF' : '#B8FFFFFF';
   }
 
   private headerPillShadow(): string {
-    return this.isDarkHeader() ? '#38000000' : '#12000000';
+    return this.isDarkHeader() ? '#45000000' : '#18000000';
   }
 
   @Builder
@@ -425,11 +464,11 @@ export struct OriginalV5NativeHeader {
                     SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
                       .fontSize(20).fontColor([this.header.tint])
                   }
-                  .width(40).height(40)
+                  .width(38).height(38)
                   .backgroundColor(this.headerPillBg())
                   .backgroundBlurStyle(BlurStyle.Thin)
-                  .border({ width: 1, color: this.headerPillBorder() })
-                  .shadow({ radius: 10, color: this.headerPillShadow(), offsetX: 0, offsetY: 2 })
+                  .border({ width: 0.8, color: this.headerPillBorder() })
+                  .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
                   .enabled(!slot.disabled).accessibilityText(slot.title)
                   .onClick((): void => { this.press(slot.tag); })
                 }.width(slot.width).height(CONTROL_VP)
@@ -446,8 +485,8 @@ export struct OriginalV5NativeHeader {
                   .padding({ left: 14, right: 14 })
                   .backgroundColor(this.headerPillBg())
                   .backgroundBlurStyle(BlurStyle.Thin)
-                  .border({ width: 1, color: this.headerPillBorder() })
-                  .shadow({ radius: 10, color: this.headerPillShadow(), offsetX: 0, offsetY: 2 })
+                  .border({ width: 0.8, color: this.headerPillBorder() })
+                  .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
                   .enabled(!slot.disabled).accessibilityText(slot.title)
                   .onClick((): void => { this.press(slot.tag); })
               }
@@ -457,7 +496,7 @@ export struct OriginalV5NativeHeader {
         }.height('100%').alignItems(VerticalAlign.Center)
       }
       .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-      .width(width).height('100%').align(align).clip(false)
+      .width(width).height('100%').align(align).clip(true)
     }
   }
 
@@ -469,11 +508,11 @@ export struct OriginalV5NativeHeader {
             Button({ type: ButtonType.Circle, stateEffect: true }) {
               SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(20).fontColor([this.header.tint])
             }
-            .width(40).height(40)
+            .width(38).height(38)
             .backgroundColor(this.headerPillBg())
             .backgroundBlurStyle(BlurStyle.Thin)
-            .border({ width: 1, color: this.headerPillBorder() })
-            .shadow({ radius: 10, color: this.headerPillShadow(), offsetX: 0, offsetY: 2 })
+            .border({ width: 0.8, color: this.headerPillBorder() })
+            .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
             .accessibilityText(this.header.backLabel).onClick((): void => { this.back(); })
           }.width(this.layout.back).height(CONTROL_VP)
         }

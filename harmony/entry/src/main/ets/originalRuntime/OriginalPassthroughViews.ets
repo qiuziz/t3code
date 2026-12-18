@@ -481,7 +481,7 @@ struct OriginalSymbolView {
             .fontSize(this.symbolSize)
             .fontWeight(this.symbolWeight)
             .renderingStrategy(this.renderingStrategy)
-            .fontColor(this.symbolColors.length > 0 ? this.symbolColors : [Color.White])
+            .fontColor(this.symbolColors.length > 0 ? this.symbolColors : ['#8E8E93'])
         }
         .width('100%')
         .height('100%')
@@ -528,7 +528,7 @@ struct OriginalBlurGlassView {
   build() {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
       Stack({ alignContent: Alignment.TopStart }) {
-        this.ctx.wrappedRNChildrenBuilder.builder(this.ctx, this.tag)
+        ContentSlot(this.ctx.getContentForTag(this.tag))
       }
       .width('100%')
       .height('100%')
@@ -606,7 +606,7 @@ struct OriginalMenuView {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
       if (this.openOnLongPress) {
         Stack({ alignContent: Alignment.TopStart }) {
-          this.ctx.wrappedRNChildrenBuilder.builder(this.ctx, this.tag)
+          ContentSlot(this.ctx.getContentForTag(this.tag))
         }
         .width('100%')
         .height('100%')
@@ -620,7 +620,7 @@ struct OriginalMenuView {
         })
       } else {
         Stack({ alignContent: Alignment.TopStart }) {
-          this.ctx.wrappedRNChildrenBuilder.builder(this.ctx, this.tag)
+          ContentSlot(this.ctx.getContentForTag(this.tag))
         }
         .width('100%')
         .height('100%')
@@ -794,7 +794,7 @@ struct OriginalExpoCameraView {
           void this.triggerSystemScan();
         })
 
-        this.ctx.wrappedRNChildrenBuilder.builder(this.ctx, this.tag)
+        ContentSlot(this.ctx.getContentForTag(this.tag))
       }
       .width('100%')
       .height('100%')

@@ -67,9 +67,13 @@ export function layoutHeaderRow(width: number, leftDesired: number, rightDesired
   const centerMinimum = hasCenter ? Math.min(CONTROL_VP, inner) : 0;
   const sideBudget = Math.max(0, inner - centerMinimum);
   const total = leftDesired + rightDesired;
-  const ratio = total === 0 ? 0 : Math.min(1, sideBudget / total);
-  const left = leftDesired * ratio;
-  const right = rightDesired * ratio;
+  let left = leftDesired;
+  let right = rightDesired;
+  if (total > sideBudget) {
+    // Preserve trailing action icons (search / compose) first so compact headers never clip off the right edge.
+    right = Math.min(rightDesired, sideBudget);
+    left = Math.min(leftDesired, Math.max(0, sideBudget - right));
+  }
   return {left: left, right: right, middle: Math.max(0, inner - (left + right)), margin: margin, back: back};
 }
 

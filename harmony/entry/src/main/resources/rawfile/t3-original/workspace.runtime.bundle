@@ -36207,7 +36207,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     name: "T3 Code",
     slug: "t3code",
     scheme: "t3",
-    version: "0.2.6",
+    version: "0.2.8",
     extra: {}
   };
   var Constants = {
@@ -36229,7 +36229,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     systemFonts: [],
     sessionId: "harmony-session",
     getWebViewUserAgentAsync: async function () {
-      return "T3CodeHarmony/0.2.6";
+      return "T3CodeHarmony/0.2.8";
     }
   };
   exports.ExecutionEnvironment = {
@@ -621567,6 +621567,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   } = require(_dependencyMap[1]);
   var LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     var innerRef = React.useRef(null);
+    var listenersRef = React.useRef(new Set());
     var scrollMetricsRef = React.useRef({
       scroll: 0,
       scrollLength: 0,
@@ -621578,10 +621579,80 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       totalSize: 0,
       footerSize: 0,
       headerSize: 0,
-      listen: function () {
-        return function () {};
+      listen: function (cb) {
+        if (typeof cb === "function") listenersRef.current.add(cb);
+        return function () {
+          if (typeof cb === "function") listenersRef.current.delete(cb);
+        };
       }
     });
+    var {
+      data,
+      dataKey,
+      renderItem,
+      keyExtractor,
+      getItemType,
+      onScroll,
+      onStartReached,
+      onStartReachedThreshold,
+      onEndReached,
+      onContentSizeChange,
+      contentContainerStyle,
+      estimatedItemSize,
+      getEstimatedItemSize,
+      getFixedItemSize,
+      estimatedListSize,
+      recycleItems,
+      maintainScrollAtEnd,
+      maintainScrollAtEndThreshold,
+      maintainVisibleContentPosition,
+      alignItemsAtEnd,
+      initialScrollAtEnd,
+      waitForInitialLayout,
+      drawDistance,
+      suggestEstimatedItemSize,
+      enableAverages,
+      renderScrollComponent,
+      ScrollViewComponent,
+      applyWorkaroundForContentInsetHitTestBug,
+      anchoredEndSpace,
+      contentInsetEndAdjustment,
+      keyboardOffset,
+      freeze,
+      alwaysRender,
+      scrollsChildToFocus,
+      keyboardLiftBehavior,
+      scrollToOverflowEnabled,
+      onItemSizeChanged,
+      onLoad,
+      onReady,
+      ...rest
+    } = props;
+    var safeData = Array.isArray(data) ? data : [];
+    var startReachedFiredRef = React.useRef(false);
+    var prevFirstKeyRef = React.useRef(null);
+    var prevDataLenRef = React.useRef(safeData.length);
+    var prevContentHeightRef = React.useRef(0);
+    var resolveKey = React.useCallback(function (item, index) {
+      if (typeof keyExtractor === "function") {
+        try {
+          return String(keyExtractor(item, index));
+        } catch {}
+      }
+      return String(index);
+    }, [keyExtractor]);
+
+    // Reset start-reached guard when list grows (older history page prepended)
+    var firstKey = safeData.length > 0 ? resolveKey(safeData[0], 0) : null;
+    var prependedRef = React.useRef(false);
+    if (safeData.length > prevDataLenRef.current && prevFirstKeyRef.current !== null && firstKey !== prevFirstKeyRef.current) {
+      prependedRef.current = true;
+      startReachedFiredRef.current = false;
+    } else if (safeData.length !== prevDataLenRef.current) {
+      startReachedFiredRef.current = false;
+    }
+    prevFirstKeyRef.current = firstKey;
+    prevDataLenRef.current = safeData.length;
     React.useImperativeHandle(ref, function () {
       return {
         scrollToIndex: function (params) {
@@ -621623,45 +621694,6 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
         }
       };
     }, []);
-    var {
-      data,
-      dataKey,
-      renderItem,
-      keyExtractor,
-      getItemType,
-      onScroll,
-      onStartReached,
-      onEndReached,
-      estimatedItemSize,
-      getEstimatedItemSize,
-      getFixedItemSize,
-      estimatedListSize,
-      recycleItems,
-      maintainScrollAtEnd,
-      maintainScrollAtEndThreshold,
-      maintainVisibleContentPosition,
-      alignItemsAtEnd,
-      initialScrollAtEnd,
-      waitForInitialLayout,
-      drawDistance,
-      suggestEstimatedItemSize,
-      enableAverages,
-      renderScrollComponent,
-      ScrollViewComponent,
-      applyWorkaroundForContentInsetHitTestBug,
-      anchoredEndSpace,
-      contentInsetEndAdjustment,
-      keyboardOffset,
-      freeze,
-      alwaysRender,
-      scrollsChildToFocus,
-      keyboardLiftBehavior,
-      scrollToOverflowEnabled,
-      onItemSizeChanged,
-      onLoad,
-      onReady,
-      ...rest
-    } = props;
     var loadedKeyRef = React.useRef(null);
     var readyKeyRef = React.useRef(null);
     var onLoadRef = React.useRef(onLoad);
@@ -621669,7 +621701,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     onLoadRef.current = onLoad;
     onReadyRef.current = onReady;
     var currentKey = dataKey !== undefined && dataKey !== null ? String(dataKey) : "__default__";
-    var hasData = Array.isArray(data) && data.length > 0;
+    var hasData = safeData.length > 0;
     React.useEffect(function () {
       var token = currentKey + ":" + (hasData ? "1" : "0");
       if (loadedKeyRef.current !== token && typeof onLoadRef.current === "function") {
@@ -621687,6 +621719,13 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
         } catch {}
       }
     }, [currentKey, hasData]);
+    var notifyListeners = React.useCallback(function () {
+      listenersRef.current.forEach(function (cb_0) {
+        try {
+          cb_0(scrollMetricsRef.current);
+        } catch {}
+      });
+    }, []);
     var wrappedRenderItem = React.useCallback(function (info) {
       if (typeof renderItem !== "function") return null;
       var itemType = typeof getItemType === "function" ? getItemType(info.item, info.index) : undefined;
@@ -621705,28 +621744,92 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
           var h = ne.layoutMeasurement.height || 0;
           var ch = ne.contentSize.height || 0;
           var dist = Math.max(0, ch - (y + h));
+          var endThresholdRatio = typeof maintainScrollAtEndThreshold === "number" ? maintainScrollAtEndThreshold : 0.1;
+          var endThresholdPx = Math.max(24, h * endThresholdRatio);
+          var startThresholdRatio = typeof onStartReachedThreshold === "number" ? onStartReachedThreshold : 0.2;
+          var startThresholdPx = Math.max(32, h * startThresholdRatio);
+          var isAtEnd = y + h >= ch - endThresholdPx;
+          var isAtStart = y <= 4;
           scrollMetricsRef.current = {
             ...scrollMetricsRef.current,
             scroll: y,
             scrollLength: h,
             contentLength: ch,
             distanceFromEnd: dist,
-            isAtStart: y <= 4,
-            isAtEnd: dist <= 24
+            totalSize: ch,
+            isAtStart: isAtStart,
+            isAtEnd: isAtEnd,
+            isFollowingEnd: isAtEnd
           };
+          notifyListeners();
+          if (typeof onStartReached === "function" && ch > h) {
+            if (y <= startThresholdPx) {
+              if (!startReachedFiredRef.current) {
+                startReachedFiredRef.current = true;
+                try {
+                  onStartReached({
+                    distanceFromStart: Math.max(0, y)
+                  });
+                } catch {}
+              }
+            } else if (y > startThresholdPx * 1.5) {
+              startReachedFiredRef.current = false;
+            }
+          }
         }
       } catch {}
       if (typeof onScroll === "function") onScroll(e);
-    }, [onScroll]);
+    }, [onScroll, onStartReached, onStartReachedThreshold, maintainScrollAtEndThreshold, notifyListeners]);
+    var wrappedOnContentSizeChange = React.useCallback(function (w, ch_0) {
+      var prevCh = prevContentHeightRef.current;
+      prevContentHeightRef.current = ch_0;
+      var metrics = scrollMetricsRef.current;
+      scrollMetricsRef.current = {
+        ...metrics,
+        contentLength: ch_0,
+        totalSize: ch_0
+      };
+      notifyListeners();
+      if (maintainVisibleContentPosition && prependedRef.current && prevCh > 0 && ch_0 > prevCh) {
+        prependedRef.current = false;
+        var delta = ch_0 - prevCh;
+        var targetOffset = Math.max(0, (metrics.scroll || 0) + delta);
+        try {
+          innerRef.current && innerRef.current.scrollToOffset({
+            offset: targetOffset,
+            animated: false
+          });
+        } catch {}
+      } else if (maintainScrollAtEnd && metrics.isAtEnd && ch_0 > prevCh) {
+        try {
+          innerRef.current && innerRef.current.scrollToEnd({
+            animated: false
+          });
+        } catch {}
+      }
+      if (typeof onContentSizeChange === "function") {
+        onContentSizeChange(w, ch_0);
+      }
+    }, [maintainVisibleContentPosition, maintainScrollAtEnd, onContentSizeChange, notifyListeners]);
+    var resolvedMaintainVisibleContentPosition = maintainVisibleContentPosition === true ? {
+      minIndexForVisible: 0
+    } : maintainVisibleContentPosition && typeof maintainVisibleContentPosition === "object" ? maintainVisibleContentPosition : undefined;
+    var resolvedContentContainerStyle = alignItemsAtEnd ? [{
+      flexGrow: 1,
+      justifyContent: "flex-end"
+    }, contentContainerStyle] : contentContainerStyle;
     return React.createElement(FlatList, {
       ...rest,
       ref: innerRef,
-      data: Array.isArray(data) ? data : [],
+      data: safeData,
       renderItem: wrappedRenderItem,
-      keyExtractor: keyExtractor || function (_item, index) {
-        return String(index);
+      keyExtractor: keyExtractor || function (_item, index_0) {
+        return String(index_0);
       },
+      contentContainerStyle: resolvedContentContainerStyle,
+      maintainVisibleContentPosition: resolvedMaintainVisibleContentPosition,
       onScroll: wrappedOnScroll,
+      onContentSizeChange: wrappedOnContentSizeChange,
       onEndReached: onEndReached,
       scrollEventThrottle: rest.scrollEventThrottle || 16,
       removeClippedSubviews: false

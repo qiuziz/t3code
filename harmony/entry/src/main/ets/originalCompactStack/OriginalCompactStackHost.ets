@@ -56,19 +56,32 @@ struct CompactStackDestination {
   private shown: boolean = false;
   private lastBackAt: number = -1000;
 
+  private isHeaderInteractive(): boolean {
+    const screen = liveScreen(this.ctx, this.owner, this.destination.identity);
+    return this.isTop() && screen?.rawProps.activityMode === 'attached';
+  }
+
   private canDispatchBack(): boolean {
     const screen = liveScreen(this.ctx, this.owner, this.destination.identity);
     return this.shown && this.isTop() && screen?.rawProps.activityMode === 'attached';
   }
 
   private forwardOriginalBack(): void {
-    if (!this.canDispatchBack()) return;
+    if (!this.isHeaderInteractive()) return;
     const now = Date.now();
     const elapsed = now - this.lastBackAt;
     if (elapsed >= 0 && elapsed < 200) return;
     this.lastBackAt = now;
-    // Route/history/route removal prevention remains in React Navigation.
-    // Do not mix RN BackHandler with a native pop or dismissal event.
+    const screen = liveScreen(this.ctx, this.owner, this.destination.identity);
+    if (this.routeDepth() > 1 && screen !== undefined) {
+      // V5 iOS stack listens to RNSStackScreen dismiss / nativeDismissPrevented rather than hardwareBackPress.
+      if (screen.rawProps.preventNativeDismiss === true) {
+        this.getEmitter()?.emit('nativeDismissPrevented', new CompactLifecyclePayload());
+      } else {
+        this.getEmitter()?.emit('dismiss', new CompactDismissPayload(true));
+      }
+      return;
+    }
     this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', new CompactLifecyclePayload());
   }
 
@@ -120,7 +133,7 @@ struct CompactStackDestination {
         OriginalV5NativeHeader({
           ctx: this.ctx, owner: this.owner, screenTag: this.destination.identity.tag,
           screenKey: this.destination.identity.screenKey,
-          isCurrent: (): boolean => this.canDispatchBack(),
+          isCurrent: (): boolean => this.isHeaderInteractive(),
           nativeDepth: this.routeDepth,
           requestBack: (): void => { this.forwardOriginalBack(); },
           reserveBodyTop: (height: number): void => { this.updateHeaderHeight(height); },

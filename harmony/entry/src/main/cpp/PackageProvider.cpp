@@ -619,18 +619,16 @@ class T3ComposerEditorEvents final : public rnoh::EventEmitRequestHandler {
 class OriginalPassthroughComponentInstanceFactoryDelegate final : public rnoh::ComponentInstanceFactoryDelegate {
  public:
   rnoh::ComponentInstance::Shared create(rnoh::ComponentInstance::Context ctx) override {
+    // Only pure passthrough container views use C++ ViewComponentInstance.
+    // ArkTS-rendered native views (SymbolModule, ExpoBlurView, ExpoGlassView,
+    // MenuView, T3TerminalSurface, ExpoCamera, T3ComposerEditor) intentionally
+    // return nullptr so RNOH C-API dispatches them to ArkTS custom builders.
     if (ctx.componentName == kT3KeyboardCommandsName ||
         ctx.componentName == kRNCSafeAreaViewName ||
         ctx.componentName == kPresentationSourceName ||
         ctx.componentName == kExpoPasteInputName ||
-        ctx.componentName == kSymbolModuleName ||
-        ctx.componentName == kExpoBlurViewName ||
-        ctx.componentName == kExpoGlassViewName ||
         ctx.componentName == kExpoGlassContainerName ||
-        ctx.componentName == kMenuViewName ||
-        ctx.componentName == kT3TerminalSurfaceName ||
-        ctx.componentName == kT3ReviewDiffSurfaceName ||
-        ctx.componentName == kExpoCameraViewName) {
+        ctx.componentName == kT3ReviewDiffSurfaceName) {
       return std::make_shared<rnoh::ViewComponentInstance>(std::move(ctx));
     }
     return nullptr;
