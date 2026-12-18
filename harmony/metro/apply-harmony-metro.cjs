@@ -44,6 +44,7 @@ const MOBILE_SRC_SHIMS = new Map([
   [path.join(mobileRoot, "src/state/shell.ts"), path.join(shimsDir, "stateShell.js")],
   [path.join(mobileRoot, "src/state/query.ts"), path.join(shimsDir, "stateQuery.js")],
   [path.join(mobileRoot, "src/features/voice-input/voiceGrantStorage.ts"), path.join(shimsDir, "voiceGrantStorage.js")],
+  [path.join(mobileRoot, "src/features/settings/components/SettingsSection.tsx"), path.join(shimsDir, "settingsSection.js")],
 ]);
 
 function stripExt(p) {
