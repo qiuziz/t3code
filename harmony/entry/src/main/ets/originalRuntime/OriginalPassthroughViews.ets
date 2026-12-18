@@ -5,9 +5,65 @@ import {
   RNOHPackage,
   RNViewBase,
 } from '@rnoh/react-native-openharmony';
+import { resolveSfSymbolResource } from './OriginalSymbolMap';
 
 const RNS_SCREEN_CONTENT_WRAPPER_NAME: string = 'RNSScreenContentWrapper';
 const T3_COMPOSER_EDITOR_NAME: string = 'ViewManagerAdapter_T3ComposerEditor';
+const SYMBOL_MODULE_NAME: string = 'ViewManagerAdapter_SymbolModule';
+
+interface SymbolRawProps {
+  name?: string;
+  tint?: number | string;
+  tintColor?: number | string;
+  colors?: Array<number | string>;
+  size?: number;
+  weight?: string;
+  type?: string;
+}
+
+function parseRnColorToHex(value: number | string | undefined): string {
+  if (typeof value === 'string' && value.length > 0) {
+    return value;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const u32: number = (value >>> 0);
+    const hex: string = u32.toString(16).padStart(8, '0');
+    return '#' + hex;
+  }
+  return '';
+}
+
+function mapSymbolFontWeight(weight: string | undefined): FontWeight {
+  switch (weight) {
+    case 'ultraLight':
+    case 'thin':
+      return FontWeight.Lighter;
+    case 'light':
+      return FontWeight.Lighter;
+    case 'medium':
+      return FontWeight.Medium;
+    case 'semibold':
+    case 'bold':
+      return FontWeight.Bold;
+    case 'heavy':
+    case 'black':
+      return FontWeight.Bolder;
+    default:
+      return FontWeight.Regular;
+  }
+}
+
+function mapSymbolRenderingStrategy(type: string | undefined): SymbolRenderingStrategy {
+  switch (type) {
+    case 'hierarchical':
+      return SymbolRenderingStrategy.MULTIPLE_OPACITY;
+    case 'palette':
+    case 'multicolor':
+      return SymbolRenderingStrategy.MULTIPLE_COLOR;
+    default:
+      return SymbolRenderingStrategy.SINGLE;
+  }
+}
 
 interface ComposerRawProps {
   controlledDocumentJson?: string;
@@ -218,12 +274,91 @@ struct OriginalComposerEditorView {
   }
 }
 
+@Component
+struct OriginalSymbolView {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  @State private descriptor: Descriptor = {} as Descriptor;
+  @State private symbolName: string = '';
+  @State private symbolSize: number = 20;
+  @State private symbolColors: Array<ResourceColor> = [];
+  @State private symbolWeight: FontWeight = FontWeight.Regular;
+  @State private renderingStrategy: SymbolRenderingStrategy = SymbolRenderingStrategy.SINGLE;
+  private unregisterDescriptorChangesListener?: () => void = undefined;
+
+  private applyDescriptor(desc: Descriptor): void {
+    this.descriptor = desc;
+    const raw = (desc.rawProps ?? {}) as SymbolRawProps;
+    this.symbolName = typeof raw.name === 'string' ? raw.name : '';
+    const layoutW: number = desc.layoutMetrics?.frame?.size?.width ?? 0;
+    const layoutH: number = desc.layoutMetrics?.frame?.size?.height ?? 0;
+    const minLayout: number = (layoutW > 0 && layoutH > 0) ? Math.min(layoutW, layoutH) : 0;
+    if (typeof raw.size === 'number' && raw.size > 0) {
+      this.symbolSize = raw.size;
+    } else if (minLayout > 0) {
+      this.symbolSize = minLayout;
+    } else {
+      this.symbolSize = 20;
+    }
+    const resolvedColors: Array<ResourceColor> = [];
+    if (Array.isArray(raw.colors) && raw.colors.length > 0) {
+      for (let i = 0; i < raw.colors.length; i++) {
+        const hex: string = parseRnColorToHex(raw.colors[i]);
+        if (hex.length > 0) {
+          resolvedColors.push(hex);
+        }
+      }
+    }
+    if (resolvedColors.length === 0) {
+      const tintHex: string = parseRnColorToHex(raw.tint !== undefined ? raw.tint : raw.tintColor);
+      if (tintHex.length > 0) {
+        resolvedColors.push(tintHex);
+      }
+    }
+    this.symbolColors = resolvedColors;
+    this.symbolWeight = mapSymbolFontWeight(raw.weight);
+    this.renderingStrategy = mapSymbolRenderingStrategy(raw.type);
+  }
+
+  aboutToAppear(): void {
+    this.applyDescriptor(this.ctx.descriptorRegistry.getDescriptor<Descriptor>(this.tag));
+    this.unregisterDescriptorChangesListener = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(
+      this.tag,
+      (newDescriptor) => {
+        this.applyDescriptor(newDescriptor as Descriptor);
+      }
+    );
+  }
+
+  aboutToDisappear(): void {
+    this.unregisterDescriptorChangesListener?.();
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      if (this.symbolName.length > 0) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph(resolveSfSymbolResource(this.symbolName))
+            .fontSize(this.symbolSize)
+            .fontWeight(this.symbolWeight)
+            .renderingStrategy(this.renderingStrategy)
+            .fontColor(this.symbolColors.length > 0 ? this.symbolColors : [Color.White])
+        }
+        .width('100%')
+        .height('100%')
+      }
+    }
+  }
+}
+
 @Builder
 function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
   if (ctx.componentName === RNS_SCREEN_CONTENT_WRAPPER_NAME) {
     OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === T3_COMPOSER_EDITOR_NAME) {
     OriginalComposerEditorView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === SYMBOL_MODULE_NAME) {
+    OriginalSymbolView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
 }
 
@@ -232,6 +367,7 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
     const map: Map<string, WrappedBuilder<[ComponentBuilderContext]>> = new Map();
     map.set(RNS_SCREEN_CONTENT_WRAPPER_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(T3_COMPOSER_EDITOR_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(SYMBOL_MODULE_NAME, wrapBuilder(buildOriginalPassthroughView));
     return map;
   }
 }

@@ -20,6 +20,7 @@ constexpr char kRNCSafeAreaViewName[] = "RNCSafeAreaView";
 constexpr char kPresentationSourceName[] = "ViewManagerAdapter_T3NativeControls_PresentationSource";
 constexpr char kExpoPasteInputName[] = "ViewManagerAdapter_ExpoPasteInput";
 constexpr char kT3ComposerEditorName[] = "ViewManagerAdapter_T3ComposerEditor";
+constexpr char kSymbolModuleName[] = "ViewManagerAdapter_SymbolModule";
 
 using T3KeyboardCommandsBase = facebook::react::ConcreteViewShadowNode<kT3KeyboardCommandsName, facebook::react::ViewProps>;
 class T3KeyboardCommandsShadowNode final : public T3KeyboardCommandsBase {
@@ -78,6 +79,7 @@ class RNSScreenContentWrapperDescriptor final : public facebook::react::Concrete
 using RNCSafeAreaViewShadowNode = facebook::react::ConcreteViewShadowNode<kRNCSafeAreaViewName, facebook::react::ViewProps>;
 using PresentationSourceShadowNode = facebook::react::ConcreteViewShadowNode<kPresentationSourceName, facebook::react::ViewProps>;
 using ExpoPasteInputShadowNode = facebook::react::ConcreteViewShadowNode<kExpoPasteInputName, facebook::react::ViewProps>;
+using SymbolModuleShadowNode = facebook::react::ConcreteViewShadowNode<kSymbolModuleName, facebook::react::ViewProps>;
 
 class T3ComposerEditorEventEmitter final : public facebook::react::ViewEventEmitter {
  public:
@@ -101,6 +103,17 @@ class PresentationSourceJSIBinder final : public rnoh::ViewComponentJSIBinder {
     obj.setProperty(rt, "identifier", true);
     obj.setProperty(rt, "collapsableChildren", true);
     return obj;
+  }
+};
+
+class SymbolModuleJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {"name", "tint", "colors", "size", "weight", "scale", "type", "resizeMode", "animated", "tintColor", "animationSpec"}) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
   }
 };
 
@@ -184,7 +197,8 @@ class OriginalPassthroughComponentInstanceFactoryDelegate final : public rnoh::C
     if (ctx.componentName == kT3KeyboardCommandsName ||
         ctx.componentName == kRNCSafeAreaViewName ||
         ctx.componentName == kPresentationSourceName ||
-        ctx.componentName == kExpoPasteInputName) {
+        ctx.componentName == kExpoPasteInputName ||
+        ctx.componentName == kSymbolModuleName) {
       return std::make_shared<rnoh::ViewComponentInstance>(std::move(ctx));
     }
     return nullptr;
@@ -206,6 +220,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<RNCSafeAreaViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<PresentationSourceShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoPasteInputShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<SymbolModuleShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ComposerEditorShadowNode>>(),
     };
   }
@@ -217,6 +232,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         {kRNCSafeAreaViewName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
         {kPresentationSourceName, std::make_shared<PresentationSourceJSIBinder>()},
         {kExpoPasteInputName, std::make_shared<ExpoPasteInputJSIBinder>()},
+        {kSymbolModuleName, std::make_shared<SymbolModuleJSIBinder>()},
         {kT3ComposerEditorName, std::make_shared<T3ComposerEditorJSIBinder>()},
     };
   }

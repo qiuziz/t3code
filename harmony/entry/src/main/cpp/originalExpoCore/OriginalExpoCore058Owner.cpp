@@ -40,6 +40,14 @@ jsi::Object makeExpoViewConfig(
 
 jsi::Value resolveNativeExpoViewConfig(
     jsi::Runtime& rt, const std::string& moduleName, const std::string& viewName) {
+  if (moduleName == "SymbolModule" &&
+      (viewName.empty() || viewName == "SymbolModule" || viewName == "SymbolView" || viewName == "SymbolModuleView")) {
+    return makeExpoViewConfig(
+        rt,
+        {"name", "tint", "colors", "size", "weight", "scale", "type", "resizeMode", "animated", "tintColor",
+         "animationSpec"},
+        {});
+  }
   if (moduleName == "T3NativeControls" && viewName == "PresentationSource") {
     return makeExpoViewConfig(
         rt,
