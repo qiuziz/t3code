@@ -28,6 +28,7 @@ constexpr char kSymbolModuleName[] = "ViewManagerAdapter_SymbolModule";
 constexpr char kExpoBlurViewName[] = "ViewManagerAdapter_ExpoBlur_ExpoBlurView";
 constexpr char kExpoGlassViewName[] = "ViewManagerAdapter_ExpoGlassEffect_GlassView";
 constexpr char kExpoGlassContainerName[] = "ViewManagerAdapter_ExpoGlassEffect_GlassContainer";
+constexpr char kMenuViewName[] = "MenuView";
 
 using T3KeyboardCommandsBase = facebook::react::ConcreteViewShadowNode<kT3KeyboardCommandsName, facebook::react::ViewProps>;
 class T3KeyboardCommandsShadowNode final : public T3KeyboardCommandsBase {
@@ -90,6 +91,21 @@ using SymbolModuleShadowNode = facebook::react::ConcreteViewShadowNode<kSymbolMo
 using ExpoBlurViewShadowNode = facebook::react::ConcreteViewShadowNode<kExpoBlurViewName, facebook::react::ViewProps>;
 using ExpoGlassViewShadowNode = facebook::react::ConcreteViewShadowNode<kExpoGlassViewName, facebook::react::ViewProps>;
 using ExpoGlassContainerShadowNode = facebook::react::ConcreteViewShadowNode<kExpoGlassContainerName, facebook::react::ViewProps>;
+
+class MenuViewEventEmitter final : public facebook::react::ViewEventEmitter {
+ public:
+  using ViewEventEmitter::ViewEventEmitter;
+  void emitDynamic(const std::string& type, const folly::dynamic& payload) const {
+    dispatchEvent(type, [payload](facebook::jsi::Runtime& rt) {
+      return facebook::jsi::valueFromDynamic(rt, payload);
+    });
+  }
+};
+
+using MenuViewShadowNode = facebook::react::ConcreteViewShadowNode<
+    kMenuViewName,
+    facebook::react::ViewProps,
+    MenuViewEventEmitter>;
 
 class T3ComposerEditorEventEmitter final : public facebook::react::ViewEventEmitter {
  public:
@@ -298,6 +314,43 @@ class ExpoBlurViewJSIBinder final : public rnoh::ViewComponentJSIBinder {
   }
 };
 
+class MenuViewJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {"actions", "actionsHash", "title", "themeVariant", "shouldOpenOnLongPress", "hitSlop"}) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
+  }
+
+  facebook::jsi::Object createDirectEventTypes(facebook::jsi::Runtime& rt) override {
+    auto events = ViewComponentJSIBinder::createDirectEventTypes(rt);
+    events.setProperty(rt, "topPressAction", createDirectEvent(rt, "onPressAction"));
+    events.setProperty(rt, "topOpenMenu", createDirectEvent(rt, "onOpenMenu"));
+    events.setProperty(rt, "topCloseMenu", createDirectEvent(rt, "onCloseMenu"));
+    events.setProperty(rt, "topMenuInteractionStart", createDirectEvent(rt, "onMenuInteractionStart"));
+    return events;
+  }
+};
+
+class MenuViewEvents final : public rnoh::EventEmitRequestHandler {
+ public:
+  void handleEvent(Context const& event) override {
+    if (!event.shadowViewRegistry || !event.payload) return;
+    if (event.shadowViewRegistry->getComponentName(event.tag) != kMenuViewName) return;
+    const auto emitter = event.shadowViewRegistry->getEventEmitter<MenuViewEventEmitter>(event.tag);
+    if (!emitter) return;
+    const auto payload = ArkJS(event.env).getDynamic(event.payload);
+    if (event.eventName == "pressAction" ||
+        event.eventName == "openMenu" ||
+        event.eventName == "closeMenu" ||
+        event.eventName == "menuInteractionStart") {
+      emitter->emitDynamic(event.eventName, payload);
+    }
+  }
+};
+
 class ExpoGlassEffectJSIBinder final : public rnoh::ViewComponentJSIBinder {
  protected:
   facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
@@ -407,7 +460,8 @@ class OriginalPassthroughComponentInstanceFactoryDelegate final : public rnoh::C
         ctx.componentName == kSymbolModuleName ||
         ctx.componentName == kExpoBlurViewName ||
         ctx.componentName == kExpoGlassViewName ||
-        ctx.componentName == kExpoGlassContainerName) {
+        ctx.componentName == kExpoGlassContainerName ||
+        ctx.componentName == kMenuViewName) {
       return std::make_shared<rnoh::ViewComponentInstance>(std::move(ctx));
     }
     return nullptr;
@@ -433,6 +487,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoBlurViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoGlassViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoGlassContainerShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<MenuViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ComposerEditorShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<EnrichedMarkdownShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<EnrichedMarkdownTextShadowNode>>(),
@@ -450,6 +505,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         {kExpoBlurViewName, std::make_shared<ExpoBlurViewJSIBinder>()},
         {kExpoGlassViewName, std::make_shared<ExpoGlassEffectJSIBinder>()},
         {kExpoGlassContainerName, std::make_shared<ExpoGlassEffectJSIBinder>()},
+        {kMenuViewName, std::make_shared<MenuViewJSIBinder>()},
         {kT3ComposerEditorName, std::make_shared<T3ComposerEditorJSIBinder>()},
         {kEnrichedMarkdownName, std::make_shared<EnrichedMarkdownJSIBinder>()},
         {kEnrichedMarkdownTextName, std::make_shared<EnrichedMarkdownJSIBinder>()},
@@ -457,7 +513,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
   }
 
   rnoh::EventEmitRequestHandlers createEventEmitRequestHandlers() override {
-    return {std::make_shared<T3ComposerEditorEvents>()};
+    return {std::make_shared<T3ComposerEditorEvents>(), std::make_shared<MenuViewEvents>()};
   }
 };
 }  // namespace
