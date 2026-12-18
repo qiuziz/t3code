@@ -25,6 +25,9 @@ constexpr char kT3ComposerEditorName[] = "ViewManagerAdapter_T3ComposerEditor";
 constexpr char kEnrichedMarkdownName[] = "EnrichedMarkdown";
 constexpr char kEnrichedMarkdownTextName[] = "EnrichedMarkdownText";
 constexpr char kSymbolModuleName[] = "ViewManagerAdapter_SymbolModule";
+constexpr char kExpoBlurViewName[] = "ViewManagerAdapter_ExpoBlur_ExpoBlurView";
+constexpr char kExpoGlassViewName[] = "ViewManagerAdapter_ExpoGlassEffect_GlassView";
+constexpr char kExpoGlassContainerName[] = "ViewManagerAdapter_ExpoGlassEffect_GlassContainer";
 
 using T3KeyboardCommandsBase = facebook::react::ConcreteViewShadowNode<kT3KeyboardCommandsName, facebook::react::ViewProps>;
 class T3KeyboardCommandsShadowNode final : public T3KeyboardCommandsBase {
@@ -84,6 +87,9 @@ using RNCSafeAreaViewShadowNode = facebook::react::ConcreteViewShadowNode<kRNCSa
 using PresentationSourceShadowNode = facebook::react::ConcreteViewShadowNode<kPresentationSourceName, facebook::react::ViewProps>;
 using ExpoPasteInputShadowNode = facebook::react::ConcreteViewShadowNode<kExpoPasteInputName, facebook::react::ViewProps>;
 using SymbolModuleShadowNode = facebook::react::ConcreteViewShadowNode<kSymbolModuleName, facebook::react::ViewProps>;
+using ExpoBlurViewShadowNode = facebook::react::ConcreteViewShadowNode<kExpoBlurViewName, facebook::react::ViewProps>;
+using ExpoGlassViewShadowNode = facebook::react::ConcreteViewShadowNode<kExpoGlassViewName, facebook::react::ViewProps>;
+using ExpoGlassContainerShadowNode = facebook::react::ConcreteViewShadowNode<kExpoGlassContainerName, facebook::react::ViewProps>;
 
 class T3ComposerEditorEventEmitter final : public facebook::react::ViewEventEmitter {
  public:
@@ -281,6 +287,28 @@ class PresentationSourceJSIBinder final : public rnoh::ViewComponentJSIBinder {
   }
 };
 
+class ExpoBlurViewJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {"tint", "intensity", "blurReductionFactor", "experimentalBlurMethod", "blurMethod", "blurTargetId"}) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
+  }
+};
+
+class ExpoGlassEffectJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {"glassEffectStyle", "tintColor", "isInteractive", "colorScheme", "spacing"}) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
+  }
+};
+
 class SymbolModuleJSIBinder final : public rnoh::ViewComponentJSIBinder {
  protected:
   facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
@@ -376,7 +404,10 @@ class OriginalPassthroughComponentInstanceFactoryDelegate final : public rnoh::C
         ctx.componentName == kRNCSafeAreaViewName ||
         ctx.componentName == kPresentationSourceName ||
         ctx.componentName == kExpoPasteInputName ||
-        ctx.componentName == kSymbolModuleName) {
+        ctx.componentName == kSymbolModuleName ||
+        ctx.componentName == kExpoBlurViewName ||
+        ctx.componentName == kExpoGlassViewName ||
+        ctx.componentName == kExpoGlassContainerName) {
       return std::make_shared<rnoh::ViewComponentInstance>(std::move(ctx));
     }
     return nullptr;
@@ -399,6 +430,9 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<PresentationSourceShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoPasteInputShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<SymbolModuleShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoBlurViewShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoGlassViewShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoGlassContainerShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ComposerEditorShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<EnrichedMarkdownShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<EnrichedMarkdownTextShadowNode>>(),
@@ -413,6 +447,9 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         {kPresentationSourceName, std::make_shared<PresentationSourceJSIBinder>()},
         {kExpoPasteInputName, std::make_shared<ExpoPasteInputJSIBinder>()},
         {kSymbolModuleName, std::make_shared<SymbolModuleJSIBinder>()},
+        {kExpoBlurViewName, std::make_shared<ExpoBlurViewJSIBinder>()},
+        {kExpoGlassViewName, std::make_shared<ExpoGlassEffectJSIBinder>()},
+        {kExpoGlassContainerName, std::make_shared<ExpoGlassEffectJSIBinder>()},
         {kT3ComposerEditorName, std::make_shared<T3ComposerEditorJSIBinder>()},
         {kEnrichedMarkdownName, std::make_shared<EnrichedMarkdownJSIBinder>()},
         {kEnrichedMarkdownTextName, std::make_shared<EnrichedMarkdownJSIBinder>()},
