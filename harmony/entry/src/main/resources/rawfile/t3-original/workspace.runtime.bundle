@@ -36207,7 +36207,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     name: "T3 Code",
     slug: "t3code",
     scheme: "t3",
-    version: "0.2.8",
+    version: "0.2.9",
     extra: {}
   };
   var Constants = {
@@ -36229,7 +36229,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     systemFonts: [],
     sessionId: "harmony-session",
     getWebViewUserAgentAsync: async function () {
-      return "T3CodeHarmony/0.2.8";
+      return "T3CodeHarmony/0.2.9";
     }
   };
   exports.ExecutionEnvironment = {
@@ -102336,6 +102336,13 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     if (typeof proto.setSelection !== 'function') proto.setSelection = function (start, end) {
       return send(this, 'setSelection', [start, end]);
     };
+    if (typeof proto.readState !== 'function') proto.readState = function () {
+      return Promise.resolve({
+        text: '',
+        selectionStart: 0,
+        selectionEnd: 0
+      });
+    };
   }
 
   /**
@@ -102511,7 +102518,6 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
         // Assign native view functions to the component prototype, so they can be accessed from the ref.
         Object.assign(NativeComponent.prototype, nativeViewPrototype);
       }
-      installHarmonyComposerCommands(NativeComponent, moduleName);
     } catch {
       // `requireNativeModule` may throw an error when the native module cannot be found.
       // In some tests we don't mock the entire modules, but we do want to mock native views. For now,
@@ -102519,6 +102525,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       // let's just gracefully skip assigning the prototype functions.
       // See: https://github.com/expo/expo/blob/main/packages/expo-modules-core/src/__tests__/NativeViewManagerAdapter-test.native.tsx
     }
+    installHarmonyComposerCommands(NativeComponent, moduleName);
     return NativeComponent;
   }
 },902,[390,209,459,895,903,197]);
@@ -526427,7 +526434,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
       var row = value;
       var keyCount = Object.keys(row).length;
-      if (keyCount !== 5 && keyCount !== 6 || typeof row.environmentId !== "string" || !/^[A-Za-z0-9_:.~-]{1,160}$/.test(row.environmentId) || row.environmentId === "." || row.environmentId === ".." || typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation <= 0 || row.shell !== true || typeof row.thread !== "boolean" || typeof row.history !== "boolean") return null;
+      if (keyCount < 5 || keyCount > 7 || typeof row.environmentId !== "string" || !/^[A-Za-z0-9_:.~-]{1,160}$/.test(row.environmentId) || row.environmentId === "." || row.environmentId === ".." || typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation <= 0 || row.shell !== true || typeof row.thread !== "boolean" || typeof row.history !== "boolean") return null;
       var seq = typeof row.snapshotSequence === "number" && Number.isSafeInteger(row.snapshotSequence) ? row.snapshotSequence : -1;
       return {
         environmentId: _t3toolsContracts.EnvironmentId.make(row.environmentId),
@@ -556737,12 +556744,20 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       var json = native.originalShellBinding();
       if (typeof json !== "string" || !json.length || json.length > 512) return null;
       var value = JSON.parse(json);
-      if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 5 && Object.keys(value).length !== 6) return null;
+      var keyCount = value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value).length : 0;
+      if (keyCount < 5 || keyCount > 7) return null;
       var row = value;
       if (row.shell !== true || typeof row.thread !== "boolean" || typeof row.history !== "boolean" || typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation < 1 || typeof row.environmentId !== "string" || !/^[A-Za-z0-9_:.~-]{1,160}$/.test(row.environmentId) || row.environmentId === "." || row.environmentId === "..") return null;
+      var cachedLabels = typeof globalThis !== "undefined" ? globalThis.__t3HarmonyEnvironmentLabels : null;
+      var rawLabel = typeof row.label === "string" && row.label.trim().length > 0 && row.label.trim().length <= 120 ? row.label.trim() : "";
+      if (!rawLabel && cachedLabels && typeof cachedLabels.get === "function") {
+        var fromCache = cachedLabels.get(row.environmentId);
+        if (typeof fromCache === "string" && fromCache.trim().length > 0) rawLabel = fromCache.trim();
+      }
       return {
         environmentId: _t3toolsContracts.EnvironmentId.make(row.environmentId),
-        generation: row.generation
+        generation: row.generation,
+        label: rawLabel
       };
     } catch {
       return null;
@@ -556756,7 +556771,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     // process-local view key. This target must never be handed to a driver.
     var target = new _t3toolsClientRuntimeConnection.BearerConnectionTarget({
       environmentId: owner.environmentId,
-      label: owner.environmentId,
+      label: owner.label && owner.label.length > 0 ? owner.label : owner.environmentId,
       connectionId: "native-shell:" + owner.generation
     });
     var entries = new Map([[owner.environmentId, {
@@ -556875,7 +556890,9 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
           if (sequence !== -1) clear();
           return false;
         }
-        if (result.value.snapshotSequence === sequence) return true;
+        var currentSeed = registry.get(seed);
+        var currentLabel = currentSeed && currentSeed.owner && typeof currentSeed.owner.label === "string" ? currentSeed.owner.label : "";
+        if (result.value.snapshotSequence === sequence && start.label === currentLabel) return true;
         var next = project(start, result.value, ++revision);
         sequence = result.value.snapshotSequence;
         registry.set(seed, next);
@@ -557051,9 +557068,15 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       if (typeof raw !== "string" || raw.length === 0) return null;
       var parsed = JSON.parse(raw);
       if (!parsed || parsed.environmentId !== environmentId || parsed.shell !== true) return null;
+      var label = typeof parsed.label === "string" && parsed.label.trim().length > 0 ? parsed.label.trim() : "";
+      if (!label && typeof globalThis !== "undefined" && globalThis.__t3HarmonyEnvironmentLabels && typeof globalThis.__t3HarmonyEnvironmentLabels.get === "function") {
+        var cachedLabel = globalThis.__t3HarmonyEnvironmentLabels.get(environmentId);
+        if (typeof cachedLabel === "string" && cachedLabel.trim().length > 0) label = cachedLabel.trim();
+      }
       return {
         host: host,
-        generation: parsed.generation || 1
+        generation: parsed.generation || 1,
+        label: label
       };
     } catch (_err) {
       return null;
@@ -557115,6 +557138,14 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
           return callNativeRpc("server.getConfig", {}).pipe(Effect.tap(function (cfg) {
             return Effect.sync(function () {
               cachedConfig = cfg;
+              var envLabel = cfg && cfg.environment && typeof cfg.environment.label === "string" ? cfg.environment.label.trim() : "";
+              if (envLabel.length > 0 && envLabel.length <= 120) {
+                if (typeof globalThis !== "undefined") {
+                  if (!globalThis.__t3HarmonyEnvironmentLabels) globalThis.__t3HarmonyEnvironmentLabels = new Map();
+                  globalThis.__t3HarmonyEnvironmentLabels.set(environmentId, envLabel);
+                }
+                if (supervisor && supervisor.target) supervisor.target.label = envLabel;
+              }
             });
           }));
         });
@@ -557136,7 +557167,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
         var supervisor = {
           target: {
             environmentId: environmentId,
-            label: environmentId,
+            label: bound.label && bound.label.length > 0 ? bound.label : environmentId,
             connectionId: "native-rpc:" + bound.generation
           },
           session: sessionRef,
@@ -621599,8 +621630,24 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   });
   var React = require(_dependencyMap[0]);
   var {
-    FlatList
+    FlatList,
+    StyleSheet
   } = require(_dependencyMap[1]);
+  function readInsetNumber(src) {
+    if (typeof src === "number" && Number.isFinite(src) && src > 0) return src;
+    if (src && typeof src === "object") {
+      if (typeof src.get === "function") {
+        try {
+          var v = src.get();
+          if (typeof v === "number" && Number.isFinite(v) && v > 0) return v;
+        } catch {}
+      }
+      if (typeof src.value === "number" && Number.isFinite(src.value) && src.value > 0) {
+        return src.value;
+      }
+    }
+    return 0;
+  }
   var LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     var innerRef = React.useRef(null);
     var listenersRef = React.useRef(new Set());
@@ -621665,6 +621712,28 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       ...rest
     } = props;
     var safeData = Array.isArray(data) ? data : [];
+    var [reportedBottomInset, setReportedBottomInset] = React.useState(function () {
+      return readInsetNumber(contentInsetEndAdjustment);
+    });
+    var [reportedTopInset, setReportedTopInset] = React.useState(0);
+    var syncEndAdjustment = React.useCallback(function () {
+      var next = readInsetNumber(contentInsetEndAdjustment);
+      if (next > 0) {
+        setReportedBottomInset(function (prev) {
+          return Math.abs(prev - next) >= 1 ? next : prev;
+        });
+      }
+    }, [contentInsetEndAdjustment]);
+    React.useEffect(function () {
+      syncEndAdjustment();
+      if (!contentInsetEndAdjustment) return undefined;
+      var t1 = setTimeout(syncEndAdjustment, 120);
+      var t2 = setTimeout(syncEndAdjustment, 400);
+      return function () {
+        clearTimeout(t1);
+        clearTimeout(t2);
+      };
+    }, [syncEndAdjustment, safeData.length, dataKey]);
     var startReachedFiredRef = React.useRef(false);
     var prevFirstKeyRef = React.useRef(null);
     var prevDataLenRef = React.useRef(safeData.length);
@@ -621717,7 +621786,19 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
         getState: function () {
           return scrollMetricsRef.current;
         },
-        reportContentInset: function () {},
+        reportContentInset: function (inset) {
+          if (!inset || typeof inset !== "object") return;
+          if (typeof inset.bottom === "number" && Number.isFinite(inset.bottom) && inset.bottom >= 0) {
+            setReportedBottomInset(function (prev_0) {
+              return Math.abs(prev_0 - inset.bottom) >= 1 ? inset.bottom : prev_0;
+            });
+          }
+          if (typeof inset.top === "number" && Number.isFinite(inset.top) && inset.top >= 0) {
+            setReportedTopInset(function (prev_1) {
+              return Math.abs(prev_1 - inset.top) >= 1 ? inset.top : prev_1;
+            });
+          }
+        },
         scrollIndexIntoView: function (params_3) {
           try {
             innerRef.current && innerRef.current.scrollToIndex(params_3);
@@ -621850,10 +621931,27 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     var resolvedMaintainVisibleContentPosition = maintainVisibleContentPosition === true ? {
       minIndexForVisible: 0
     } : maintainVisibleContentPosition && typeof maintainVisibleContentPosition === "object" ? maintainVisibleContentPosition : undefined;
+    var propContentInset = rest && rest.contentInset && typeof rest.contentInset === "object" ? rest.contentInset : null;
+    var endAdjNow = readInsetNumber(contentInsetEndAdjustment);
+    var propBottomInset = propContentInset && typeof propContentInset.bottom === "number" && Number.isFinite(propContentInset.bottom) ? Math.max(0, propContentInset.bottom) : 0;
+    var propTopInset = propContentInset && typeof propContentInset.top === "number" && Number.isFinite(propContentInset.top) ? Math.max(0, propContentInset.top) : 0;
+    var effectiveBottomInset = Math.max(reportedBottomInset, endAdjNow, propBottomInset);
+    var effectiveTopInset = Math.max(reportedTopInset, propTopInset);
+    var flatContentStyle = contentContainerStyle ? StyleSheet.flatten(contentContainerStyle) : null;
+    var basePaddingBottom = flatContentStyle && typeof flatContentStyle.paddingBottom === "number" ? flatContentStyle.paddingBottom : 0;
+    var basePaddingTop = flatContentStyle && typeof flatContentStyle.paddingTop === "number" ? flatContentStyle.paddingTop : 0;
+    var insetStyle = effectiveBottomInset > 0 || effectiveTopInset > 0 ? {
+      ...(effectiveBottomInset > 0 ? {
+        paddingBottom: basePaddingBottom + effectiveBottomInset
+      } : null),
+      ...(effectiveTopInset > 0 ? {
+        paddingTop: basePaddingTop + effectiveTopInset
+      } : null)
+    } : null;
     var resolvedContentContainerStyle = alignItemsAtEnd ? [{
       flexGrow: 1,
       justifyContent: "flex-end"
-    }, contentContainerStyle] : contentContainerStyle;
+    }, contentContainerStyle, insetStyle] : insetStyle ? [contentContainerStyle, insetStyle] : contentContainerStyle;
     return React.createElement(FlatList, {
       ...rest,
       ref: innerRef,
@@ -834605,43 +834703,82 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   var _orig = require(_dependencyMap[2]);
   var _row = require(_dependencyMap[3]);
   exports.SettingsSidebarContext = _orig.SettingsSidebarContext;
-  function SettingsSection(props) {
-    var kids = React.Children.toArray(props.children);
-    var hasAppearance = false;
-    var hasSwitch = false;
+  function triggerSwitchToArkts() {
+    var doRestart = function () {
+      try {
+        var mod = _rn.TurboModuleRegistry.get("T3HarmonyRendererWorkspace");
+        if (mod && typeof mod.restartInArkts === "function") {
+          void mod.restartInArkts();
+        }
+      } catch (_err) {}
+    };
+    if (_rn.Alert && typeof _rn.Alert.alert === "function") {
+      _rn.Alert.alert("Switch to ArkTS", "The app will restart in ArkTS native mode.", [{
+        text: "Cancel",
+        style: "cancel"
+      }, {
+        text: "Restart",
+        style: "destructive",
+        onPress: doRestart
+      }]);
+    } else {
+      doRestart();
+    }
+  }
+  function withRowDividers(kids, isDark) {
+    if (!Array.isArray(kids) || kids.length <= 1) return kids;
+    var dividerColor = isDark ? "rgba(255, 255, 255, 0.14)" : "rgba(60, 60, 67, 0.16)";
+    var out = [];
     for (var i = 0; i < kids.length; i++) {
-      var k = kids[i];
-      if (k && k.props) {
-        if (k.props.target === "SettingsAppearance") hasAppearance = true;
-        if (k.props.label === "Switch to ArkTS and restart") hasSwitch = true;
-      }
-    }
-    if (!hasAppearance || hasSwitch) {
-      return React.createElement(_orig.SettingsSection, props);
-    }
-    var next = [];
-    for (var j = 0; j < kids.length; j++) {
-      var c = kids[j];
-      next.push(c);
-      if (c && c.props && c.props.target === "SettingsAppearance") {
-        next.push(React.createElement(_row.SettingsRow, {
-          key: "__t3_harmony_switch_arkts",
-          icon: "arrow.triangle.2.circlepath",
-          label: "Switch to ArkTS and restart",
-          onPress: function () {
-            try {
-              var mod = _rn.TurboModuleRegistry.get("T3HarmonyRendererWorkspace");
-              if (mod && typeof mod.restartInArkts === "function") {
-                void mod.restartInArkts();
-              }
-            } catch (_err) {}
+      out.push(kids[i]);
+      if (i < kids.length - 1) {
+        out.push(React.createElement(_rn.View, {
+          key: "__t3_harmony_row_sep_" + i,
+          style: {
+            height: _rn.StyleSheet.hairlineWidth || 0.5,
+            marginLeft: 52,
+            backgroundColor: dividerColor
           }
         }));
       }
     }
-    return React.createElement(_orig.SettingsSection, Object.assign({}, props, {
-      children: next
+    return out;
+  }
+  function SettingsSection(props) {
+    var sidebar = React.useContext(_orig.SettingsSidebarContext);
+    var colorScheme = _rn.Appearance && typeof _rn.Appearance.getColorScheme === "function" ? _rn.Appearance.getColorScheme() : "light";
+    var isDark = colorScheme === "dark";
+    var kids = React.Children.toArray(props.children);
+    var isBottomSection = false;
+    var hasSwitch = false;
+    for (var i = 0; i < kids.length; i++) {
+      var k = kids[i];
+      if (k && k.props) {
+        if (k.props.target === "SettingsAbout" || k.props.target === "SettingsArchive") {
+          isBottomSection = true;
+        }
+        if (k.props.label === "Switch to ArkTS and restart") {
+          hasSwitch = true;
+        }
+      }
+    }
+    var renderedChildren = sidebar ? kids : withRowDividers(kids, isDark);
+    var mainSection = React.createElement(_orig.SettingsSection, Object.assign({}, props, {
+      children: renderedChildren
     }));
+    if (!isBottomSection || hasSwitch) {
+      return mainSection;
+    }
+    var arktsSection = React.createElement(_orig.SettingsSection, {
+      key: "__t3_harmony_renderer_section",
+      title: "HarmonyOS Renderer"
+    }, React.createElement(_row.SettingsRow, {
+      key: "__t3_harmony_switch_arkts",
+      icon: "arrow.triangle.2.circlepath",
+      label: "Switch to ArkTS and restart",
+      onPress: triggerSwitchToArkts
+    }));
+    return React.createElement(React.Fragment, null, mainSection, arktsSection);
   }
   exports.SettingsSection = SettingsSection;
 },4411,[209,459,4412,4413]);
