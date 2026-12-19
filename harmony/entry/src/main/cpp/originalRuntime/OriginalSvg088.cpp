@@ -89,7 +89,7 @@ class OriginalSvgJSIBinder final : public rnoh::ViewComponentJSIBinder {
              "x1", "y1", "x2", "y2", "fx", "fy",
              "gradient", "gradientUnits", "gradientTransform",
              "name", "matrix", "opacity", "clipPath", "clipRule",
-             "content", "font", "dx", "dy", "href", "vectorEffect",
+             "content", "font", "dx", "dy", "href", "vectorEffect", "propList", "points", "responsible",
          }) {
       props.setProperty(rt, name, true);
     }

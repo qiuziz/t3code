@@ -1,5 +1,6 @@
 #include "OriginalWorkspaceHeaderPackage.h"
 #include "WorkspaceHeaderEventPolicy.h"
+#include "RNOH/ArkJS.h"
 #include "RNOH/generated/components/RNSStackHeaderConfigIOSJSIBinder.h"
 #include "RNOH/generated/components/RNSStackHeaderItemIOSJSIBinder.h"
 #include "RNOH/generated/components/RNSStackHeaderItemSpacerIOSJSIBinder.h"
@@ -27,12 +28,49 @@ using HeaderItemDescriptor = react::ConcreteComponentDescriptor<HeaderItemNode>;
 class V5HeaderEventRelay final : public EventEmitRequestHandler {
  public:
   void handleEvent(Context const& event) override {
-    if (!event.shadowViewRegistry ||
-        !isScopedV5HeaderPress(event.shadowViewRegistry->getComponentName(event.tag), event.eventName)) return;
-    const auto emitter = event.shadowViewRegistry->getEventEmitter<react::RNSStackHeaderItemIOSEventEmitter>(event.tag);
-    if (emitter) emitter->onHeaderItemPress({});
-    // No fabricated menu/title-menu callbacks. Actual custom React children
-    // keep their own event handlers; ArkTS never emits this on their behalf.
+    if (!event.shadowViewRegistry) return;
+    const auto componentName = event.shadowViewRegistry->getComponentName(event.tag);
+    if (isScopedV5HeaderPress(componentName, event.eventName)) {
+      const auto emitter = event.shadowViewRegistry->getEventEmitter<react::RNSStackHeaderItemIOSEventEmitter>(event.tag);
+      if (emitter) emitter->onHeaderItemPress({});
+      return;
+    }
+    if (isScopedV5HeaderMenuPress(componentName, event.eventName)) {
+      const auto emitter = event.shadowViewRegistry->getEventEmitter<react::RNSStackHeaderConfigIOSEventEmitter>(event.tag);
+      if (!emitter) return;
+      ArkJS arkJs(event.env);
+      const auto payload = arkJs.getDynamic(event.payload);
+      std::string menuItemId;
+      if (payload.isObject() && payload.count("menuItemId") > 0 && payload["menuItemId"].isString()) {
+        menuItemId = payload["menuItemId"].asString();
+      }
+      if (!menuItemId.empty()) {
+        emitter->onMenuItemPress({.menuItemId = std::move(menuItemId)});
+      }
+      return;
+    }
+    if (isScopedV5HeaderMenuSelectionChange(componentName, event.eventName)) {
+      const auto emitter = event.shadowViewRegistry->getEventEmitter<react::RNSStackHeaderConfigIOSEventEmitter>(event.tag);
+      if (!emitter) return;
+      ArkJS arkJs(event.env);
+      const auto payload = arkJs.getDynamic(event.payload);
+      std::string menuId;
+      std::vector<std::string> selectedIds;
+      if (payload.isObject()) {
+        if (payload.count("menuId") > 0 && payload["menuId"].isString()) {
+          menuId = payload["menuId"].asString();
+        }
+        if (payload.count("selectedMenuItemIds") > 0 && payload["selectedMenuItemIds"].isArray()) {
+          for (const auto& item : payload["selectedMenuItemIds"]) {
+            if (item.isString()) selectedIds.push_back(item.asString());
+          }
+        }
+      }
+      if (!menuId.empty()) {
+        emitter->onMenuSelectionChange({.menuId = std::move(menuId), .selectedMenuItemIds = std::move(selectedIds)});
+      }
+      return;
+    }
   }
 };
 
@@ -56,6 +94,6 @@ class OriginalWorkspaceHeaderPackage final : public Package {
 }  // namespace
 
 std::shared_ptr<rnoh::Package> makeOriginalWorkspaceHeaderPackage(rnoh::Package::Context context) {
-  return std::make_shared<OriginalWorkspaceHeaderPackage>(context);
+  return std::make_shared<OriginalWorkspaceHeaderPackage>(std::move(context));
 }
 }  // namespace t3::harmony
