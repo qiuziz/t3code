@@ -132,9 +132,6 @@ struct OriginalWorkspaceRoot {
         }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center);
       } else if (this.mounted && this.surface !== null) {
         OriginalWorkspaceSurface({ surface: this.surface });
-      } else {
-        Text('正在启动原版 T3…').id('t3-original-starting')
-          .fontSize(16).fontColor(IosTheme.FOREGROUND);
       }
     }.id(PAGE_VIEWPORT_ID)
       .width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor(IosTheme.SCREEN_BG)
