@@ -36207,7 +36207,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     name: "T3 Code",
     slug: "t3code",
     scheme: "t3",
-    version: "0.2.10",
+    version: "0.2.11",
     extra: {}
   };
   var Constants = {
@@ -36229,7 +36229,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     systemFonts: [],
     sessionId: "harmony-session",
     getWebViewUserAgentAsync: async function () {
-      return "T3CodeHarmony/0.2.10";
+      return "T3CodeHarmony/0.2.11";
     }
   };
   exports.ExecutionEnvironment = {
@@ -621641,6 +621641,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
   var React = require(_dependencyMap[0]);
   var {
     FlatList,
+    Keyboard,
     StyleSheet
   } = require(_dependencyMap[1]);
   function readInsetNumber(src) {
@@ -621739,15 +621740,30 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       if (!contentInsetEndAdjustment) return undefined;
       var t1 = setTimeout(syncEndAdjustment, 120);
       var t2 = setTimeout(syncEndAdjustment, 400);
+      var subShow = null;
+      var subHide = null;
+      try {
+        if (Keyboard && typeof Keyboard.addListener === "function") {
+          subShow = Keyboard.addListener("keyboardDidShow", syncEndAdjustment);
+          subHide = Keyboard.addListener("keyboardDidHide", syncEndAdjustment);
+        }
+      } catch {}
       return function () {
         clearTimeout(t1);
         clearTimeout(t2);
+        try {
+          subShow && subShow.remove && subShow.remove();
+        } catch {}
+        try {
+          subHide && subHide.remove && subHide.remove();
+        } catch {}
       };
     }, [syncEndAdjustment, safeData.length, dataKey]);
     var startReachedFiredRef = React.useRef(false);
     var prevFirstKeyRef = React.useRef(null);
     var prevDataLenRef = React.useRef(safeData.length);
     var prevContentHeightRef = React.useRef(0);
+    var initialScrolledKeyRef = React.useRef(null);
     var resolveKey = React.useCallback(function (item, index) {
       if (typeof keyExtractor === "function") {
         try {
@@ -621917,7 +621933,14 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
         totalSize: ch_0
       };
       notifyListeners();
-      if (maintainVisibleContentPosition && prependedRef.current && prevCh > 0 && ch_0 > prevCh) {
+      if (initialScrollAtEnd && safeData.length > 0 && ch_0 > 0 && initialScrolledKeyRef.current !== currentKey) {
+        initialScrolledKeyRef.current = currentKey;
+        try {
+          innerRef.current && innerRef.current.scrollToEnd({
+            animated: false
+          });
+        } catch {}
+      } else if (maintainVisibleContentPosition && prependedRef.current && prevCh > 0 && ch_0 > prevCh) {
         prependedRef.current = false;
         var delta = ch_0 - prevCh;
         var targetOffset = Math.max(0, (metrics.scroll || 0) + delta);
@@ -621937,7 +621960,7 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       if (typeof onContentSizeChange === "function") {
         onContentSizeChange(w, ch_0);
       }
-    }, [maintainVisibleContentPosition, maintainScrollAtEnd, onContentSizeChange, notifyListeners]);
+    }, [initialScrollAtEnd, safeData.length, currentKey, maintainVisibleContentPosition, maintainScrollAtEnd, onContentSizeChange, notifyListeners]);
     var resolvedMaintainVisibleContentPosition = maintainVisibleContentPosition === true ? {
       minIndexForVisible: 0
     } : maintainVisibleContentPosition && typeof maintainVisibleContentPosition === "object" ? maintainVisibleContentPosition : undefined;
@@ -621945,7 +621968,9 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
     var endAdjNow = readInsetNumber(contentInsetEndAdjustment);
     var propBottomInset = propContentInset && typeof propContentInset.bottom === "number" && Number.isFinite(propContentInset.bottom) ? Math.max(0, propContentInset.bottom) : 0;
     var propTopInset = propContentInset && typeof propContentInset.top === "number" && Number.isFinite(propContentInset.top) ? Math.max(0, propContentInset.top) : 0;
-    var effectiveBottomInset = Math.max(reportedBottomInset, endAdjNow, propBottomInset);
+    var keyboardBottomOffset = typeof keyboardOffset === "number" && Number.isFinite(keyboardOffset) && keyboardOffset > 0 ? keyboardOffset : 0;
+    var anchoredSpace = typeof anchoredEndSpace === "number" && Number.isFinite(anchoredEndSpace) && anchoredEndSpace > 0 ? anchoredEndSpace : 0;
+    var effectiveBottomInset = Math.max(reportedBottomInset, endAdjNow, propBottomInset, keyboardBottomOffset, anchoredSpace);
     var effectiveTopInset = Math.max(reportedTopInset, propTopInset);
     var flatContentStyle = contentContainerStyle ? StyleSheet.flatten(contentContainerStyle) : null;
     var basePaddingBottom = flatContentStyle && typeof flatContentStyle.paddingBottom === "number" ? flatContentStyle.paddingBottom : 0;
@@ -621976,7 +622001,16 @@ __d(function (global, require, _$$_IMPORT_DEFAULT, _$$_IMPORT_ALL, module, expor
       onContentSizeChange: wrappedOnContentSizeChange,
       onEndReached: onEndReached,
       scrollEventThrottle: rest.scrollEventThrottle || 16,
-      removeClippedSubviews: false
+      removeClippedSubviews: false,
+      onScrollToIndexFailed: rest.onScrollToIndexFailed || function (info_0) {
+        try {
+          var est = (info_0 && typeof info_0.averageItemLength === "number" ? info_0.averageItemLength : 72) * (info_0 && typeof info_0.index === "number" ? info_0.index : 0);
+          innerRef.current && innerRef.current.scrollToOffset({
+            offset: Math.max(0, est),
+            animated: false
+          });
+        } catch {}
+      }
     });
   });
   function useViewabilityAmount(_id, _cb) {}
