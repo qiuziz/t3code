@@ -144,6 +144,15 @@ struct OriginalWorkspaceRoot {
         if (root === null) return;
         const viewport = measureOriginalOwnedPageViewport(this.getUIContext(), PAGE_VIEWPORT_ID, laidOut);
         root.offerOwnedPageViewport(viewport);
+        // Page viewport is the real laid-out window (vp). LayoutMetrics reads this so a
+        // floating-window / fold resize republishes metrics even when the RN subtree
+        // does not relayout until the next interaction.
+        const pageW = Number(laidOut.width);
+        const pageH = Number(laidOut.height);
+        if (Number.isFinite(pageW) && Number.isFinite(pageH) && pageW > 0 && pageH > 0) {
+          AppStorage.setOrCreate("t3OriginalOwnedPageWidthVp", pageW);
+          AppStorage.setOrCreate("t3OriginalOwnedPageHeightVp", pageH);
+        }
         // A real onAreaChange is required; defer one re-read if ArkUI has not
         // yet attached this node when the callback is first delivered.
         if (viewport === null) setTimeout((): void => {

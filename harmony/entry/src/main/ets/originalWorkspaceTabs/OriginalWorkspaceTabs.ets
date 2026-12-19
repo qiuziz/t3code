@@ -80,6 +80,19 @@ class TabContentBinding {
   }
 }
 
+const WIDE_RAIL_PADDING_VP: number = 68;
+
+class MeasuredTabViewport {
+  readonly measuredWidth: number;
+  readonly measuredHeight: number;
+  readonly measureSequence: number;
+  constructor(width: number, height: number, sequence: number) {
+    this.measuredWidth = width;
+    this.measuredHeight = height;
+    this.measureSequence = sequence;
+  }
+}
+
 class TabLifecyclePayload {}
 class TabSelectedPayload {
   readonly selectedScreenKey: string;
@@ -129,6 +142,8 @@ struct OriginalWorkspaceTabsHost {
   private authority: TabVisualFence = new TabVisualFence();
   private lifecycle: Map<number, string> = new Map();
   private areaRatios: Map<number, number> = new Map();
+  private observedTabBoxes: Map<number, MeasuredTabViewport> = new Map();
+  private tabMeasureSeq: number = 0;
   private rows: OriginalTabRow[] = [];
   @State private slots: TabContentBinding[] = [];
   @State private barHidden: boolean = false;
@@ -180,6 +195,7 @@ struct OriginalWorkspaceTabsHost {
     this.stopScreens.clear();
     this.lifecycle.clear();
     this.areaRatios.clear();
+    this.observedTabBoxes.clear();
   }
 
   private queueProps(canRetry: boolean): void {
@@ -304,6 +320,7 @@ struct OriginalWorkspaceTabsHost {
     }
     this.inputLocked = this.nativeFault;
     AppStorage.setOrCreate<boolean>('t3OriginalWideSplitActive', this.isExpandedWide());
+    this.syncAllTabViewports();
     this.emitSelection(decision);
     for (const bound of this.slots) this.completeVisibleLifecycle(bound);
     this.queueAlignment();
@@ -322,6 +339,38 @@ struct OriginalWorkspaceTabsHost {
 
   private isExpandedWide(): boolean {
     return (this.hostGlobalX + this.hostWidth) >= 720 && this.hostHeight >= 500;
+  }
+
+  private pushTabViewport(slot: TabContentBinding, rawW: number, rawH: number): void {
+    if (!this.mounted || !this.screenIsLive(slot)) return;
+    if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW <= 0 || rawH <= 0 || rawW > 32768 || rawH > 32768) {
+      return;
+    }
+    const w = Math.round(rawW * 100) / 100;
+    const h = Math.round(rawH * 100) / 100;
+    const prev = this.observedTabBoxes.get(slot.id.tag);
+    if (prev !== undefined && Math.abs(prev.measuredWidth - w) < 0.5 && Math.abs(prev.measuredHeight - h) < 0.5) {
+      return;
+    }
+    this.tabMeasureSeq += 1;
+    const next = new MeasuredTabViewport(w, h, this.tabMeasureSeq);
+    this.observedTabBoxes.set(slot.id.tag, next);
+    this.ctx.rnInstance.updateState(RNSTabsScreenIOS.NAME, slot.id.tag, next);
+  }
+
+  private observeTabBox(slot: TabContentBinding, area: Area): void {
+    this.pushTabViewport(slot, Number(area.width), Number(area.height));
+  }
+
+  private syncAllTabViewports(): void {
+    if (!this.mounted || this.hostWidth <= 0 || this.hostHeight <= 0 || this.slots.length === 0) return;
+    const expanded = this.isExpandedWide();
+    const contentW = Math.max(0, this.hostWidth - (expanded ? WIDE_RAIL_PADDING_VP : 0));
+    const contentH = Math.max(0, this.hostHeight - (expanded ? 0 : originalBarHeight(this.barHidden)));
+    if (contentW <= 0 || contentH <= 0) return;
+    for (const slot of this.slots) {
+      this.pushTabViewport(slot, contentW, contentH);
+    }
   }
 
   private tabBarTap(index: number): void {
@@ -530,10 +579,15 @@ struct OriginalWorkspaceTabsHost {
       }
         .width('100%')
         .height('100%')
+        .alignItems(HorizontalAlign.Start)
+        .clip(true)
         .enabled(this.isSlotVisuallyActive(slot))
-        .hitTestBehavior(this.isSlotVisuallyActive(slot) ? HitTestMode.Default : HitTestMode.None)
+        .hitTestBehavior(this.isSlotVisuallyActive(slot) ? HitTestMode.Block : HitTestMode.None)
         .accessibilityLevel(this.isSlotVisuallyActive(slot) ? 'auto' : 'no-hide-descendants')
         .zIndex(this.isSlotVisuallyActive(slot) ? 1 : 0)
+        .onAreaChange((_old: Area, area: Area): void => {
+          this.observeTabBox(slot, area);
+        })
         .onVisibleAreaChange([0.0, 1.0], (visible: boolean, ratio: number): void => {
           this.onTabVisibleArea(slot, visible, ratio);
         })
@@ -632,7 +686,7 @@ struct OriginalWorkspaceTabsHost {
           .onChange((index: number): void => { this.tabsDidChange(index); })
           .width('100%')
           .height('100%')
-          .padding({ right: this.isExpandedWide() ? 68 : 0 })
+          .padding({ right: this.isExpandedWide() ? WIDE_RAIL_PADDING_VP : 0 })
         if (this.isExpandedWide()) {
           this.floatingVerticalRail()
         }
@@ -654,6 +708,7 @@ struct OriginalWorkspaceTabsHost {
         this.hostHeight = h;
         this.hostGlobalX = safeGx;
         AppStorage.setOrCreate<boolean>('t3OriginalWideSplitActive', this.isExpandedWide());
+        this.syncAllTabViewports();
       }
     })
   }

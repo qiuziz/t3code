@@ -6,6 +6,7 @@ import { RNSStackHeaderItemIOS } from './generated/components/RNSStackHeaderItem
 import { RNSStackHeaderItemSpacerIOS } from './generated/components/RNSStackHeaderItemSpacerIOS';
 import { CONTROL_VP, TOP_ROW_VP, HeaderPlan, HeaderRowInput, classifiesHeaderRow,
   headerBackAvailable, headerPressAllowed, layoutHeaderRow } from './WorkspaceHeaderPolicy';
+import { resolveSfSymbolResource } from '../originalRuntime/OriginalSymbolMap';
 
 type EventDrop = () => void;
 type CurrentCheck = () => boolean;
@@ -82,25 +83,37 @@ interface RawHeaderMenuNode {
   type?: string;
   title?: string;
   subtitle?: string;
+  icon?: Object;
   disabled?: boolean;
   destructive?: boolean;
   state?: string;
   children?: RawHeaderMenuNode[];
 }
 
-const HEADER_MENU_WIDTH_VP: number = 240;
+const HEADER_MENU_WIDTH_VP: number = 268;
+const STACKED_SEARCH_ROW_VP: number = 44;
 
 class HeaderMenuEntry {
   public readonly id: string;
   public readonly title: string;
   public readonly subtitle: string;
+  public readonly iconName: string;
   public readonly disabled: boolean;
   public readonly destructive: boolean;
   public readonly checked: boolean;
-  constructor(id: string, title: string, subtitle: string, disabled: boolean, destructive: boolean, checked: boolean) {
+  constructor(
+    id: string,
+    title: string,
+    subtitle: string,
+    iconName: string,
+    disabled: boolean,
+    destructive: boolean,
+    checked: boolean,
+  ) {
     this.id = id;
     this.title = title;
     this.subtitle = subtitle;
+    this.iconName = iconName;
     this.disabled = disabled;
     this.destructive = destructive;
     this.checked = checked;
@@ -122,10 +135,12 @@ function collectHeaderMenuEntries(node: RawHeaderMenuNode | undefined, out: Head
     const title = typeof child.title === 'string' ? child.title.trim() : '';
     if (id.length === 0 || title.length === 0) continue;
     const subtitle = typeof child.subtitle === 'string' ? child.subtitle.trim() : '';
+    const iconName = extractIconName(child.icon);
     out.push(new HeaderMenuEntry(
       id,
       title,
       subtitle,
+      iconName,
       child.disabled === true,
       child.destructive === true,
       child.state === 'on'
@@ -193,6 +208,7 @@ class HeaderShape {
   public searchPlaceholder: string = 'Search';
   public searchCancelText: string = 'Cancel';
   public searchAutoFocus: boolean = false;
+  public searchPersistent: boolean = false;
 }
 class EmptyHeaderEvent {}
 interface SearchTextEventPayload {
@@ -202,6 +218,8 @@ interface SearchBarRawProps {
   placeholder?: string;
   cancelButtonText?: string;
   autoFocus?: boolean;
+  placement?: string;
+  allowToolbarIntegration?: boolean;
 }
 
 function bounded(value: number | undefined): number {
@@ -252,6 +270,7 @@ export struct OriginalV5NativeHeader {
   @State private layout: HeaderPlan = { left: 0, middle: 0, right: 0, margin: 0, back: 0 };
   @State private searchActive: boolean = false;
   @State private searchQuery: string = '';
+  @State private headerGlobalX: number = 0;
   private searchCmdTag: number = 0;
   private unregisterSearchCmd?: () => void;
   private localWidth: number = 0;
@@ -388,6 +407,8 @@ export struct OriginalV5NativeHeader {
             shape.searchCancelText = sp.cancelButtonText;
           }
           shape.searchAutoFocus = sp.autoFocus === true;
+          shape.searchPersistent = sp.placement === 'stacked' ||
+            (sp.placement === 'integrated' && sp.allowToolbarIntegration === true);
           continue;
         } else {
           continue; // Unknown native child does not become a fake control.
@@ -437,6 +458,17 @@ export struct OriginalV5NativeHeader {
         const t = s.title.toLowerCase();
         return k.includes('square.and.pencil') || t.includes('new task') || t.includes('new thread') || t.includes('new chat') || t.includes('compose');
       };
+      // Compact home (no Liquid Glass) declares compose as a leading item while Search stays
+      // trailing, so compose lands top-left and the magnifier top-right. iOS keeps both on the
+      // trailing edge, compose before Search. Only when not in wide split, where the detail
+      // column owns its own leading compose.
+      if (!this.wideSplitActive && !shape.trailing.some((s: HeaderSlot): boolean => isComposeSlot(s)) &&
+        shape.leading.some((s: HeaderSlot): boolean => isComposeSlot(s)) &&
+        shape.trailing.some((s: HeaderSlot): boolean => s.iconName.toLowerCase().includes('magnifyingglass') || s.searches)) {
+        const moved = shape.leading.filter((s: HeaderSlot): boolean => isComposeSlot(s));
+        shape.leading = shape.leading.filter((s: HeaderSlot): boolean => !isComposeSlot(s));
+        shape.trailing = moved.concat(shape.trailing);
+      }
       const trailingHasCompose = shape.trailing.some((s: HeaderSlot): boolean => isComposeSlot(s));
       if (trailingHasCompose) {
         shape.leading = shape.leading.filter((s: HeaderSlot): boolean => !isComposeSlot(s));
@@ -600,16 +632,71 @@ export struct OriginalV5NativeHeader {
       .emit('menuItemPress', { menuItemId: menuItemId });
   }
 
+  private menuItemTitleColor(entry: HeaderMenuEntry): string {
+    if (entry.destructive) {
+      return entry.disabled ? '#66FF3B30' : '#FFFF3B30';
+    }
+    if (entry.disabled) {
+      return this.isDarkHeader() ? '#66FFFFFF' : '#66171717';
+    }
+    return this.isDarkHeader() ? '#FFFFFFFF' : '#FF171717';
+  }
+
+  private menuItemSubtitleColor(entry: HeaderMenuEntry): string {
+    if (entry.disabled) {
+      return this.isDarkHeader() ? '#4DFFFFFF' : '#4D171717';
+    }
+    return this.isDarkHeader() ? '#99FFFFFF' : '#99171717';
+  }
+
+  @Builder
+  private headerMenuItemContent(entry: HeaderMenuEntry): void {
+    Row({ space: 10 }) {
+      if (entry.checked) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(15)
+          .fontColor([this.menuItemTitleColor(entry)])
+      }
+      Column({ space: 2 }) {
+        Text(entry.title)
+          .width('100%')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.menuItemTitleColor(entry))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (entry.subtitle.length > 0) {
+          Text(entry.subtitle)
+            .width('100%')
+            .fontSize(12)
+            .lineHeight(16)
+            .fontColor(this.menuItemSubtitleColor(entry))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      if (entry.iconName.length > 0) {
+        SymbolGlyph(resolveSfSymbolResource(entry.iconName))
+          .fontSize(17)
+          .fontColor([this.menuItemTitleColor(entry)])
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+    .alignItems(VerticalAlign.Center)
+  }
+
   @Builder
   private headerMenuBuilder(slot: HeaderSlot): void {
     Menu() {
       ForEach(slot.menuEntries, (entry: HeaderMenuEntry): void => {
-        MenuItem({
-          content: entry.checked ? ('✓ ' + entry.title) : entry.title,
-          labelInfo: entry.subtitle.length > 0 ? entry.subtitle : undefined,
-        })
+        MenuItem(this.headerMenuItemContent(entry))
+          .width('100%')
           .enabled(!entry.disabled)
-          .contentFontColor(entry.destructive ? '#FFFF3B30' : (this.isDarkHeader() ? '#FFFFFFFF' : '#FF171717'))
           .onClick((): void => {
             if (!entry.disabled) {
               this.triggerMenuAction(entry.id);
@@ -617,8 +704,9 @@ export struct OriginalV5NativeHeader {
           })
       }, (entry: HeaderMenuEntry): string => entry.id)
     }
-    // bindMenu otherwise sizes the popup from the 38vp anchor button, which broke
-    // "Review changes" into "Review / change / s". Give the menu a readable fixed width.
+    // Render iOS UIMenu-style stacked title + subtitle rows via CustomBuilder
+    // instead of MenuItem.labelInfo (which lays out horizontally and crushes
+    // long titles into vertical characters), and lock popup width >= 268vp.
     .width(HEADER_MENU_WIDTH_VP)
   }
 
@@ -757,8 +845,22 @@ export struct OriginalV5NativeHeader {
     }
   }
 
+  private showPersistentSearchRow(): boolean {
+    return this.header.visible && this.localWidth > 0 &&
+      this.header.searchBarTag > 0 && this.header.searchPersistent && !this.searchActive;
+  }
+
+  private suppressDuplicateEmptyDetailBrand(): boolean {
+    return this.wideSplitActive && this.headerGlobalX >= 150 &&
+      this.header.customTitle !== undefined &&
+      this.header.title.length === 0 &&
+      this.header.trailing.length === 0 &&
+      this.header.leading.length <= 1;
+  }
+
   build() {
-    Row() {
+    Column() {
+      Row() {
       if (this.header.visible && this.localWidth > 0 && this.searchActive && this.header.searchBarTag > 0) {
         Row({ space: 8 }) {
           Row({ space: 6 }) {
@@ -839,7 +941,7 @@ export struct OriginalV5NativeHeader {
         }
         this.side(this.header.leading, this.layout.left, Alignment.Start)
         Column() {
-          if (this.header.customTitle !== undefined) {
+          if (this.header.customTitle !== undefined && !this.suppressDuplicateEmptyDetailBrand()) {
             this.reactContent(this.header.customTitle, this.layout.middle,
               this.header.hasDeclaredCustomSubtitle || this.header.subtitle.length > 0 ? 34 : TOP_ROW_VP)
           } else if (!this.header.hasDeclaredCustomTitle && this.header.title.length > 0) {
@@ -858,8 +960,85 @@ export struct OriginalV5NativeHeader {
         .width(this.layout.middle).height('100%').justifyContent(FlexAlign.Center).alignItems(this.header.customTitle !== undefined ? HorizontalAlign.Start : HorizontalAlign.Center).clip(true)
         this.side(this.header.trailing, this.layout.right, Alignment.End)
       }
+      }
+      .width('100%')
+      .height(this.header.visible ? TOP_ROW_VP : 0)
+      .alignItems(VerticalAlign.Center)
+
+      if (this.showPersistentSearchRow()) {
+        Row({ space: 8 }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(15)
+              .fontColor([this.header.subtitleColor])
+            TextInput({ text: this.searchQuery, placeholder: this.header.searchPlaceholder })
+              .layoutWeight(1)
+              .height(34)
+              .fontSize(14)
+              .fontColor(this.header.titleColor)
+              .placeholderColor(this.header.subtitleColor)
+              .backgroundColor(Color.Transparent)
+              .padding({ left: 0, right: 0 })
+              .enterKeyType(EnterKeyType.Search)
+              .onFocus((): void => {
+                this.emitSearchEmpty('searchFocus');
+              })
+              .onChange((val: string): void => {
+                this.searchQuery = val;
+                this.emitSearchText('changeText', val);
+              })
+              .onSubmit((): void => {
+                this.emitSearchText('searchButtonPress', this.searchQuery);
+              })
+            if (this.searchQuery.length > 0) {
+              Button({ type: ButtonType.Circle, stateEffect: true }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(12)
+                  .fontColor([this.header.subtitleColor])
+              }
+              .width(20)
+              .height(20)
+              .backgroundColor('#1A8E8E93')
+              .onClick((): void => {
+                this.searchQuery = '';
+                this.emitSearchText('changeText', '');
+              })
+            }
+          }
+          .layoutWeight(1)
+          .height(36)
+          .padding({ left: 12, right: 10 })
+          .borderRadius(18)
+          .backgroundColor(this.headerPillBg())
+          .backgroundBlurStyle(BlurStyle.Thin)
+          .border({ width: 0.8, color: this.headerPillBorder() })
+
+          if (this.searchQuery.length > 0) {
+            Button({ type: ButtonType.Capsule, stateEffect: true }) {
+              Text(this.header.searchCancelText)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.header.tint)
+            }
+            .height(34)
+            .padding({ left: 10, right: 10 })
+            .backgroundColor(this.headerPillBg())
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .border({ width: 0.8, color: this.headerPillBorder() })
+            .onClick((): void => {
+              this.searchQuery = '';
+              this.emitSearchText('changeText', '');
+              this.emitSearchEmpty('cancelButtonPress');
+            })
+          }
+        }
+        .width('100%')
+        .height(STACKED_SEARCH_ROW_VP)
+        .padding({ bottom: 6 })
+        .alignItems(VerticalAlign.Center)
+      }
     }
-    .height(this.header.visible ? TOP_ROW_VP + this.topSafeAreaVp : 0).width('100%')
+    .height(this.header.visible ? TOP_ROW_VP + (this.showPersistentSearchRow() ? STACKED_SEARCH_ROW_VP : 0) + this.topSafeAreaVp : 0).width('100%')
     .padding({ top: this.header.visible ? this.topSafeAreaVp : 0, left: this.layout.margin, right: this.layout.margin })
     .backgroundColor(this.header.background)
     .hitTestBehavior(this.header.visible ? HitTestMode.Default : HitTestMode.None)
@@ -867,6 +1046,8 @@ export struct OriginalV5NativeHeader {
     .onAreaChange((_old: Area, area: Area): void => {
       this.localWidth = bounded(Number(area.width));
       this.nativeHeight = bounded(Number(area.height));
+      const gx = Number(area.globalPosition.x ?? 0);
+      this.headerGlobalX = Number.isFinite(gx) ? Math.round(gx) : 0;
       this.replan();
       this.reportReservation();
     })

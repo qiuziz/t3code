@@ -881,6 +881,8 @@ struct OriginalExpoCameraView {
 struct OriginalLayoutMetricsView {
   public ctx!: RNComponentContext;
   public tag: number = 0;
+  @StorageProp('t3OriginalOwnedPageWidthVp') @Watch('onOwnedPageViewport') private ownedPageWidthVp: number = 0;
+  @StorageProp('t3OriginalOwnedPageHeightVp') @Watch('onOwnedPageViewport') private ownedPageHeightVp: number = 0;
   private lastKey: string = '';
   private emitTimer: number = -1;
   private pendingW: number = 0;
@@ -896,7 +898,11 @@ struct OriginalLayoutMetricsView {
   private flushArea(width: number, height: number): void {
     const w = Math.round(width);
     const h = Math.round(height);
-    const isWide = w >= 700;
+    // Wide/Duo geometry switches at the same window edge as the native widefold rail
+    // (OriginalWorkspaceTabs.isExpandedWide: right edge >= 720vp and height >= 500vp) and the
+    // expanded split in apps/mobile/src/lib/layout.ts (EXPANDED_LAYOUT_MIN_WIDTH = 720).
+    // Short landscape phone windows keep the compact bottom bar, so they are not wide.
+    const isWide = w >= 720 && h >= 500;
     const key = `${w}x${h}:${isWide ? 1 : 0}`;
     if (key === this.lastKey) return;
     this.lastKey = key;
@@ -910,6 +916,12 @@ struct OriginalLayoutMetricsView {
       reservedRegions: [],
     };
     this.ctx.rnInstance.emitComponentEvent(this.tag, 'metricsChange', payload);
+  }
+
+  private onOwnedPageViewport(): void {
+    if (this.ownedPageWidthVp > 0 && this.ownedPageHeightVp > 0) {
+      this.emitArea(this.ownedPageWidthVp, this.ownedPageHeightVp);
+    }
   }
 
   private emitArea(width: number, height: number): void {
@@ -934,6 +946,10 @@ struct OriginalLayoutMetricsView {
         .height('100%')
         .hitTestBehavior(HitTestMode.None)
         .onAreaChange((_oldVal: Area, newVal: Area): void => {
+          if (this.ownedPageWidthVp > 0 && this.ownedPageHeightVp > 0) {
+            this.emitArea(this.ownedPageWidthVp, this.ownedPageHeightVp);
+            return;
+          }
           this.emitArea(Number(newVal.width), Number(newVal.height));
         })
     }

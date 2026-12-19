@@ -350,7 +350,7 @@ struct OriginalWorkspaceSplitHost {
       .backgroundColor(binding.slot.role === 'primary'
         ? (IosTheme.isDark ? '#FF151518' : '#FFEDEAF4')
         : (IosTheme.isDark ? '#FF0B0B0D' : '#FFF8F7F9'))
-      .hitTestBehavior(active ? HitTestMode.Default : HitTestMode.None)
+      .hitTestBehavior(active ? HitTestMode.Block : HitTestMode.None)
       .accessibilityLevel(active ? 'auto' : 'no-hide-descendants')
       .onAreaChange((_old: Area, area: Area): void => { this.observeColumnBox(binding, area); })
       .onVisibleAreaChange([0.0, 1.0], (_up: boolean, ratio: number): void => {

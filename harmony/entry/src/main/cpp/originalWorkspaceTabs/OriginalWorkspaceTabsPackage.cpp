@@ -1,5 +1,6 @@
 #include "OriginalWorkspaceTabsPackage.h"
 #include "OriginalWorkspaceTabsEventPolicy.h"
+#include "RNOH/BaseComponentNapiBinder.h"
 #include "RNOH/generated/components/RNSTabsHostIOSJSIBinder.h"
 #include "RNOH/generated/components/RNSTabsScreenIOSJSIBinder.h"
 #include <react/renderer/components/t3_original_workspace_tabs/ComponentDescriptors.h>
@@ -7,6 +8,7 @@
 #include <react/renderer/components/t3_original_workspace_tabs/Props.h>
 #include <react/renderer/components/view/ConcreteViewShadowNode.h>
 #include <react/renderer/core/ConcreteComponentDescriptor.h>
+#include <react/renderer/graphics/Size.h>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -27,6 +29,84 @@ using RejectReason = HostEmitter::OnTabSelectionRejectedRejectionReason;
 using TabsHostNode = react::ConcreteViewShadowNode<
     kOriginalTabsHost, react::RNSTabsHostIOSProps, HostEmitter>;
 
+// Widefold expanded mode pads Tabs on the right for the floating vertical rail.
+// Mirror OriginalSplitColumnNode / CompactScreenNode so each RNSTabsScreenIOS
+// Yoga root tracks the actual ArkUI TabContent viewport instead of overflowing.
+struct NativeTabsScreenState {
+  react::Size frame{};
+  uint32_t sequence{};
+};
+using OriginalTabsScreenBase = react::ConcreteViewShadowNode<
+    kOriginalTabsScreen, react::RNSTabsScreenIOSProps, ScreenEmitter, NativeTabsScreenState>;
+
+class OriginalTabsScreenNode final : public OriginalTabsScreenBase {
+ public:
+  using OriginalTabsScreenBase::OriginalTabsScreenBase;
+  static react::ShadowNodeTraits BaseTraits() {
+    auto traits = OriginalTabsScreenBase::BaseTraits();
+    traits.set(react::ShadowNodeTraits::Trait::RootNodeKind);
+    return traits;
+  }
+};
+
+class OriginalTabsScreenDescriptor final : public react::ConcreteComponentDescriptor<OriginalTabsScreenNode> {
+ public:
+  using ConcreteComponentDescriptor::ConcreteComponentDescriptor;
+  void adopt(react::ShadowNode& node) const override {
+    auto& screen = static_cast<OriginalTabsScreenNode&>(node);
+    const auto& size = screen.getStateData().frame;
+    if (size.width > 0 && size.height > 0) screen.setSize(size);
+    ConcreteComponentDescriptor::adopt(node);
+  }
+};
+
+bool readTabMeasure(napi_env env, napi_value object, const char* name, double& out) {
+  if (object == nullptr) return false;
+  napi_valuetype type{};
+  napi_value key{}, value{};
+  bool owns{false};
+  return napi_typeof(env, object, &type) == napi_ok && type == napi_object &&
+      napi_create_string_utf8(env, name, NAPI_AUTO_LENGTH, &key) == napi_ok &&
+      napi_has_own_property(env, object, key, &owns) == napi_ok && owns &&
+      napi_get_property(env, object, key, &value) == napi_ok &&
+      napi_typeof(env, value, &type) == napi_ok && type == napi_number &&
+      napi_get_value_double(env, value, &out) == napi_ok;
+}
+
+class OriginalTabsScreenFrameBinder final : public BaseComponentNapiBinder {
+ public:
+  napi_value createState(napi_env env, react::ShadowView const shadowView) override {
+    auto result = ArkJS(env).createObjectBuilder();
+    const auto state = std::dynamic_pointer_cast<const OriginalTabsScreenNode::ConcreteState>(shadowView.state);
+    if (state) {
+      const auto data = state->getData();
+      return result.addProperty("measuredWidth", data.frame.width)
+          .addProperty("measuredHeight", data.frame.height)
+          .addProperty("measureSequence", static_cast<double>(data.sequence)).build();
+    }
+    return result.build();
+  }
+  void updateState(StateUpdateContext const& update) override {
+    const auto state = std::dynamic_pointer_cast<const OriginalTabsScreenNode::ConcreteState>(update.state);
+    if (!state) return;
+    double width = 0, height = 0, seq = 0;
+    if (!readTabMeasure(update.env, update.newState, "measuredWidth", width) ||
+        !readTabMeasure(update.env, update.newState, "measuredHeight", height) ||
+        !readTabMeasure(update.env, update.newState, "measureSequence", seq) ||
+        !std::isfinite(width) || !std::isfinite(height) || !std::isfinite(seq) ||
+        width <= 0 || height <= 0 || width > 32768 || height > 32768 ||
+        seq <= 0 || seq > 4294967295.0) {
+      return;
+    }
+    const NativeTabsScreenState next{{static_cast<react::Float>(width), static_cast<react::Float>(height)},
+                                     static_cast<uint32_t>(seq)};
+    state->updateState([next](NativeTabsScreenState const& old) -> std::shared_ptr<const NativeTabsScreenState> {
+      if (next.sequence <= old.sequence) return nullptr;
+      return std::make_shared<const NativeTabsScreenState>(next);
+    });
+  }
+};
+
 // 1:1 iOS UITabBarController touch isolation: only the active RNSTabsScreenIOS
 // may receive RNOH C++ TouchEventDispatcher hits; inactive prewarmed tabs
 // (including trailing "settings") get PointerEventsMode::None so taps never
@@ -43,7 +123,7 @@ class TabsHostDescriptor final : public react::ConcreteComponentDescriptor<TabsH
     const auto children = hostNode.getChildren();
     bool hasExactMatch = false;
     for (const auto& child : children) {
-      const auto screenNode = std::dynamic_pointer_cast<const react::RNSTabsScreenIOSShadowNode>(child);
+      const auto screenNode = std::dynamic_pointer_cast<const OriginalTabsScreenNode>(child);
       if (!screenNode) continue;
       const auto screenProps = std::static_pointer_cast<const react::RNSTabsScreenIOSProps>(screenNode->getProps());
       if (screenProps && screenProps->screenKey == selectedKey) {
@@ -53,7 +133,7 @@ class TabsHostDescriptor final : public react::ConcreteComponentDescriptor<TabsH
     }
     bool firstAssigned = false;
     for (const auto& child : children) {
-      const auto screenNode = std::dynamic_pointer_cast<const react::RNSTabsScreenIOSShadowNode>(child);
+      const auto screenNode = std::dynamic_pointer_cast<const OriginalTabsScreenNode>(child);
       if (!screenNode) continue;
       const auto screenProps = std::static_pointer_cast<const react::RNSTabsScreenIOSProps>(screenNode->getProps());
       if (!screenProps) continue;
@@ -174,11 +254,14 @@ class OriginalWorkspaceTabsPackage final : public Package {
   explicit OriginalWorkspaceTabsPackage(Context context) : Package(context) {}
   std::vector<react::ComponentDescriptorProvider> createComponentDescriptorProviders() override {
     return {react::concreteComponentDescriptorProvider<TabsHostDescriptor>(),
-            react::concreteComponentDescriptorProvider<react::RNSTabsScreenIOSComponentDescriptor>()};
+            react::concreteComponentDescriptorProvider<OriginalTabsScreenDescriptor>()};
   }
   ComponentJSIBinderByString createComponentJSIBinderByName() override {
     return {{kOriginalTabsHost, std::make_shared<RNSTabsHostIOSJSIBinder>()},
             {kOriginalTabsScreen, std::make_shared<RNSTabsScreenIOSJSIBinder>()}};
+  }
+  ComponentNapiBinderByString createComponentNapiBinderByName() override {
+    return {{kOriginalTabsScreen, std::make_shared<OriginalTabsScreenFrameBinder>()}};
   }
   EventEmitRequestHandlers createEventEmitRequestHandlers() override {
     return {std::make_shared<OriginalTabsRelay>()};
