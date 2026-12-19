@@ -1,4 +1,5 @@
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { camera, cameraPicker } from '@kit.CameraKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { common } from '@kit.AbilityKit';
@@ -8,6 +9,8 @@ interface ImagePickerOptionsInput {
   allowsMultipleSelection?: boolean;
   selectionLimit?: number;
   mediaTypes?: string | string[];
+  cameraType?: string;
+  videoMaxDuration?: number;
 }
 
 interface ImagePickerAssetOutput {
@@ -124,10 +127,11 @@ class OriginalExpoImagePickerModule extends UITurboModule {
   }
 
   async getCameraPermissionsAsync(): Promise<PickerPermissionOutput> {
+    // HarmonyOS system cameraPicker handles camera access on behalf of the app without requesting CAMERA permission.
     return {
-      status: 'denied',
-      granted: false,
-      canAskAgain: false,
+      status: 'granted',
+      granted: true,
+      canAskAgain: true,
       expires: 'never',
     };
   }
@@ -136,8 +140,58 @@ class OriginalExpoImagePickerModule extends UITurboModule {
     return this.getCameraPermissionsAsync();
   }
 
-  async launchCameraAsync(_options?: ImagePickerOptionsInput | null): Promise<ImagePickerResultOutput> {
-    return { canceled: true, assets: null };
+  async launchCameraAsync(options?: ImagePickerOptionsInput | null): Promise<ImagePickerResultOutput> {
+    const uiContext: common.UIAbilityContext | undefined = this.ctx.uiAbilityContext;
+    if (!uiContext) {
+      return { canceled: true, assets: null };
+    }
+    try {
+      let wantsVideo: boolean = false;
+      const mediaTypes: string | string[] | undefined = options ? options.mediaTypes : undefined;
+      if (Array.isArray(mediaTypes)) {
+        wantsVideo = mediaTypes.some((t: string): boolean => t.toLowerCase().includes('video'));
+      } else if (typeof mediaTypes === 'string') {
+        wantsVideo = mediaTypes.toLowerCase().includes('video') || mediaTypes.toLowerCase() === 'all';
+      }
+      const pickerMediaTypes: Array<cameraPicker.PickerMediaType> = wantsVideo
+        ? [cameraPicker.PickerMediaType.PHOTO, cameraPicker.PickerMediaType.VIDEO]
+        : [cameraPicker.PickerMediaType.PHOTO];
+      const profile: cameraPicker.PickerProfile = {
+        cameraPosition: options?.cameraType === 'front'
+          ? camera.CameraPosition.CAMERA_POSITION_FRONT
+          : camera.CameraPosition.CAMERA_POSITION_BACK,
+      };
+      if (typeof options?.videoMaxDuration === 'number' && options.videoMaxDuration > 0) {
+        profile.videoDuration = Math.floor(options.videoMaxDuration);
+      }
+      const result: cameraPicker.PickerResult = await cameraPicker.pick(uiContext, pickerMediaTypes, profile);
+      if (!result || result.resultCode !== 0 || typeof result.resultUri !== 'string' || result.resultUri.length === 0) {
+        return { canceled: true, assets: null };
+      }
+      const isCapturedVideo: boolean = result.mediaType === cameraPicker.PickerMediaType.VIDEO;
+      const fallbackName: string = isCapturedVideo ? 'camera_video.mp4' : 'camera_photo.jpg';
+      const rawName: string = decodeBasename(result.resultUri, fallbackName);
+      const safeName: string = sanitizeFilename(rawName, fallbackName);
+      const destPath: string = copyUriToCache(result.resultUri, uiContext.cacheDir, safeName);
+      const stat: fileIo.Stat = fileIo.statSync(destPath);
+      const mimeType: string = inferMimeFromName(safeName);
+      const isVideo: boolean = isCapturedVideo || mimeType.startsWith('video/');
+      const dims: ImageDimensions = isVideo ? { width: 0, height: 0 } : await probeImageDimensions(destPath);
+      return {
+        canceled: false,
+        assets: [{
+          uri: 'file://' + destPath,
+          fileName: safeName,
+          mimeType: isVideo && !mimeType.startsWith('video/') ? 'video/mp4' : mimeType,
+          fileSize: stat.size,
+          width: dims.width,
+          height: dims.height,
+          type: isVideo ? 'video' : 'image',
+        }],
+      };
+    } catch (_error) {
+      return { canceled: true, assets: null };
+    }
   }
 
   async launchImageLibraryAsync(options?: ImagePickerOptionsInput | null): Promise<ImagePickerResultOutput> {
