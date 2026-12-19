@@ -88,6 +88,8 @@ interface RawHeaderMenuNode {
   children?: RawHeaderMenuNode[];
 }
 
+const HEADER_MENU_WIDTH_VP: number = 240;
+
 class HeaderMenuEntry {
   public readonly id: string;
   public readonly title: string;
@@ -476,8 +478,16 @@ export struct OriginalV5NativeHeader {
       this.schedule(false);
       if (config !== undefined && this.keepsOnlyOwnedPreviousSlots(config)) return;
     }
+    const previousSearchBarTag = this.header.searchBarTag;
     this.header = shape;
     this.bindSearchBarCommands(shape.searchBarTag);
+    // Stacked search (Harmony has no Liquid Glass, so the home Search button dispatches
+    // searchMode=active and mounts RNSSearchBar) must show the field as soon as the bar
+    // appears. focus()/setActive() commands can be issued before this tag is bound, so
+    // relying on them alone left the Search icon looking dead.
+    if (shape.searchBarTag > 0 && previousSearchBarTag !== shape.searchBarTag && !this.searchActive) {
+      this.openSearch();
+    }
     if (shape.searchBarTag === 0 && this.searchActive) {
       this.searchActive = false;
       this.searchQuery = '';
@@ -610,6 +620,9 @@ export struct OriginalV5NativeHeader {
           })
       }, (entry: HeaderMenuEntry): string => entry.id)
     }
+    // bindMenu otherwise sizes the popup from the 38vp anchor button, which broke
+    // "Review changes" into "Review / change / s". Give the menu a readable fixed width.
+    .width(HEADER_MENU_WIDTH_VP)
   }
 
   private back(): void {

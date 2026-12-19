@@ -9,14 +9,46 @@ exports.SettingsSidebarContext = _orig.SettingsSidebarContext;
 
 // RNOH 0.88 does not implement AlertManager.alertWithArgs, so RN Alert.alert throws.
 // Confirmation is rendered inline with plain SettingsRow / Pressable, no Alert, no Modal.
-var CONFIRM_RESET_MS = 5000;
+// The confirm buttons are rendered ABOVE the row: the row is the last item of the Settings
+// list and sits right above the floating bottom tab bar, so anything appended below it lands
+// behind the tab bar (0.2.10 QA: Confirm restart y=2427..2570 vs tab bar y=2444..2610).
+var CONFIRM_RESET_MS = 9000;
+// Room below the HarmonyOS Renderer section so the row can be scrolled clear of the
+// floating bottom tab bar (54vp bar + system gesture inset) on compact single-screen layouts.
+var BOTTOM_TAB_CLEARANCE = 120;
 
-function restartInArkts() {
+function resolveRendererWorkspace() {
+  var candidates = [];
   try {
-    var mod = _rn.TurboModuleRegistry.get("T3HarmonyRendererWorkspace");
-    if (mod && typeof mod.restartInArkts === "function") {
-      void mod.restartInArkts();
+    if (_rn.TurboModuleRegistry && typeof _rn.TurboModuleRegistry.get === "function") {
+      candidates.push(function () { return _rn.TurboModuleRegistry.get("T3HarmonyRendererWorkspace"); });
     }
+  } catch (_e0) {}
+  candidates.push(function () { return _rn.NativeModules && _rn.NativeModules.T3HarmonyRendererWorkspace; });
+  candidates.push(function () {
+    var shared = globalThis.__t3HarmonyOriginalWorkspaceNative;
+    return typeof shared === "function" ? shared() : shared;
+  });
+  candidates.push(function () {
+    return typeof globalThis.__turboModuleProxy === "function"
+      ? globalThis.__turboModuleProxy("T3HarmonyRendererWorkspace")
+      : null;
+  });
+  for (var i = 0; i < candidates.length; i++) {
+    try {
+      var mod = candidates[i]();
+      if (mod && typeof mod.restartInArkts === "function") return mod;
+    } catch (_err) {}
+  }
+  return null;
+}
+
+// Same native call as the 0.2.8 row (cedd64c5eb), which restarted into ArkTS on a single tap.
+function restartInArkts() {
+  var mod = resolveRendererWorkspace();
+  if (!mod) return;
+  try {
+    void mod.restartInArkts();
   } catch (_err) {}
 }
 
@@ -24,6 +56,8 @@ function SwitchToArktsRow() {
   var state = React.useState(false);
   var confirming = state[0];
   var setConfirming = state[1];
+  // Ref mirrors the confirm state synchronously so the row press never reads a stale closure.
+  var confirmingRef = React.useRef(false);
   var timerRef = React.useRef(null);
   var colorScheme = _rn.Appearance && typeof _rn.Appearance.getColorScheme === "function"
     ? _rn.Appearance.getColorScheme()
@@ -37,36 +71,55 @@ function SwitchToArktsRow() {
     }
   };
 
+  var setConfirmState = function (next) {
+    confirmingRef.current = next;
+    setConfirming(next);
+  };
+
   React.useEffect(function () {
     return clearTimer;
   }, []);
 
   var arm = function () {
     clearTimer();
-    setConfirming(true);
+    setConfirmState(true);
     timerRef.current = setTimeout(function () {
       timerRef.current = null;
-      setConfirming(false);
+      setConfirmState(false);
     }, CONFIRM_RESET_MS);
   };
 
   var cancel = function () {
     clearTimer();
-    setConfirming(false);
+    setConfirmState(false);
   };
 
   var confirm = function () {
     clearTimer();
-    setConfirming(false);
+    setConfirmState(false);
     restartInArkts();
   };
 
+  // First tap on the row arms; a second tap on the row itself restarts.
+  var onRowPress = function () {
+    if (confirmingRef.current) {
+      confirm();
+    } else {
+      arm();
+    }
+  };
+
+  var row = React.createElement(_row.SettingsRow, {
+    key: "__t3_harmony_switch_arkts_row",
+    icon: "arrow.triangle.2.circlepath",
+    label: "Switch to ArkTS and restart",
+    value: confirming ? "Tap again to confirm restart" : undefined,
+    valuePosition: confirming ? "below" : undefined,
+    onPress: onRowPress
+  });
+
   if (!confirming) {
-    return React.createElement(_row.SettingsRow, {
-      icon: "arrow.triangle.2.circlepath",
-      label: "Switch to ArkTS and restart",
-      onPress: arm
-    });
+    return row;
   }
 
   var accent = "#D9468F";
@@ -83,16 +136,9 @@ function SwitchToArktsRow() {
   return React.createElement(
     _rn.View,
     { key: "__t3_harmony_switch_arkts_confirm" },
-    React.createElement(_row.SettingsRow, {
-      icon: "arrow.triangle.2.circlepath",
-      label: "Switch to ArkTS and restart",
-      value: "Tap again to confirm restart",
-      valuePosition: "below",
-      onPress: confirm
-    }),
     React.createElement(
       _rn.View,
-      { style: { flexDirection: "row", gap: 12, paddingHorizontal: 16, paddingBottom: 12 } },
+      { style: { flexDirection: "row", gap: 12, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 12 } },
       React.createElement(
         _rn.Pressable,
         {
@@ -121,7 +167,8 @@ function SwitchToArktsRow() {
           "Cancel"
         )
       )
-    )
+    ),
+    row
   );
 }
 
@@ -185,7 +232,21 @@ function SettingsSection(props) {
     React.createElement(SwitchToArktsRow, { key: "__t3_harmony_switch_arkts" })
   );
 
-  return React.createElement(React.Fragment, null, mainSection, arktsSection);
+  if (sidebar) {
+    return React.createElement(React.Fragment, null, mainSection, arktsSection);
+  }
+
+  return React.createElement(
+    React.Fragment,
+    null,
+    mainSection,
+    arktsSection,
+    React.createElement(_rn.View, {
+      key: "__t3_harmony_renderer_bottom_clearance",
+      pointerEvents: "none",
+      style: { height: BOTTOM_TAB_CLEARANCE }
+    })
+  );
 }
 
 exports.SettingsSection = SettingsSection;

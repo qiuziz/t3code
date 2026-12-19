@@ -45,6 +45,7 @@ const MOBILE_SRC_SHIMS = new Map([
   [path.join(mobileRoot, "src/state/query.ts"), path.join(shimsDir, "stateQuery.js")],
   [path.join(mobileRoot, "src/features/voice-input/voiceGrantStorage.ts"), path.join(shimsDir, "voiceGrantStorage.js")],
   [path.join(mobileRoot, "src/features/settings/components/SettingsSection.tsx"), path.join(shimsDir, "settingsSection.js")],
+  [path.join(mobileRoot, "src/features/home/ThreadListFilters.tsx"), path.join(shimsDir, "threadListFilters.js")],
   [path.join(mobileRoot, "src/components/ui/AppSymbol.tsx"), path.join(shimsDir, "appSymbol.js")],
 ]);
 
