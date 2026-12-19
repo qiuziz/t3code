@@ -1,7 +1,7 @@
 import { OriginalWebView } from './OriginalWebView';
 import { OriginalReviewDiffView } from './OriginalReviewDiffView';
 import { ENRICHED_MARKDOWN_NAME, ENRICHED_MARKDOWN_TEXT_NAME, buildOriginalEnrichedMarkdownView } from './OriginalEnrichedMarkdown';
-import { OriginalSvgView, RNSVG_SVG_VIEW_NAME, RNSVG_SVG_VIEW_ANDROID_NAME } from './OriginalSvgView';
+import { OriginalSvgView, OriginalSvgChildNoop, RNSVG_SVG_VIEW_NAME, RNSVG_SVG_VIEW_ANDROID_NAME, RNSVG_CHILD_VIEW_NAMES } from './OriginalSvgView';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { common } from '@kit.AbilityKit';
 import {
@@ -1083,6 +1083,11 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
   }
 }
 
+@Builder
+function buildOriginalSvgChildNoop(_ctx: ComponentBuilderContext) {
+  OriginalSvgChildNoop()
+}
+
 export class OriginalPassthroughViewsPackage extends RNOHPackage {
   override createWrappedCustomRNComponentBuilderByComponentNameMap(): Map<string, WrappedBuilder<[ComponentBuilderContext]>> {
     const map: Map<string, WrappedBuilder<[ComponentBuilderContext]>> = new Map();
@@ -1101,6 +1106,9 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
     map.set(EXPO_CAMERA_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(RNSVG_SVG_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(RNSVG_SVG_VIEW_ANDROID_NAME, wrapBuilder(buildOriginalPassthroughView));
+    for (let i = 0; i < RNSVG_CHILD_VIEW_NAMES.length; i++) {
+      map.set(RNSVG_CHILD_VIEW_NAMES[i], wrapBuilder(buildOriginalSvgChildNoop));
+    }
     map.set(T3_LAYOUT_METRICS_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(RNS_SEARCH_BAR_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(T3_SEGMENTED_CONTROL_NAME, wrapBuilder(buildOriginalPassthroughView));

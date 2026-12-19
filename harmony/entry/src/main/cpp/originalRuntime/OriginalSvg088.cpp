@@ -1,6 +1,5 @@
 #include "OriginalSvg088.h"
 #include "RNOHCorePackage/ComponentBinders/ViewComponentJSIBinder.h"
-#include "RNOHCorePackage/ComponentInstances/ViewComponentInstance.h"
 #include <react/renderer/components/view/ConcreteViewShadowNode.h>
 #include <react/renderer/components/view/ViewProps.h>
 #include <react/renderer/core/ConcreteComponentDescriptor.h>
@@ -65,12 +64,12 @@ using RNSVGImageDescriptor = facebook::react::ConcreteComponentDescriptor<RNSVGI
 class OriginalSvgComponentInstanceFactoryDelegate final : public rnoh::ComponentInstanceFactoryDelegate {
  public:
   rnoh::ComponentInstance::Shared create(rnoh::ComponentInstance::Context ctx) override {
-    if (ctx.componentName == kRNSVGSvgViewName || ctx.componentName == kRNSVGSvgViewAndroidName) {
-      return nullptr;
-    }
-    if (ctx.componentName.rfind("RNSVG", 0) == 0) {
-      return std::make_shared<rnoh::ViewComponentInstance>(std::move(ctx));
-    }
+    // All RNSVG* nodes (including RNSVGGroup, RNSVGPath, RNSVGDefs, gradients,
+    // shapes) MUST return nullptr so RNOH creates FallbackComponentInstances and
+    // MountingManagerCAPI forwards their mutations to ArkTS descriptorRegistry.
+    // Returning a C-API ViewComponentInstance causes MountingManagerCAPI to filter
+    // them out of ArkTS mutations, leaving OriginalSvgView.getDesc(childTag) undefined.
+    (void)ctx;
     return nullptr;
   }
 };
