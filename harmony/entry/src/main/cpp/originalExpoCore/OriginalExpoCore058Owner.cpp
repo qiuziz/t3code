@@ -167,6 +167,13 @@ jsi::Value resolveNativeExpoViewConfig(
          "accessibilityLabel", "accessibilityState", "pointerEvents", "testID"},
         {});
   }
+  if (moduleName == "T3NativeControls" && viewName == "FrostedCutout") {
+    return makeExpoViewConfig(
+        rt,
+        {"cutoutTop", "cutoutWidth", "cutoutHeight", "cutoutRadius", "appearance",
+         "accessible", "pointerEvents", "testID"},
+        {});
+  }
   if (moduleName == "T3NativeControls" && viewName == "SegmentedControl") {
     return makeExpoViewConfig(
         rt,

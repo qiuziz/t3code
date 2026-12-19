@@ -1,4 +1,5 @@
 import { OriginalWebView } from './OriginalWebView';
+import { OriginalReviewDiffView } from './OriginalReviewDiffView';
 import { ENRICHED_MARKDOWN_NAME, ENRICHED_MARKDOWN_TEXT_NAME, buildOriginalEnrichedMarkdownView } from './OriginalEnrichedMarkdown';
 import { OriginalSvgView, RNSVG_SVG_VIEW_NAME, RNSVG_SVG_VIEW_ANDROID_NAME } from './OriginalSvgView';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
@@ -9,6 +10,7 @@ import {
   RNComponentContext,
   RNOHPackage,
   RNViewBase,
+  Tag,
 } from '@rnoh/react-native-openharmony';
 import { resolveSfSymbolResource } from './OriginalSymbolMap';
 
@@ -28,6 +30,7 @@ const RNS_SEARCH_BAR_NAME: string = 'RNSSearchBar';
 const T3_SEGMENTED_CONTROL_NAME: string = 'ViewManagerAdapter_T3NativeControls_SegmentedControl';
 const T3_PRESENTATION_SOURCE_NAME: string = 'ViewManagerAdapter_T3NativeControls_PresentationSource';
 const HARMONY_WEB_VIEW_NAME: string = 'HarmonyWebView';
+const FROSTED_CUTOUT_NAME: string = 'ViewManagerAdapter_T3NativeControls_FrostedCutout';
 
 interface LayoutSafeAreaPayload {
   top: number;
@@ -571,6 +574,7 @@ struct OriginalMenuView {
   @State private entries: Array<FlattenedMenuEntry> = [];
   @State private menuTitle: string = '';
   @State private openOnLongPress: boolean = false;
+  @State private isMenuShown: boolean = false;
   private unregisterDescriptorChangesListener?: () => void = undefined;
 
   private applyDescriptor(desc: Descriptor): void {
@@ -645,14 +649,24 @@ struct OriginalMenuView {
       } else {
         Stack({ alignContent: Alignment.TopStart }) {
           ContentSlot(this.ctx.getContentForTag(this.tag))
+          Stack()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(Color.Transparent)
+            .onClick(() => {
+              if (this.entries.length > 0) {
+                this.isMenuShown = true;
+              }
+            })
         }
         .width('100%')
         .height('100%')
-        .bindMenu(this.buildNativeMenu(), {
+        .bindMenu(this.isMenuShown, this.buildNativeMenu(), {
           onAppear: () => {
             this.emitMenuEvent('openMenu', '');
           },
           onDisappear: () => {
+            this.isMenuShown = false;
             this.emitMenuEvent('closeMenu', '');
           },
         })
@@ -1013,7 +1027,7 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
   } else if (ctx.componentName === T3_TERMINAL_SURFACE_NAME) {
     OriginalTerminalSurfaceView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === T3_REVIEW_DIFF_SURFACE_NAME) {
-    OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+    OriginalReviewDiffView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === EXPO_CAMERA_VIEW_NAME) {
     OriginalExpoCameraView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === RNSVG_SVG_VIEW_NAME || ctx.componentName === RNSVG_SVG_VIEW_ANDROID_NAME) {
@@ -1028,6 +1042,8 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
     OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === HARMONY_WEB_VIEW_NAME) {
     OriginalWebView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === FROSTED_CUTOUT_NAME) {
+    OriginalFrostedCutoutView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
 }
 
@@ -1054,6 +1070,89 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
     map.set(T3_SEGMENTED_CONTROL_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(T3_PRESENTATION_SOURCE_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(HARMONY_WEB_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(FROSTED_CUTOUT_NAME, wrapBuilder(buildOriginalPassthroughView));
     return map;
+  }
+}
+
+@Component
+struct OriginalFrostedCutoutView {
+  public ctx!: RNComponentContext;
+  public tag: Tag = 0;
+
+  @State private cutoutTop: number = 0;
+  @State private cutoutWidth: number = 0;
+  @State private cutoutHeight: number = 0;
+  @State private cutoutRadius: number = 0;
+  @State private appearance: string = "dark";
+  private canvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
+  private canvasCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.canvasSettings);
+  private canvasReady: boolean = false;
+  private unregister?: () => void;
+
+  aboutToAppear(): void {
+    this.sync();
+    this.unregister = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(this.tag, () => {
+      this.sync();
+      this.drawCutout();
+    });
+  }
+
+  aboutToDisappear(): void {
+    this.unregister?.();
+  }
+
+  private sync(): void {
+    const desc = this.ctx.descriptorRegistry.getDescriptor<Descriptor>(this.tag);
+    const raw = (desc?.rawProps ?? {}) as Record<string, Object>;
+    this.cutoutTop = typeof raw["cutoutTop"] === "number" ? (raw["cutoutTop"] as number) : 0;
+    this.cutoutWidth = typeof raw["cutoutWidth"] === "number" ? (raw["cutoutWidth"] as number) : 0;
+    this.cutoutHeight = typeof raw["cutoutHeight"] === "number" ? (raw["cutoutHeight"] as number) : 0;
+    this.cutoutRadius = typeof raw["cutoutRadius"] === "number" ? (raw["cutoutRadius"] as number) : 0;
+    this.appearance = typeof raw["appearance"] === "string" ? (raw["appearance"] as string) : "dark";
+  }
+
+  private drawCutout(): void {
+    if (!this.canvasReady) return;
+    const w = this.canvasCtx.width;
+    const h = this.canvasCtx.height;
+    if (w <= 0 || h <= 0) return;
+    this.canvasCtx.clearRect(0, 0, w, h);
+    this.canvasCtx.save();
+    this.canvasCtx.fillStyle = this.appearance === "light" ? "rgba(248,250,252,0.82)" : "rgba(11,13,16,0.78)";
+    this.canvasCtx.beginPath();
+    this.canvasCtx.rect(0, 0, w, h);
+    if (this.cutoutWidth > 0 && this.cutoutHeight > 0) {
+      const cx = Math.max(0, (w - this.cutoutWidth) / 2);
+      const cy = Math.max(0, this.cutoutTop);
+      const cw = Math.min(w, this.cutoutWidth);
+      const ch = Math.min(h, this.cutoutHeight);
+      const r = Math.min(this.cutoutRadius, cw / 2, ch / 2);
+      this.canvasCtx.moveTo(cx + r, cy);
+      this.canvasCtx.lineTo(cx + cw - r, cy);
+      this.canvasCtx.arcTo(cx + cw, cy, cx + cw, cy + r, r);
+      this.canvasCtx.lineTo(cx + cw, cy + ch - r);
+      this.canvasCtx.arcTo(cx + cw, cy + ch, cx + cw - r, cy + ch, r);
+      this.canvasCtx.lineTo(cx + r, cy + ch);
+      this.canvasCtx.arcTo(cx, cy + ch, cx, cy + ch - r, r);
+      this.canvasCtx.lineTo(cx, cy + r);
+      this.canvasCtx.arcTo(cx, cy, cx + r, cy, r);
+      this.canvasCtx.closePath();
+    }
+    this.canvasCtx.fill("evenodd");
+    this.canvasCtx.restore();
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      Canvas(this.canvasCtx)
+        .width("100%")
+        .height("100%")
+        .hitTestBehavior(HitTestMode.None)
+        .onReady(() => {
+          this.canvasReady = true;
+          this.drawCutout();
+        })
+    }
   }
 }

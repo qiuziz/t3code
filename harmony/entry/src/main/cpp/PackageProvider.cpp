@@ -25,6 +25,7 @@ constexpr char kPresentationSourceName[] = "ViewManagerAdapter_T3NativeControls_
 constexpr char kLayoutMetricsName[] = "ViewManagerAdapter_T3NativeControls_LayoutMetrics";
 constexpr char kRNSSearchBarName[] = "RNSSearchBar";
 constexpr char kSegmentedControlName[] = "ViewManagerAdapter_T3NativeControls_SegmentedControl";
+constexpr char kFrostedCutoutName[] = "ViewManagerAdapter_T3NativeControls_FrostedCutout";
 constexpr char kHarmonyWebViewName[] = "HarmonyWebView";
 constexpr char kExpoPasteInputName[] = "ViewManagerAdapter_ExpoPasteInput";
 constexpr char kT3ComposerEditorName[] = "ViewManagerAdapter_T3ComposerEditor";
@@ -139,6 +140,10 @@ using RNSSearchBarShadowNode = facebook::react::ConcreteViewShadowNode<
     facebook::react::ViewProps,
     DynamicPayloadViewEventEmitter>;
 
+using FrostedCutoutShadowNode = facebook::react::ConcreteViewShadowNode<
+    kFrostedCutoutName,
+    facebook::react::ViewProps,
+    facebook::react::ViewEventEmitter>;
 using SegmentedControlShadowNode = facebook::react::ConcreteViewShadowNode<
     kSegmentedControlName,
     facebook::react::ViewProps,
@@ -418,6 +423,18 @@ class RNSSearchBarJSIBinder final : public rnoh::ViewComponentJSIBinder {
     events.setProperty(rt, "topClose", createDirectEvent(rt, "onClose"));
     events.setProperty(rt, "topOpen", createDirectEvent(rt, "onOpen"));
     return events;
+  }
+};
+
+class FrostedCutoutJSIBinder final : public rnoh::ViewComponentJSIBinder {
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = rnoh::ViewComponentJSIBinder::createNativeProps(rt);
+    props.setProperty(rt, "cutoutTop", true);
+    props.setProperty(rt, "cutoutWidth", true);
+    props.setProperty(rt, "cutoutHeight", true);
+    props.setProperty(rt, "cutoutRadius", true);
+    props.setProperty(rt, "appearance", true);
+    return props;
   }
 };
 
@@ -868,6 +885,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<LayoutMetricsShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<RNSSearchBarShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<SegmentedControlShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<FrostedCutoutShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<HarmonyWebViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoPasteInputShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<SymbolModuleShadowNode>>(),
@@ -894,6 +912,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         {kLayoutMetricsName, std::make_shared<LayoutMetricsJSIBinder>()},
         {kRNSSearchBarName, std::make_shared<RNSSearchBarJSIBinder>()},
         {kSegmentedControlName, std::make_shared<SegmentedControlJSIBinder>()},
+        {kFrostedCutoutName, std::make_shared<FrostedCutoutJSIBinder>()},
         {kHarmonyWebViewName, std::make_shared<HarmonyWebViewJSIBinder>()},
         {kExpoPasteInputName, std::make_shared<ExpoPasteInputJSIBinder>()},
         {kSymbolModuleName, std::make_shared<SymbolModuleJSIBinder>()},
