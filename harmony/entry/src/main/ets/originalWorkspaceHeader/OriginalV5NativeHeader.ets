@@ -46,7 +46,9 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
   if (key.includes('xmark') || label.includes('close') || label.includes('关闭')) return $r('sys.symbol.xmark');
   if (key.includes('arrow.clockwise') || label.includes('refresh')) return $r('sys.symbol.arrow_clockwise');
   if (key.includes('checkmark') || label.includes('done')) return $r('sys.symbol.checkmark');
-  if (key.includes('slider.horizontal') || label.includes('filter')) return $r('sys.symbol.slider_horizontal_2');
+  if (key.includes('arrow.triangle.branch') || key.includes('arrow.branch') || key.includes('point.3') || label.includes('git') || label.includes('branch')) return $r('sys.symbol.arrow_triangle_merge');
+  if (key.includes('terminal') || label.includes('terminal')) return $r('sys.symbol.chevron_right');
+  if (key.includes('slider.horizontal') || key.includes('line.3.horizontal.decrease') || label.includes('filter')) return $r('sys.symbol.slider_horizontal_2');
   if (key.includes('line.3.horizontal')) return $r('sys.symbol.line_3_horizontal');
   if (key.includes('keyboard') || key.includes('chevron.down')) return $r('sys.symbol.chevron_down');
   if (key.includes('chevron.left') || label.includes('back')) return $r('sys.symbol.chevron_left');
@@ -75,6 +77,67 @@ function estimateTextButtonWidth(title: string): number {
   return Math.min(180, Math.max(CONTROL_VP, Math.ceil(units * 9 + 32)));
 }
 
+interface RawHeaderMenuNode {
+  id?: string;
+  type?: string;
+  title?: string;
+  subtitle?: string;
+  disabled?: boolean;
+  destructive?: boolean;
+  state?: string;
+  children?: RawHeaderMenuNode[];
+}
+
+class HeaderMenuEntry {
+  public readonly id: string;
+  public readonly title: string;
+  public readonly subtitle: string;
+  public readonly disabled: boolean;
+  public readonly destructive: boolean;
+  public readonly checked: boolean;
+  constructor(id: string, title: string, subtitle: string, disabled: boolean, destructive: boolean, checked: boolean) {
+    this.id = id;
+    this.title = title;
+    this.subtitle = subtitle;
+    this.disabled = disabled;
+    this.destructive = destructive;
+    this.checked = checked;
+  }
+}
+
+function collectHeaderMenuEntries(node: RawHeaderMenuNode | undefined, out: HeaderMenuEntry[], depth: number): void {
+  if (node === undefined || node === null || depth > 4) return;
+  const children = node.children;
+  if (!Array.isArray(children)) return;
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child === undefined || child === null) continue;
+    if (child.type === 'menu' && Array.isArray(child.children)) {
+      collectHeaderMenuEntries(child, out, depth + 1);
+      continue;
+    }
+    const id = typeof child.id === 'string' ? child.id : '';
+    const title = typeof child.title === 'string' ? child.title.trim() : '';
+    if (id.length === 0 || title.length === 0) continue;
+    const subtitle = typeof child.subtitle === 'string' ? child.subtitle.trim() : '';
+    out.push(new HeaderMenuEntry(
+      id,
+      title,
+      subtitle,
+      child.disabled === true,
+      child.destructive === true,
+      child.state === 'on'
+    ));
+  }
+}
+
+function extractHeaderMenuEntries(rawMenu: Object | undefined): HeaderMenuEntry[] {
+  if (rawMenu === undefined || rawMenu === null) return [];
+  const entries: HeaderMenuEntry[] = [];
+  collectHeaderMenuEntries(rawMenu as RawHeaderMenuNode, entries, 0);
+  return entries;
+}
+
 class HeaderSlot {
   public tag: number;
   public mode: string;
@@ -85,8 +148,9 @@ class HeaderSlot {
   public iconName: string;
   public originX: number;
   public searches: boolean;
+  public menuEntries: HeaderMenuEntry[];
   public content?: Content;
-  constructor(row: HeaderRowInput, mode: string, width: number, content?: Content, iconName: string = '', originX: number = 0) {
+  constructor(row: HeaderRowInput, mode: string, width: number, content?: Content, iconName: string = '', originX: number = 0, menuEntries: HeaderMenuEntry[] = []) {
     this.tag = row.tag;
     this.mode = mode;
     this.title = row.title;
@@ -96,6 +160,7 @@ class HeaderSlot {
     this.iconName = iconName;
     this.originX = originX;
     this.searches = row.searches;
+    this.menuEntries = menuEntries;
     this.content = content;
   }
 }
@@ -339,19 +404,23 @@ export struct OriginalV5NativeHeader {
         }
         let iconName = '';
         let originX = 0;
+        let menuEntries: HeaderMenuEntry[] = [];
         if (child.type === RNSStackHeaderItemIOS.NAME) {
           const itemDesc = reg.getDescriptor<RNSStackHeaderItemIOS.Descriptor>(tag);
           iconName = extractIconName(itemDesc.rawProps.icon as Object | undefined);
           if (iconName.length === 0 && input.searches) iconName = 'magnifyingglass';
           const ox = itemDesc.layoutMetrics.frame.origin.x;
           if (Number.isFinite(ox)) originX = ox;
+          if (mode === 'menu') {
+            menuEntries = extractHeaderMenuEntries(itemDesc.rawProps.menu as Object | undefined);
+          }
         }
-        const isTextOnlyButton = mode === 'button' && headerButtonSymbol(iconName, input.title) === undefined;
+        const isTextOnlyButton = (mode === 'button' || mode === 'menu') && headerButtonSymbol(iconName, input.title) === undefined;
         const width = mode === 'react' ? input.actualWidth :
           (mode === 'fixed' ? Math.min(128, input.spacerWidth) :
             (mode === 'flexible' ? 0 :
               (isTextOnlyButton ? estimateTextButtonWidth(input.title) : CONTROL_VP)));
-        const slot = new HeaderSlot(input, mode, width, content, iconName, originX);
+        const slot = new HeaderSlot(input, mode, width, content, iconName, originX, menuEntries);
         switch (input.placement) {
           case 'leading': shape.leading.push(slot); break;
           case 'trailing': shape.trailing.push(slot); break;
@@ -518,6 +587,31 @@ export struct OriginalV5NativeHeader {
     new RNSStackHeaderItemIOS.EventEmitter(this.ctx.rnInstance, tag).emit('headerItemPress', new EmptyHeaderEvent());
   }
 
+  private triggerMenuAction(menuItemId: string): void {
+    if (!this.isCurrent() || this.header.configTag <= 0 || menuItemId.length === 0) return;
+    new RNSStackHeaderConfigIOS.EventEmitter(this.ctx.rnInstance, this.header.configTag)
+      .emit('menuItemPress', { menuItemId: menuItemId });
+  }
+
+  @Builder
+  private headerMenuBuilder(slot: HeaderSlot): void {
+    Menu() {
+      ForEach(slot.menuEntries, (entry: HeaderMenuEntry): void => {
+        MenuItem({
+          content: entry.checked ? ('✓ ' + entry.title) : entry.title,
+          labelInfo: entry.subtitle.length > 0 ? entry.subtitle : undefined,
+        })
+          .enabled(!entry.disabled)
+          .contentFontColor(entry.destructive ? '#FFFF3B30' : (this.isDarkHeader() ? '#FFFFFFFF' : '#FF171717'))
+          .onClick((): void => {
+            if (!entry.disabled) {
+              this.triggerMenuAction(entry.id);
+            }
+          })
+      }, (entry: HeaderMenuEntry): string => entry.id)
+    }
+  }
+
   private back(): void {
     if (!this.isCurrent()) return;
     const screen = this.screen();
@@ -609,6 +703,39 @@ export struct OriginalV5NativeHeader {
                   .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
                   .enabled(!slot.disabled).accessibilityText(slot.title)
                   .onClick((): void => { this.press(slot.tag); })
+              }
+            } else if (slot.mode === 'menu') {
+              if (headerButtonSymbol(slot.iconName, slot.title) !== undefined) {
+                Stack({ alignContent: Alignment.Center }) {
+                  Button({ type: ButtonType.Circle, stateEffect: true }) {
+                    SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
+                      .fontSize(20).fontColor([this.header.tint])
+                  }
+                  .width(38).height(38)
+                  .backgroundColor(this.headerPillBg())
+                  .backgroundBlurStyle(BlurStyle.Thin)
+                  .border({ width: 1, color: this.headerPillBorder() })
+                  .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
+                  .enabled(!slot.disabled && slot.menuEntries.length > 0).accessibilityText(slot.title)
+                  .bindMenu(this.headerMenuBuilder(slot))
+                }.width(slot.width).height(CONTROL_VP)
+              } else {
+                Button({ type: ButtonType.Capsule, stateEffect: true }) {
+                  Text(slot.title)
+                    .fontSize(15).fontWeight(FontWeight.Medium)
+                    .fontColor(this.header.tint)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                  .height(36)
+                  .constraintSize({ minWidth: slot.width })
+                  .padding({ left: 14, right: 14 })
+                  .backgroundColor(this.headerPillBg())
+                  .backgroundBlurStyle(BlurStyle.Thin)
+                  .border({ width: 1, color: this.headerPillBorder() })
+                  .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
+                  .enabled(!slot.disabled && slot.menuEntries.length > 0).accessibilityText(slot.title)
+                  .bindMenu(this.headerMenuBuilder(slot))
               }
             }
             // A flexible spacer is zero in a tight strip; it cannot hide a React item to create a fake slot.

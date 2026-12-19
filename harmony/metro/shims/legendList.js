@@ -1,7 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const React = require("react");
-const { FlatList, StyleSheet } = require("react-native");
+const { FlatList, Keyboard, StyleSheet } = require("react-native");
 
 function readInsetNumber(src) {
   if (typeof src === "number" && Number.isFinite(src) && src > 0) return src;
@@ -102,15 +102,26 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     if (!contentInsetEndAdjustment) return undefined;
     const t1 = setTimeout(syncEndAdjustment, 120);
     const t2 = setTimeout(syncEndAdjustment, 400);
+    let subShow = null;
+    let subHide = null;
+    try {
+      if (Keyboard && typeof Keyboard.addListener === "function") {
+        subShow = Keyboard.addListener("keyboardDidShow", syncEndAdjustment);
+        subHide = Keyboard.addListener("keyboardDidHide", syncEndAdjustment);
+      }
+    } catch {}
     return function () {
       clearTimeout(t1);
       clearTimeout(t2);
+      try { subShow && subShow.remove && subShow.remove(); } catch {}
+      try { subHide && subHide.remove && subHide.remove(); } catch {}
     };
   }, [syncEndAdjustment, safeData.length, dataKey]);
   const startReachedFiredRef = React.useRef(false);
   const prevFirstKeyRef = React.useRef(null);
   const prevDataLenRef = React.useRef(safeData.length);
   const prevContentHeightRef = React.useRef(0);
+  const initialScrolledKeyRef = React.useRef(null);
 
   const resolveKey = React.useCallback(function (item, index) {
     if (typeof keyExtractor === "function") {
@@ -249,7 +260,12 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     };
     notifyListeners();
 
-    if (maintainVisibleContentPosition && prependedRef.current && prevCh > 0 && ch > prevCh) {
+    if (initialScrollAtEnd && safeData.length > 0 && ch > 0 && initialScrolledKeyRef.current !== currentKey) {
+      initialScrolledKeyRef.current = currentKey;
+      try {
+        innerRef.current && innerRef.current.scrollToEnd({ animated: false });
+      } catch {}
+    } else if (maintainVisibleContentPosition && prependedRef.current && prevCh > 0 && ch > prevCh) {
       prependedRef.current = false;
       const delta = ch - prevCh;
       const targetOffset = Math.max(0, (metrics.scroll || 0) + delta);
@@ -265,7 +281,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     if (typeof onContentSizeChange === "function") {
       onContentSizeChange(w, ch);
     }
-  }, [maintainVisibleContentPosition, maintainScrollAtEnd, onContentSizeChange, notifyListeners]);
+  }, [initialScrollAtEnd, safeData.length, currentKey, maintainVisibleContentPosition, maintainScrollAtEnd, onContentSizeChange, notifyListeners]);
 
   const resolvedMaintainVisibleContentPosition =
     maintainVisibleContentPosition === true
@@ -284,7 +300,9 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   const propTopInset = propContentInset && typeof propContentInset.top === "number" && Number.isFinite(propContentInset.top)
     ? Math.max(0, propContentInset.top)
     : 0;
-  const effectiveBottomInset = Math.max(reportedBottomInset, endAdjNow, propBottomInset);
+  const keyboardBottomOffset = typeof keyboardOffset === "number" && Number.isFinite(keyboardOffset) && keyboardOffset > 0 ? keyboardOffset : 0;
+  const anchoredSpace = typeof anchoredEndSpace === "number" && Number.isFinite(anchoredEndSpace) && anchoredEndSpace > 0 ? anchoredEndSpace : 0;
+  const effectiveBottomInset = Math.max(reportedBottomInset, endAdjNow, propBottomInset, keyboardBottomOffset, anchoredSpace);
   const effectiveTopInset = Math.max(reportedTopInset, propTopInset);
   const flatContentStyle = contentContainerStyle ? StyleSheet.flatten(contentContainerStyle) : null;
   const basePaddingBottom = flatContentStyle && typeof flatContentStyle.paddingBottom === "number"
@@ -320,6 +338,12 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     onEndReached: onEndReached,
     scrollEventThrottle: rest.scrollEventThrottle || 16,
     removeClippedSubviews: false,
+    onScrollToIndexFailed: rest.onScrollToIndexFailed || function (info) {
+      try {
+        const est = (info && typeof info.averageItemLength === "number" ? info.averageItemLength : 72) * (info && typeof info.index === "number" ? info.index : 0);
+        innerRef.current && innerRef.current.scrollToOffset({ offset: Math.max(0, est), animated: false });
+      } catch {}
+    },
   });
 });
 
