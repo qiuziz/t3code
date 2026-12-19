@@ -458,6 +458,17 @@ export struct OriginalV5NativeHeader {
         const t = s.title.toLowerCase();
         return k.includes('square.and.pencil') || t.includes('new task') || t.includes('new thread') || t.includes('new chat') || t.includes('compose');
       };
+      // Compact home (no Liquid Glass) declares compose as a leading item while Search stays
+      // trailing, so compose lands top-left and the magnifier top-right. iOS keeps both on the
+      // trailing edge, compose before Search. Only when not in wide split, where the detail
+      // column owns its own leading compose.
+      if (!this.wideSplitActive && !shape.trailing.some((s: HeaderSlot): boolean => isComposeSlot(s)) &&
+        shape.leading.some((s: HeaderSlot): boolean => isComposeSlot(s)) &&
+        shape.trailing.some((s: HeaderSlot): boolean => s.iconName.toLowerCase().includes('magnifyingglass') || s.searches)) {
+        const moved = shape.leading.filter((s: HeaderSlot): boolean => isComposeSlot(s));
+        shape.leading = shape.leading.filter((s: HeaderSlot): boolean => !isComposeSlot(s));
+        shape.trailing = moved.concat(shape.trailing);
+      }
       const trailingHasCompose = shape.trailing.some((s: HeaderSlot): boolean => isComposeSlot(s));
       if (trailingHasCompose) {
         shape.leading = shape.leading.filter((s: HeaderSlot): boolean => !isComposeSlot(s));

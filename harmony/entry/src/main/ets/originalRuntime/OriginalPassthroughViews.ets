@@ -827,6 +827,8 @@ struct OriginalExpoCameraView {
 struct OriginalLayoutMetricsView {
   public ctx!: RNComponentContext;
   public tag: number = 0;
+  @StorageProp('t3OriginalOwnedPageWidthVp') @Watch('onOwnedPageViewport') private ownedPageWidthVp: number = 0;
+  @StorageProp('t3OriginalOwnedPageHeightVp') @Watch('onOwnedPageViewport') private ownedPageHeightVp: number = 0;
   private lastKey: string = '';
   private emitTimer: number = -1;
   private pendingW: number = 0;
@@ -862,6 +864,12 @@ struct OriginalLayoutMetricsView {
     this.ctx.rnInstance.emitComponentEvent(this.tag, 'metricsChange', payload);
   }
 
+  private onOwnedPageViewport(): void {
+    if (this.ownedPageWidthVp > 0 && this.ownedPageHeightVp > 0) {
+      this.emitArea(this.ownedPageWidthVp, this.ownedPageHeightVp);
+    }
+  }
+
   private emitArea(width: number, height: number): void {
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
     if (this.lastKey.length === 0) {
@@ -884,6 +892,10 @@ struct OriginalLayoutMetricsView {
         .height('100%')
         .hitTestBehavior(HitTestMode.None)
         .onAreaChange((_oldVal: Area, newVal: Area): void => {
+          if (this.ownedPageWidthVp > 0 && this.ownedPageHeightVp > 0) {
+            this.emitArea(this.ownedPageWidthVp, this.ownedPageHeightVp);
+            return;
+          }
           this.emitArea(Number(newVal.width), Number(newVal.height));
         })
     }

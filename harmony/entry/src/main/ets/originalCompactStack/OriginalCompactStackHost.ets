@@ -185,6 +185,8 @@ struct CompactStackDestination {
     }
       .hideTitleBar(true)
       .backgroundColor(Color.Transparent)
+      // Top destination blocks hits so transparent content cannot pass through to the page below.
+      .hitTestBehavior(HitTestMode.Block)
       .onWillAppear((): void => { this.getEmitter()?.emit('willAppear', new CompactLifecyclePayload()); })
       .onShown((): void => {
         this.shown = true;
