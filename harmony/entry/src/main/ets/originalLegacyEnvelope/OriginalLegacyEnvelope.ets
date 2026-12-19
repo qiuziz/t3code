@@ -260,7 +260,7 @@ struct OriginalLegacyPushDestination {
     // Only the top destination may receive hits; covered pages must not catch
     // touches that pass through transparent content above them.
     .enabled(this.nativeTop)
-    .hitTestBehavior(this.nativeTop ? HitTestMode.Block : HitTestMode.None)
+    .hitTestBehavior(this.nativeTop ? HitTestMode.Default : HitTestMode.None)
     .onWillShow((): void => {
       this.syncNativeTop();
       this.reported = false;
@@ -423,7 +423,9 @@ struct OriginalLegacyEnvelopeHost {
       ctx: this.ctx, slot: payload as LegacyDestinationSlot,
       isNativeTop: (route: LegacyRoute): boolean => {
         const current = this.nav.getAllPathName();
-        return this.visible && route.owner === this.tag && current.length > 0 &&
+        // Empty native path means the stack has not committed yet; keep the first screen interactive.
+        if (current.length === 0) return true;
+        return this.visible && route.owner === this.tag &&
           current[current.length - 1] === route.pathName;
       },
       pathDepth: (): number => this.nav.getAllPathName().length,

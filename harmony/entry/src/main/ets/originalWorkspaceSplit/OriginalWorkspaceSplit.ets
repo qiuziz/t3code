@@ -351,7 +351,7 @@ struct OriginalWorkspaceSplitHost {
         ? (IosTheme.isDark ? '#FF151518' : '#FFEDEAF4')
         : (IosTheme.isDark ? '#FF0B0B0D' : '#FFF8F7F9'))
       .enabled(active)
-      .hitTestBehavior(active ? HitTestMode.Block : HitTestMode.None)
+      .hitTestBehavior(active ? HitTestMode.Default : HitTestMode.None)
       .accessibilityLevel(active ? 'auto' : 'no-hide-descendants')
       .onAreaChange((_old: Area, area: Area): void => { this.observeColumnBox(binding, area); })
       .onVisibleAreaChange([0.0, 1.0], (_up: boolean, ratio: number): void => {
