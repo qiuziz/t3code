@@ -55,10 +55,12 @@ jsi::Value makeResolvedPromise(jsi::Runtime& rt, jsi::Value value) {
   return resolveFn.callWithThis(rt, promiseCtor, std::move(value));
 }
 
-class OriginalT3ComposerEditorModule final : public rnoh::TurboModule {
+class OriginalT3ComposerEditorModule final : public rnoh::ArkTSTurboModule {
  public:
   explicit OriginalT3ComposerEditorModule(rnoh::ArkTSTurboModule::Context context)
-      : TurboModule(std::move(context), "T3ComposerEditor") {}
+      : ArkTSTurboModule(std::move(context), "T3ComposerEditor") {
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(writeContextClipboard, 2));
+  }
 
   jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {
     if (propName.utf8(rt) == "ViewPrototypes") {
@@ -73,7 +75,7 @@ class OriginalT3ComposerEditorModule final : public rnoh::TurboModule {
       }
       return jsi::Value(rt, *protoCache_);
     }
-    return TurboModule::get(rt, propName);
+    return ArkTSTurboModule::get(rt, propName);
   }
 
  private:
@@ -85,10 +87,7 @@ class OriginalT3NativeControlsModule final : public rnoh::ArkTSTurboModule {
  public:
   explicit OriginalT3NativeControlsModule(rnoh::ArkTSTurboModule::Context context)
       : ArkTSTurboModule(std::move(context), "T3NativeControls") {
-    methodMap_["is24HourFormat"] = {
-        0, +[](jsi::Runtime&, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
-          return jsi::Value(true);
-        }};
+    methodMap_.insert(ARK_METHOD_METADATA(is24HourFormat, 0));
     methodMap_.insert(ARK_METHOD_METADATA(isFilePreviewFinished, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(presentVideo, 4));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(presentFile, 4));

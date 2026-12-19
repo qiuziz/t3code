@@ -3,6 +3,7 @@ import { fileIo as fs, fileUri, picker } from "@kit.CoreFileKit";
 import { filePreview } from "@kit.PreviewKit";
 import { systemShare } from "@kit.ShareKit";
 import { uniformTypeDescriptor as utd } from "@kit.ArkData";
+import { i18n } from "@kit.LocalizationKit";
 import { UITurboModule, UITurboModuleContext } from "@rnoh/react-native-openharmony";
 
 interface PendingPreviewSession {
@@ -104,6 +105,14 @@ function resolveUtdType(ext: string): string {
 }
 
 class OriginalT3NativeControlsModule extends UITurboModule {
+  public is24HourFormat(): boolean {
+    try {
+      return i18n.System.is24HourClock();
+    } catch (_error) {
+      return true;
+    }
+  }
+
   private readonly activePreviews: Set<string> = new Set();
   private readonly pendingSessions: Map<string, PendingPreviewSession> = new Map();
 
