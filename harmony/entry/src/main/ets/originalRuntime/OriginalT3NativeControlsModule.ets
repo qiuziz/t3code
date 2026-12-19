@@ -1,30 +1,98 @@
-import { common } from "@kit.AbilityKit";
+import { common, Want, wantConstant } from "@kit.AbilityKit";
 import { fileIo as fs, fileUri, picker } from "@kit.CoreFileKit";
+import { filePreview } from "@kit.PreviewKit";
 import { systemShare } from "@kit.ShareKit";
 import { uniformTypeDescriptor as utd } from "@kit.ArkData";
 import { UITurboModule, UITurboModuleContext } from "@rnoh/react-native-openharmony";
 
+interface PendingPreviewSession {
+  names: string[];
+  selectedIndex: number;
+  opened: boolean;
+}
+
 function stripFileScheme(uri: string): string {
   if (!uri) return "";
   if (uri.startsWith("file://")) {
-    return uri.slice("file://".length);
+    const rest = uri.slice("file://".length);
+    // Handle file://com.qiuz.t3code.mobile/data/... vs file:///data/...
+    if (rest.startsWith("/")) {
+      return rest;
+    }
+    const slash = rest.indexOf("/");
+    return slash >= 0 ? rest.slice(slash) : rest;
   }
   return uri;
 }
 
+function isRemoteHttpUri(uri: string): boolean {
+  return uri.startsWith("http://") || uri.startsWith("https://");
+}
+
 function inferExtension(path: string, mimeType: string): string {
-  const dot = path.lastIndexOf(".");
-  if (dot >= 0 && dot < path.length - 1) {
-    const ext = path.slice(dot + 1).toLowerCase();
+  const clean = path.split("?")[0].split("#")[0];
+  const dot = clean.lastIndexOf(".");
+  if (dot >= 0 && dot < clean.length - 1) {
+    const ext = clean.slice(dot + 1).toLowerCase();
     if (ext.length <= 6 && /^[a-z0-9]+$/.test(ext)) return ext;
   }
   const m = mimeType.toLowerCase();
+  if (m.includes("mp4")) return "mp4";
+  if (m.includes("quicktime")) return "mov";
+  if (m.includes("webm")) return "webm";
   if (m.includes("png")) return "png";
   if (m.includes("jpeg") || m.includes("jpg")) return "jpg";
   if (m.includes("webp")) return "webp";
   if (m.includes("gif")) return "gif";
   if (m.includes("pdf")) return "pdf";
+  if (m.includes("wav")) return "wav";
+  if (m.includes("mpeg")) return "mp3";
+  if (m.includes("html")) return "html";
+  if (m.includes("json")) return "json";
+  if (m.includes("text")) return "txt";
   return "bin";
+}
+
+function inferMimeType(ext: string, fallback: string): string {
+  switch (ext) {
+    case "mp4": return "video/mp4";
+    case "mov": return "video/quicktime";
+    case "mkv": return "video/x-matroska";
+    case "webm": return "video/webm";
+    case "png": return "image/png";
+    case "jpg":
+    case "jpeg": return "image/jpeg";
+    case "webp": return "image/webp";
+    case "gif": return "image/gif";
+    case "svg": return "image/svg+xml";
+    case "pdf": return "application/pdf";
+    case "txt":
+    case "md":
+    case "log":
+    case "ts":
+    case "tsx":
+    case "js":
+    case "jsx":
+    case "py":
+    case "rs":
+    case "go":
+    case "java":
+    case "cpp":
+    case "c":
+    case "h":
+    case "ets":
+    case "sh":
+    case "yaml":
+    case "yml":
+    case "toml": return "text/plain";
+    case "json": return "application/json";
+    case "html":
+    case "htm": return "text/html";
+    case "wav": return "audio/wav";
+    case "mp3": return "audio/mpeg";
+    case "m4a": return "audio/mp4";
+    default: return fallback || "application/octet-stream";
+  }
 }
 
 function resolveUtdType(ext: string): string {
@@ -36,6 +104,164 @@ function resolveUtdType(ext: string): string {
 }
 
 class OriginalT3NativeControlsModule extends UITurboModule {
+  private readonly activePreviews: Set<string> = new Set();
+  private readonly pendingSessions: Map<string, PendingPreviewSession> = new Map();
+
+  private toSandboxUri(rawUri: string): string {
+    if (isRemoteHttpUri(rawUri)) {
+      return rawUri;
+    }
+    const localPath = stripFileScheme(rawUri);
+    if (!localPath) {
+      return rawUri;
+    }
+    try {
+      return fileUri.getUriFromPath(localPath);
+    } catch (_) {
+      return rawUri.startsWith("file://") ? rawUri : `file://${localPath}`;
+    }
+  }
+
+  private async openPreviewInternal(
+    uri: string,
+    title: string,
+    identifier: string,
+    fallbackMime: string
+  ): Promise<void> {
+    if (!uri) {
+      return;
+    }
+    const context = this.ctx.uiAbilityContext as common.UIAbilityContext | undefined;
+    if (!context) {
+      return;
+    }
+    const ext = inferExtension(uri, fallbackMime);
+    const mimeType = inferMimeType(ext, fallbackMime);
+    const displayTitle = (title && title.trim().length > 0) ? title.trim() : `Preview.${ext}`;
+    const targetUri = this.toSandboxUri(uri);
+    const key = identifier || targetUri;
+    this.activePreviews.add(key);
+
+    try {
+      if (!isRemoteHttpUri(targetUri)) {
+        try {
+          const canOpen: boolean = await filePreview.canPreview(context, targetUri);
+          if (canOpen) {
+            const info: filePreview.PreviewInfo = {
+              title: displayTitle,
+              uri: targetUri,
+              mimeType: mimeType,
+            };
+            await filePreview.openPreview(context, info);
+            return;
+          }
+        } catch (_previewErr) {
+          // Fall through to system viewData ability
+        }
+      }
+
+      const want: Want = {
+        action: "ohos.want.action.viewData",
+        uri: targetUri,
+        type: mimeType,
+        flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION,
+      };
+      try {
+        await context.startAbility(want);
+        return;
+      } catch (_viewErr) {
+        if (!isRemoteHttpUri(uri)) {
+          await this.shareFileFromSource(uri, displayTitle, "");
+        }
+      }
+    } finally {
+      this.activePreviews.delete(key);
+    }
+  }
+
+  public isFilePreviewFinished(identifier: string): boolean {
+    if (!identifier) {
+      return true;
+    }
+    return !this.activePreviews.has(identifier) && !this.pendingSessions.has(identifier);
+  }
+
+  public async presentVideo(
+    uri: string,
+    title: string,
+    _sourceIdentifier: string,
+    identifier: string
+  ): Promise<void> {
+    await this.openPreviewInternal(uri, title, identifier, "video/mp4");
+  }
+
+  public async presentFile(
+    uri: string,
+    name: string,
+    _sourceIdentifier: string,
+    identifier: string
+  ): Promise<void> {
+    await this.openPreviewInternal(uri, name, identifier, "application/octet-stream");
+  }
+
+  public async presentFiles(
+    uris: Array<string | null>,
+    names: string[],
+    selectedIndex: number,
+    _sourceIdentifiers: string[],
+    identifier: string
+  ): Promise<void> {
+    const safeUris = Array.isArray(uris) ? uris : [];
+    const safeNames = Array.isArray(names) ? names : [];
+    const idx = (typeof selectedIndex === "number" && selectedIndex >= 0 && selectedIndex < safeUris.length)
+      ? selectedIndex
+      : 0;
+    const chosenUri = safeUris[idx];
+    const chosenName = safeNames[idx] ?? "Preview";
+    if (typeof chosenUri === "string" && chosenUri.length > 0) {
+      await this.openPreviewInternal(chosenUri, chosenName, identifier, "image/png");
+      return;
+    }
+    // URI has not finished downloading yet; hold session until updateFile delivers it.
+    if (identifier) {
+      this.pendingSessions.set(identifier, {
+        names: safeNames,
+        selectedIndex: idx,
+        opened: false,
+      });
+    }
+  }
+
+  public async updateFile(identifier: string, index: number, uri: string | null): Promise<void> {
+    if (!identifier || typeof uri !== "string" || uri.length === 0) {
+      return;
+    }
+    const session = this.pendingSessions.get(identifier);
+    if (!session || session.opened) {
+      return;
+    }
+    if (index === session.selectedIndex || session.selectedIndex < 0) {
+      session.opened = true;
+      this.pendingSessions.delete(identifier);
+      const name = session.names[index] ?? "Preview";
+      await this.openPreviewInternal(uri, name, identifier, "image/png");
+    }
+  }
+
+  public async dismissFile(identifier: string): Promise<void> {
+    if (identifier) {
+      this.activePreviews.delete(identifier);
+      this.pendingSessions.delete(identifier);
+    }
+    const context = this.ctx.uiAbilityContext as common.UIAbilityContext | undefined;
+    if (!context) {
+      return;
+    }
+    try {
+      await filePreview.closePreview(context);
+    } catch (_) {}
+  }
+
   private async saveViaPicker(srcPath: string, suggestedName: string): Promise<void> {
     const context = this.ctx.uiAbilityContext as common.UIAbilityContext;
     const documentPicker = new picker.DocumentViewPicker(context);
@@ -61,7 +287,7 @@ class OriginalT3NativeControlsModule extends UITurboModule {
     const safeName = (title && title.trim().length > 0) ? title.trim() : `t3code-export.${ext}`;
     try {
       const context = this.ctx.uiAbilityContext as common.UIAbilityContext;
-      const shareUri = uri.startsWith("file://") ? uri : fileUri.getUriFromPath(localPath);
+      const shareUri = this.toSandboxUri(uri);
       const data = new systemShare.SharedData({
         utd: resolveUtdType(ext),
         uri: shareUri,
