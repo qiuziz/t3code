@@ -84,6 +84,15 @@ struct CompactStackDestination {
   private lastViewport?: CompactBodyMeasure;
   private shown: boolean = false;
   private lastBackAt: number = -1000;
+  // Reactive mirror of isTop so the destination re-evaluates hit blocking
+  // whenever the host publishes a new stack top revision.
+  @StorageProp('t3OriginalCompactStackTopRevision') @Watch('syncTop') private stackTopRevision: number = 0;
+  @State private topNow: boolean = true;
+
+  private syncTop(): void {
+    const next = this.isTop();
+    if (this.topNow !== next) this.topNow = next;
+  }
 
   aboutToAppear(): void {
     activeCompactBackSeq += 1;
@@ -93,6 +102,7 @@ struct CompactStackDestination {
       dispatch: (): void => { this.forwardOriginalBack(); },
       shownSeq: activeCompactBackSeq,
     });
+    this.syncTop();
   }
 
   aboutToDisappear(): void {
@@ -185,11 +195,17 @@ struct CompactStackDestination {
     }
       .hideTitleBar(true)
       .backgroundColor(Color.Transparent)
-      // Top destination blocks hits so transparent content cannot pass through to the page below.
-      .hitTestBehavior(HitTestMode.Block)
-      .onWillAppear((): void => { this.getEmitter()?.emit('willAppear', new CompactLifecyclePayload()); })
+      // Top destination blocks hits so transparent content cannot pass through to the page below;
+      // covered destinations are disabled and pass hits through to nothing beneath them.
+      .enabled(this.topNow)
+      .hitTestBehavior(this.topNow ? HitTestMode.Block : HitTestMode.None)
+      .onWillAppear((): void => {
+        this.syncTop();
+        this.getEmitter()?.emit('willAppear', new CompactLifecyclePayload());
+      })
       .onShown((): void => {
         this.shown = true;
+        this.syncTop();
         const entry = activeCompactBackHandlers.get(this.destination.identity.tag);
         if (entry !== undefined) {
           activeCompactBackSeq += 1;
@@ -210,6 +226,11 @@ struct CompactStackDestination {
         return true;
       })
   }
+}
+
+function publishCompactStackTopRevision(): void {
+  const rev = AppStorage.get<number>('t3OriginalCompactStackTopRevision') ?? 0;
+  AppStorage.setOrCreate<number>('t3OriginalCompactStackTopRevision', rev + 1);
 }
 
 @Component
@@ -330,6 +351,7 @@ struct OriginalCompactStackHost {
       throw new Error('Original compact stack native path did not commit');
     }
     this.applied = desired;
+    publishCompactStackTopRevision();
     for (const old of before) {
       if (!desired.some((wanted: StackRouteIdentity): boolean => sameRoute(wanted, old)) &&
         liveScreen(this.ctx, this.tag, old)?.rawProps.activityMode === 'detached') {

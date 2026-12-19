@@ -6,6 +6,7 @@
 #include "RNOH/generated/components/RNSScreenStackHeaderConfigJSIBinder.h"
 #include "RNOH/generated/components/RNSScreenStackHeaderSubviewJSIBinder.h"
 #include <react/renderer/components/t3_original_legacy_envelope/ComponentDescriptors.h>
+#include <react/renderer/components/t3_original_legacy_envelope/ShadowNodes.h>
 #include <react/renderer/components/t3_original_legacy_envelope/EventEmitters.h>
 #include <react/renderer/components/t3_original_legacy_envelope/Props.h>
 #include <react/renderer/components/view/ConcreteViewShadowNode.h>
@@ -53,6 +54,42 @@ using LegacyHeaderSubviewNode = react::ConcreteViewShadowNode<
     kLegacyEnvelopeHeaderSubview, react::RNSScreenStackHeaderSubviewProps, react::RNSScreenStackHeaderSubviewEventEmitter>;
 using LegacyHeaderDescriptor = react::ConcreteComponentDescriptor<LegacyHeaderNode>;
 using LegacyHeaderSubviewDescriptor = react::ConcreteComponentDescriptor<LegacyHeaderSubviewNode>;
+
+// 1:1 iOS UINavigationController touch isolation for the legacy RNSScreenStack:
+// only the topmost active (activityState == 2) RNSScreen may receive RNOH C++
+// hits; underlying and preloaded screens get PointerEventsMode::None.
+class LegacyStackDescriptor final : public react::ConcreteComponentDescriptor<react::RNSScreenStackShadowNode> {
+ public:
+  using ConcreteComponentDescriptor::ConcreteComponentDescriptor;
+  void adopt(react::ShadowNode& shadowNode) const override {
+    ConcreteComponentDescriptor::adopt(shadowNode);
+    auto& hostNode = static_cast<react::RNSScreenStackShadowNode&>(shadowNode);
+    const auto children = hostNode.getChildren();
+    int topActiveIdx = -1;
+    for (int i = static_cast<int>(children.size()) - 1; i >= 0; --i) {
+      const auto screenNode = std::dynamic_pointer_cast<const LegacyScreen>(children[i]);
+      if (!screenNode) continue;
+      const auto screenProps = std::static_pointer_cast<const react::RNSScreenProps>(screenNode->getProps());
+      if (screenProps && screenProps->activityState == 2.0f) {
+        topActiveIdx = i;
+        break;
+      }
+    }
+    for (int i = 0; i < static_cast<int>(children.size()); ++i) {
+      const auto screenNode = std::dynamic_pointer_cast<const LegacyScreen>(children[i]);
+      if (!screenNode) continue;
+      const auto screenProps = std::static_pointer_cast<const react::RNSScreenProps>(screenNode->getProps());
+      if (!screenProps) continue;
+      const auto desired = (i == topActiveIdx) ? react::PointerEventsMode::Auto : react::PointerEventsMode::None;
+      if (screenProps->pointerEvents != desired) {
+        auto nextProps = std::make_shared<react::RNSScreenProps>(*screenProps);
+        nextProps->pointerEvents = desired;
+        auto nextChild = screenNode->clone({.props = nextProps});
+        hostNode.replaceChild(*screenNode, nextChild);
+      }
+    }
+  }
+};
 
 bool ownNumber(napi_env env, napi_value object, char const* name, double& output) {
   if (!object) return false;
@@ -130,7 +167,7 @@ class OriginalLegacyEnvelopePackage final : public Package {
  public:
   explicit OriginalLegacyEnvelopePackage(Context ctx) : Package(ctx) {}
   std::vector<react::ComponentDescriptorProvider> createComponentDescriptorProviders() override {
-    return {react::concreteComponentDescriptorProvider<react::RNSScreenStackComponentDescriptor>(),
+    return {react::concreteComponentDescriptorProvider<LegacyStackDescriptor>(),
             react::concreteComponentDescriptorProvider<LegacyScreenDescriptor>(),
             react::concreteComponentDescriptorProvider<LegacyHeaderDescriptor>(),
             react::concreteComponentDescriptorProvider<LegacyHeaderSubviewDescriptor>()};
