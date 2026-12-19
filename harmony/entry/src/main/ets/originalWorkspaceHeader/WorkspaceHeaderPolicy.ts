@@ -47,8 +47,9 @@ export function classifiesHeaderRow(config: number, input: HeaderRowInput): stri
     return input.actualWidth > 0 && input.actualHeight > 0 &&
       Number.isFinite(input.actualWidth) && Number.isFinite(input.actualHeight) ? 'react' : 'pending';
   }
-  if (!side || input.hasMenu) return 'not-supported';
+  if (!side) return 'not-supported';
   if (input.title.trim().length === 0 && !input.hasIcon && !input.searches) return 'not-supported';
+  if (input.hasMenu) return 'menu';
   if (input.reactsToPress || input.disabled || input.searches) return 'button';
   return 'not-supported';
 }
