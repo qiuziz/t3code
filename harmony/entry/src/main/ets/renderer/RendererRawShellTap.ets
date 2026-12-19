@@ -126,15 +126,24 @@ export class RendererRawShellTap {
     }
   }
 
+  private cachedBindingKey: string = '';
+  private cachedBindingJson: string = '';
+
   binding(lease: RendererRawShellLease, environmentLabel: string = ''): string {
     if (lease !== this.lease) { return ''; }
     const cleanLabel: string = environmentLabel.trim();
+    const cacheKey: string = `${lease.environmentId}|${lease.generation}|${this.snapshotSequence}|${cleanLabel}`;
+    if (cacheKey === this.cachedBindingKey && this.cachedBindingJson.length > 0) {
+      return this.cachedBindingJson;
+    }
     const binding: RendererShellBinding = { environmentId: lease.environmentId, generation: lease.generation,
       shell: true, thread: true, history: true, snapshotSequence: this.snapshotSequence };
     if (cleanLabel.length > 0 && cleanLabel.length <= 120 && cleanLabel.indexOf('://') < 0) {
       binding.label = cleanLabel;
     }
-    return JSON.stringify(binding);
+    this.cachedBindingKey = cacheKey;
+    this.cachedBindingJson = JSON.stringify(binding);
+    return this.cachedBindingJson;
   }
 
   read(lease: RendererRawShellLease, requestedEnvironmentId: string, requestedGeneration: number): string {

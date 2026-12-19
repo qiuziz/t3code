@@ -2,6 +2,24 @@ import { RNComponentContext, RNViewBase, Tag } from "@rnoh/react-native-openharm
 
 export const RNSVG_SVG_VIEW_NAME: string = "RNSVGSvgView";
 export const RNSVG_SVG_VIEW_ANDROID_NAME: string = "RNSVGSvgViewAndroid";
+export const RNSVG_CHILD_VIEW_NAMES: readonly string[] = [
+  "RNSVGGroup",
+  "RNSVGPath",
+  "RNSVGCircle",
+  "RNSVGRect",
+  "RNSVGLine",
+  "RNSVGEllipse",
+  "RNSVGDefs",
+  "RNSVGLinearGradient",
+  "RNSVGRadialGradient",
+  "RNSVGText",
+  "RNSVGTSpan",
+  "RNSVGClipPath",
+  "RNSVGMask",
+  "RNSVGPattern",
+  "RNSVGUse",
+  "RNSVGImage",
+];
 
 interface SvgBrush {
   type?: number;
@@ -74,8 +92,13 @@ function resolveColorProp(val: Object | undefined, inherited: string): string {
   if (typeof val === "string" && val.length > 0) return val;
   if (typeof val === "object" && val !== null) {
     const brush = val as SvgBrush;
-    if (brush.type === 0 && typeof brush.payload === "number") {
-      return argbToCss(brush.payload as number);
+    if (brush.type === 0) {
+      if (typeof brush.payload === "number") {
+        return argbToCss(brush.payload as number);
+      }
+      if (typeof brush.payload === "string" && (brush.payload as string).length > 0) {
+        return brush.payload as string;
+      }
     }
   }
   return inherited;
@@ -872,5 +895,11 @@ export struct OriginalSvgView {
           }
         })
     }
+  }
+}
+
+@Component
+export struct OriginalSvgChildNoop {
+  build() {
   }
 }
