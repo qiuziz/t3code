@@ -6,6 +6,7 @@ import { RNSStackHeaderItemIOS } from './generated/components/RNSStackHeaderItem
 import { RNSStackHeaderItemSpacerIOS } from './generated/components/RNSStackHeaderItemSpacerIOS';
 import { CONTROL_VP, TOP_ROW_VP, HeaderPlan, HeaderRowInput, classifiesHeaderRow,
   headerBackAvailable, headerPressAllowed, layoutHeaderRow } from './WorkspaceHeaderPolicy';
+import { resolveSfSymbolResource } from '../originalRuntime/OriginalSymbolMap';
 
 type EventDrop = () => void;
 type CurrentCheck = () => boolean;
@@ -82,25 +83,36 @@ interface RawHeaderMenuNode {
   type?: string;
   title?: string;
   subtitle?: string;
+  icon?: Object;
   disabled?: boolean;
   destructive?: boolean;
   state?: string;
   children?: RawHeaderMenuNode[];
 }
 
-const HEADER_MENU_WIDTH_VP: number = 240;
+const HEADER_MENU_WIDTH_VP: number = 268;
 
 class HeaderMenuEntry {
   public readonly id: string;
   public readonly title: string;
   public readonly subtitle: string;
+  public readonly iconName: string;
   public readonly disabled: boolean;
   public readonly destructive: boolean;
   public readonly checked: boolean;
-  constructor(id: string, title: string, subtitle: string, disabled: boolean, destructive: boolean, checked: boolean) {
+  constructor(
+    id: string,
+    title: string,
+    subtitle: string,
+    iconName: string,
+    disabled: boolean,
+    destructive: boolean,
+    checked: boolean,
+  ) {
     this.id = id;
     this.title = title;
     this.subtitle = subtitle;
+    this.iconName = iconName;
     this.disabled = disabled;
     this.destructive = destructive;
     this.checked = checked;
@@ -122,10 +134,12 @@ function collectHeaderMenuEntries(node: RawHeaderMenuNode | undefined, out: Head
     const title = typeof child.title === 'string' ? child.title.trim() : '';
     if (id.length === 0 || title.length === 0) continue;
     const subtitle = typeof child.subtitle === 'string' ? child.subtitle.trim() : '';
+    const iconName = extractIconName(child.icon);
     out.push(new HeaderMenuEntry(
       id,
       title,
       subtitle,
+      iconName,
       child.disabled === true,
       child.destructive === true,
       child.state === 'on'
@@ -595,16 +609,71 @@ export struct OriginalV5NativeHeader {
       .emit('menuItemPress', { menuItemId: menuItemId });
   }
 
+  private menuItemTitleColor(entry: HeaderMenuEntry): string {
+    if (entry.destructive) {
+      return entry.disabled ? '#66FF3B30' : '#FFFF3B30';
+    }
+    if (entry.disabled) {
+      return this.isDarkHeader() ? '#66FFFFFF' : '#66171717';
+    }
+    return this.isDarkHeader() ? '#FFFFFFFF' : '#FF171717';
+  }
+
+  private menuItemSubtitleColor(entry: HeaderMenuEntry): string {
+    if (entry.disabled) {
+      return this.isDarkHeader() ? '#4DFFFFFF' : '#4D171717';
+    }
+    return this.isDarkHeader() ? '#99FFFFFF' : '#99171717';
+  }
+
+  @Builder
+  private headerMenuItemContent(entry: HeaderMenuEntry): void {
+    Row({ space: 10 }) {
+      if (entry.checked) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(15)
+          .fontColor([this.menuItemTitleColor(entry)])
+      }
+      Column({ space: 2 }) {
+        Text(entry.title)
+          .width('100%')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.menuItemTitleColor(entry))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (entry.subtitle.length > 0) {
+          Text(entry.subtitle)
+            .width('100%')
+            .fontSize(12)
+            .lineHeight(16)
+            .fontColor(this.menuItemSubtitleColor(entry))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+
+      if (entry.iconName.length > 0) {
+        SymbolGlyph(resolveSfSymbolResource(entry.iconName))
+          .fontSize(17)
+          .fontColor([this.menuItemTitleColor(entry)])
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+    .alignItems(VerticalAlign.Center)
+  }
+
   @Builder
   private headerMenuBuilder(slot: HeaderSlot): void {
     Menu() {
       ForEach(slot.menuEntries, (entry: HeaderMenuEntry): void => {
-        MenuItem({
-          content: entry.checked ? ('✓ ' + entry.title) : entry.title,
-          labelInfo: entry.subtitle.length > 0 ? entry.subtitle : undefined,
-        })
+        MenuItem(this.headerMenuItemContent(entry))
+          .width('100%')
           .enabled(!entry.disabled)
-          .contentFontColor(entry.destructive ? '#FFFF3B30' : (this.isDarkHeader() ? '#FFFFFFFF' : '#FF171717'))
           .onClick((): void => {
             if (!entry.disabled) {
               this.triggerMenuAction(entry.id);
@@ -612,8 +681,9 @@ export struct OriginalV5NativeHeader {
           })
       }, (entry: HeaderMenuEntry): string => entry.id)
     }
-    // bindMenu otherwise sizes the popup from the 38vp anchor button, which broke
-    // "Review changes" into "Review / change / s". Give the menu a readable fixed width.
+    // Render iOS UIMenu-style stacked title + subtitle rows via CustomBuilder
+    // instead of MenuItem.labelInfo (which lays out horizontally and crushes
+    // long titles into vertical characters), and lock popup width >= 268vp.
     .width(HEADER_MENU_WIDTH_VP)
   }
 

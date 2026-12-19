@@ -1,5 +1,6 @@
 #include "OriginalWorkspaceHeaderPackage.h"
 #include "WorkspaceHeaderEventPolicy.h"
+#include "RNOH/ArkJS.h"
 #include "RNOH/generated/components/RNSStackHeaderConfigIOSJSIBinder.h"
 #include "RNOH/generated/components/RNSStackHeaderItemIOSJSIBinder.h"
 #include "RNOH/generated/components/RNSStackHeaderItemSpacerIOSJSIBinder.h"
@@ -27,12 +28,43 @@ using HeaderItemDescriptor = react::ConcreteComponentDescriptor<HeaderItemNode>;
 class V5HeaderEventRelay final : public EventEmitRequestHandler {
  public:
   void handleEvent(Context const& event) override {
-    if (!event.shadowViewRegistry ||
-        !isScopedV5HeaderPress(event.shadowViewRegistry->getComponentName(event.tag), event.eventName)) return;
-    const auto emitter = event.shadowViewRegistry->getEventEmitter<react::RNSStackHeaderItemIOSEventEmitter>(event.tag);
-    if (emitter) emitter->onHeaderItemPress({});
-    // No fabricated menu/title-menu callbacks. Actual custom React children
-    // keep their own event handlers; ArkTS never emits this on their behalf.
+    if (!event.shadowViewRegistry) return;
+    const auto componentName = event.shadowViewRegistry->getComponentName(event.tag);
+    if (isScopedV5HeaderPress(componentName, event.eventName)) {
+      const auto emitter =
+          event.shadowViewRegistry->getEventEmitter<react::RNSStackHeaderItemIOSEventEmitter>(event.tag);
+      if (emitter) emitter->onHeaderItemPress({});
+      return;
+    }
+    if (isScopedV5HeaderMenuItemPress(componentName, event.eventName)) {
+      if (!event.payload) return;
+      const auto emitter =
+          event.shadowViewRegistry->getEventEmitter<react::RNSStackHeaderConfigIOSEventEmitter>(event.tag);
+      if (!emitter) return;
+      const auto payload = ArkJS(event.env).getDynamic(event.payload);
+      if (!payload.isObject() || payload.count("menuItemId") == 0 || !payload["menuItemId"].isString()) return;
+      const auto menuItemId = payload["menuItemId"].asString();
+      if (menuItemId.empty()) return;
+      emitter->onMenuItemPress({.menuItemId = menuItemId});
+      return;
+    }
+    if (isScopedV5HeaderMenuSelectionChange(componentName, event.eventName)) {
+      if (!event.payload) return;
+      const auto emitter =
+          event.shadowViewRegistry->getEventEmitter<react::RNSStackHeaderConfigIOSEventEmitter>(event.tag);
+      if (!emitter) return;
+      const auto payload = ArkJS(event.env).getDynamic(event.payload);
+      if (!payload.isObject() || payload.count("menuId") == 0 || !payload["menuId"].isString()) return;
+      std::vector<std::string> selectedIds;
+      if (payload.count("selectedMenuItemIds") > 0 && payload["selectedMenuItemIds"].isArray()) {
+        for (const auto& item : payload["selectedMenuItemIds"]) {
+          if (item.isString()) selectedIds.push_back(item.asString());
+        }
+      }
+      emitter->onMenuSelectionChange({.menuId = payload["menuId"].asString(),
+                                      .selectedMenuItemIds = std::move(selectedIds)});
+      return;
+    }
   }
 };
 
