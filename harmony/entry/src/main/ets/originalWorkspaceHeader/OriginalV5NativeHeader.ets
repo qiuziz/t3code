@@ -91,6 +91,7 @@ interface RawHeaderMenuNode {
 }
 
 const HEADER_MENU_WIDTH_VP: number = 268;
+const STACKED_SEARCH_ROW_VP: number = 44;
 
 class HeaderMenuEntry {
   public readonly id: string;
@@ -207,6 +208,7 @@ class HeaderShape {
   public searchPlaceholder: string = 'Search';
   public searchCancelText: string = 'Cancel';
   public searchAutoFocus: boolean = false;
+  public searchPersistent: boolean = false;
 }
 class EmptyHeaderEvent {}
 interface SearchTextEventPayload {
@@ -216,6 +218,8 @@ interface SearchBarRawProps {
   placeholder?: string;
   cancelButtonText?: string;
   autoFocus?: boolean;
+  placement?: string;
+  allowToolbarIntegration?: boolean;
 }
 
 function bounded(value: number | undefined): number {
@@ -266,6 +270,7 @@ export struct OriginalV5NativeHeader {
   @State private layout: HeaderPlan = { left: 0, middle: 0, right: 0, margin: 0, back: 0 };
   @State private searchActive: boolean = false;
   @State private searchQuery: string = '';
+  @State private headerGlobalX: number = 0;
   private searchCmdTag: number = 0;
   private unregisterSearchCmd?: () => void;
   private localWidth: number = 0;
@@ -402,6 +407,8 @@ export struct OriginalV5NativeHeader {
             shape.searchCancelText = sp.cancelButtonText;
           }
           shape.searchAutoFocus = sp.autoFocus === true;
+          shape.searchPersistent = sp.placement === 'stacked' ||
+            (sp.placement === 'integrated' && sp.allowToolbarIntegration === true);
           continue;
         } else {
           continue; // Unknown native child does not become a fake control.
@@ -822,8 +829,22 @@ export struct OriginalV5NativeHeader {
     }
   }
 
+  private showPersistentSearchRow(): boolean {
+    return this.header.visible && this.localWidth > 0 &&
+      this.header.searchBarTag > 0 && this.header.searchPersistent && !this.searchActive;
+  }
+
+  private suppressDuplicateEmptyDetailBrand(): boolean {
+    return this.wideSplitActive && this.headerGlobalX >= 150 &&
+      this.header.customTitle !== undefined &&
+      this.header.title.length === 0 &&
+      this.header.trailing.length === 0 &&
+      this.header.leading.length <= 1;
+  }
+
   build() {
-    Row() {
+    Column() {
+      Row() {
       if (this.header.visible && this.localWidth > 0 && this.searchActive && this.header.searchBarTag > 0) {
         Row({ space: 8 }) {
           Row({ space: 6 }) {
@@ -904,7 +925,7 @@ export struct OriginalV5NativeHeader {
         }
         this.side(this.header.leading, this.layout.left, Alignment.Start)
         Column() {
-          if (this.header.customTitle !== undefined) {
+          if (this.header.customTitle !== undefined && !this.suppressDuplicateEmptyDetailBrand()) {
             this.reactContent(this.header.customTitle, this.layout.middle,
               this.header.hasDeclaredCustomSubtitle || this.header.subtitle.length > 0 ? 34 : TOP_ROW_VP)
           } else if (!this.header.hasDeclaredCustomTitle && this.header.title.length > 0) {
@@ -923,8 +944,85 @@ export struct OriginalV5NativeHeader {
         .width(this.layout.middle).height('100%').justifyContent(FlexAlign.Center).alignItems(this.header.customTitle !== undefined ? HorizontalAlign.Start : HorizontalAlign.Center).clip(true)
         this.side(this.header.trailing, this.layout.right, Alignment.End)
       }
+      }
+      .width('100%')
+      .height(this.header.visible ? TOP_ROW_VP : 0)
+      .alignItems(VerticalAlign.Center)
+
+      if (this.showPersistentSearchRow()) {
+        Row({ space: 8 }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(15)
+              .fontColor([this.header.subtitleColor])
+            TextInput({ text: this.searchQuery, placeholder: this.header.searchPlaceholder })
+              .layoutWeight(1)
+              .height(34)
+              .fontSize(14)
+              .fontColor(this.header.titleColor)
+              .placeholderColor(this.header.subtitleColor)
+              .backgroundColor(Color.Transparent)
+              .padding({ left: 0, right: 0 })
+              .enterKeyType(EnterKeyType.Search)
+              .onFocus((): void => {
+                this.emitSearchEmpty('searchFocus');
+              })
+              .onChange((val: string): void => {
+                this.searchQuery = val;
+                this.emitSearchText('changeText', val);
+              })
+              .onSubmit((): void => {
+                this.emitSearchText('searchButtonPress', this.searchQuery);
+              })
+            if (this.searchQuery.length > 0) {
+              Button({ type: ButtonType.Circle, stateEffect: true }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(12)
+                  .fontColor([this.header.subtitleColor])
+              }
+              .width(20)
+              .height(20)
+              .backgroundColor('#1A8E8E93')
+              .onClick((): void => {
+                this.searchQuery = '';
+                this.emitSearchText('changeText', '');
+              })
+            }
+          }
+          .layoutWeight(1)
+          .height(36)
+          .padding({ left: 12, right: 10 })
+          .borderRadius(18)
+          .backgroundColor(this.headerPillBg())
+          .backgroundBlurStyle(BlurStyle.Thin)
+          .border({ width: 0.8, color: this.headerPillBorder() })
+
+          if (this.searchQuery.length > 0) {
+            Button({ type: ButtonType.Capsule, stateEffect: true }) {
+              Text(this.header.searchCancelText)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.header.tint)
+            }
+            .height(34)
+            .padding({ left: 10, right: 10 })
+            .backgroundColor(this.headerPillBg())
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .border({ width: 0.8, color: this.headerPillBorder() })
+            .onClick((): void => {
+              this.searchQuery = '';
+              this.emitSearchText('changeText', '');
+              this.emitSearchEmpty('cancelButtonPress');
+            })
+          }
+        }
+        .width('100%')
+        .height(STACKED_SEARCH_ROW_VP)
+        .padding({ bottom: 6 })
+        .alignItems(VerticalAlign.Center)
+      }
     }
-    .height(this.header.visible ? TOP_ROW_VP + this.topSafeAreaVp : 0).width('100%')
+    .height(this.header.visible ? TOP_ROW_VP + (this.showPersistentSearchRow() ? STACKED_SEARCH_ROW_VP : 0) + this.topSafeAreaVp : 0).width('100%')
     .padding({ top: this.header.visible ? this.topSafeAreaVp : 0, left: this.layout.margin, right: this.layout.margin })
     .backgroundColor(this.header.background)
     .hitTestBehavior(this.header.visible ? HitTestMode.Default : HitTestMode.None)
@@ -932,6 +1030,8 @@ export struct OriginalV5NativeHeader {
     .onAreaChange((_old: Area, area: Area): void => {
       this.localWidth = bounded(Number(area.width));
       this.nativeHeight = bounded(Number(area.height));
+      const gx = Number(area.globalPosition.x ?? 0);
+      this.headerGlobalX = Number.isFinite(gx) ? Math.round(gx) : 0;
       this.replan();
       this.reportReservation();
     })
