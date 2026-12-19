@@ -49,6 +49,25 @@ function makeNoopModule(moduleName) {
   );
 }
 
+function wrapTurboModuleConstants(tm) {
+  if (!tm || typeof tm.getConstants !== 'function') return tm;
+  return new Proxy(tm, {
+    get(target, prop, receiver) {
+      const direct = Reflect.get(target, prop, receiver);
+      if (direct !== undefined) return direct;
+      if (typeof prop === 'string' && prop !== 'then') {
+        try {
+          const constants = target.getConstants();
+          if (constants && typeof constants === 'object' && prop in constants) {
+            return constants[prop];
+          }
+        } catch {}
+      }
+      return undefined;
+    },
+  });
+}
+
 function requireOptionalNativeModule(moduleName) {
   if (globalThis.expo && globalThis.expo.modules && globalThis.expo.modules[moduleName]) {
     return globalThis.expo.modules[moduleName];
@@ -57,7 +76,7 @@ function requireOptionalNativeModule(moduleName) {
     const RN = require('react-native');
     if (RN && RN.TurboModuleRegistry && typeof RN.TurboModuleRegistry.get === 'function') {
       const tm = RN.TurboModuleRegistry.get(moduleName);
-      if (tm) return tm;
+      if (tm) return wrapTurboModuleConstants(tm);
     }
   } catch {}
   return null;

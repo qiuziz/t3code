@@ -1,7 +1,8 @@
-import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
-import { media } from '@kit.MediaKit';
-import { fileIo } from '@kit.CoreFileKit';
-import { UITurboModule, UITurboModuleContext } from '@rnoh/react-native-openharmony';
+import { abilityAccessCtrl, bundleManager, common, Permissions } from "@kit.AbilityKit";
+import { audio } from "@kit.AudioKit";
+import { media } from "@kit.MediaKit";
+import { fileIo } from "@kit.CoreFileKit";
+import { UITurboModule, UITurboModuleContext } from "@rnoh/react-native-openharmony";
 
 interface AudioPermissionResponse {
   status: string;
@@ -11,19 +12,66 @@ interface AudioPermissionResponse {
 }
 
 interface RecorderEntry {
-  recorder: media.AVRecorder;
+  capturer: audio.AudioCapturer;
   fd: number;
   filePath: string;
   uri: string;
+  pcmBytesWritten: number;
+  paused: boolean;
+  released: boolean;
 }
+
+const WAV_HEADER_BYTES: number = 44;
+const RECORDER_SAMPLE_RATE: number = 16000;
+const RECORDER_CHANNELS: number = 1;
+const RECORDER_BITS_PER_SAMPLE: number = 16;
 
 function makePermission(granted: boolean, canAskAgain: boolean): AudioPermissionResponse {
   return {
-    status: granted ? 'granted' : 'denied',
+    status: granted ? "granted" : "denied",
     granted: granted,
     canAskAgain: canAskAgain,
-    expires: 'never',
+    expires: "never",
   };
+}
+
+function buildWavHeader(pcmDataBytes: number): ArrayBuffer {
+  const header = new ArrayBuffer(WAV_HEADER_BYTES);
+  const view = new DataView(header);
+  const byteRate = RECORDER_SAMPLE_RATE * RECORDER_CHANNELS * (RECORDER_BITS_PER_SAMPLE / 8);
+  const blockAlign = RECORDER_CHANNELS * (RECORDER_BITS_PER_SAMPLE / 8);
+  const riffSize = 36 + Math.max(0, pcmDataBytes);
+
+  // "RIFF"
+  view.setUint8(0, 0x52);
+  view.setUint8(1, 0x49);
+  view.setUint8(2, 0x46);
+  view.setUint8(3, 0x46);
+  view.setUint32(4, riffSize, true);
+  // "WAVE"
+  view.setUint8(8, 0x57);
+  view.setUint8(9, 0x41);
+  view.setUint8(10, 0x56);
+  view.setUint8(11, 0x45);
+  // "fmt "
+  view.setUint8(12, 0x66);
+  view.setUint8(13, 0x6d);
+  view.setUint8(14, 0x74);
+  view.setUint8(15, 0x20);
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // AudioFormat = 1 (PCM)
+  view.setUint16(22, RECORDER_CHANNELS, true);
+  view.setUint32(24, RECORDER_SAMPLE_RATE, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, RECORDER_BITS_PER_SAMPLE, true);
+  // "data"
+  view.setUint8(36, 0x64);
+  view.setUint8(37, 0x61);
+  view.setUint8(38, 0x74);
+  view.setUint8(39, 0x61);
+  view.setUint32(40, Math.max(0, pcmDataBytes), true);
+  return header;
 }
 
 class OriginalExpoAudioModule extends UITurboModule {
@@ -34,9 +82,7 @@ class OriginalExpoAudioModule extends UITurboModule {
     super(ctx);
   }
 
-  setAudioSessionOwner(_owned: boolean): void {
-    // Session ownership tracked in JS audioSession.ts
-  }
+  setAudioSessionOwner(_owned: boolean): void {}
 
   async setIsAudioActiveAsync(_active: boolean): Promise<void> {
     return;
@@ -51,7 +97,7 @@ class OriginalExpoAudioModule extends UITurboModule {
       const atManager = abilityAccessCtrl.createAtManager();
       const bundleInfo = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
       const tokenId: number = bundleInfo.appInfo.accessTokenId;
-      const grantStatus = atManager.checkAccessTokenSync(tokenId, 'ohos.permission.MICROPHONE' as Permissions);
+      const grantStatus = atManager.checkAccessTokenSync(tokenId, "ohos.permission.MICROPHONE" as Permissions);
       return makePermission(grantStatus === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED, true);
     } catch (_err) {
       return makePermission(false, true);
@@ -69,7 +115,7 @@ class OriginalExpoAudioModule extends UITurboModule {
         return makePermission(false, true);
       }
       const atManager = abilityAccessCtrl.createAtManager();
-      const result = await atManager.requestPermissionsFromUser(uiAbilityCtx, ['ohos.permission.MICROPHONE' as Permissions]);
+      const result = await atManager.requestPermissionsFromUser(uiAbilityCtx, ["ohos.permission.MICROPHONE" as Permissions]);
       const granted: boolean = result.authResults.length > 0 && result.authResults[0] === 0;
       return makePermission(granted, !granted);
     } catch (_err) {
@@ -103,8 +149,8 @@ class OriginalExpoAudioModule extends UITurboModule {
       return existing;
     }
     const player = await media.createAVPlayer();
-    player.on('stateChange', (state: string) => {
-      if (state === 'initialized') {
+    player.on("stateChange", (state: string) => {
+      if (state === "initialized") {
         player.prepare().catch(() => {});
       }
     });
@@ -179,74 +225,104 @@ class OriginalExpoAudioModule extends UITurboModule {
     this.players.delete(id);
     try {
       await player.release();
-    } catch (_err) {
-      // ignore
-    }
+    } catch (_err) {}
   }
 
   async recorderPrepareAsync(id: string): Promise<string> {
     await this.recorderReleaseAsync(id);
     const uiAbilityCtx = this.ctx.uiAbilityContext as common.UIAbilityContext | undefined;
-    const cacheDir: string = uiAbilityCtx ? uiAbilityCtx.cacheDir : '/data/storage/el2/base/haps/entry/cache';
-    const recDir: string = cacheDir + '/t3-audio-recordings';
+    const cacheDir: string = uiAbilityCtx ? uiAbilityCtx.cacheDir : "/data/storage/el2/base/haps/entry/cache";
+    const recDir: string = cacheDir + "/t3-audio-recordings";
     try {
       if (!fileIo.accessSync(recDir)) {
         fileIo.mkdirSync(recDir);
       }
-    } catch (_err) {
-      // ignore if exists
-    }
-    const filePath: string = recDir + '/rec_' + String(Date.now()) + '.m4a';
-    const file = fileIo.openSync(filePath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE);
-    const recorder = await media.createAVRecorder();
-    const config: media.AVRecorderConfig = {
-      audioSourceType: media.AudioSourceType.AUDIO_SOURCE_TYPE_MIC,
-      profile: {
-        audioBitrate: 128000,
-        audioChannels: 1,
-        audioCodec: media.CodecMimeType.AUDIO_AAC,
-        audioSampleRate: 44100,
-        fileFormat: media.ContainerFormatType.CFT_MPEG_4A,
-      },
-      url: 'fd://' + String(file.fd),
+    } catch (_err) {}
+    const filePath: string = recDir + "/rec_" + String(Date.now()) + ".wav";
+    const file = fileIo.openSync(filePath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+    // Reserve 44-byte WAV header at offset 0.
+    fileIo.writeSync(file.fd, buildWavHeader(0), { offset: 0, length: WAV_HEADER_BYTES });
+
+    const streamInfo: audio.AudioStreamInfo = {
+      samplingRate: audio.AudioSamplingRate.SAMPLE_RATE_16000,
+      channels: audio.AudioChannel.CHANNEL_1,
+      sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE,
+      encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW,
     };
-    await recorder.prepare(config);
-    const uri: string = 'file://' + filePath;
-    this.recorders.set(id, {
-      recorder: recorder,
+    const capturerInfo: audio.AudioCapturerInfo = {
+      source: audio.SourceType.SOURCE_TYPE_MIC,
+      capturerFlags: 0,
+    };
+    const capturer = await audio.createAudioCapturer({
+      streamInfo: streamInfo,
+      capturerInfo: capturerInfo,
+    });
+
+    const uri: string = "file://" + filePath;
+    const entry: RecorderEntry = {
+      capturer: capturer,
       fd: file.fd,
       filePath: filePath,
       uri: uri,
+      pcmBytesWritten: 0,
+      paused: false,
+      released: false,
+    };
+
+    capturer.on("readData", (buffer: ArrayBuffer) => {
+      if (entry.released || entry.paused || buffer.byteLength <= 0) {
+        return;
+      }
+      try {
+        fileIo.writeSync(entry.fd, buffer, {
+          offset: WAV_HEADER_BYTES + entry.pcmBytesWritten,
+          length: buffer.byteLength,
+        });
+        entry.pcmBytesWritten += buffer.byteLength;
+      } catch (_writeErr) {}
     });
+
+    this.recorders.set(id, entry);
     return uri;
   }
 
   async recorderStartAsync(id: string): Promise<void> {
     const entry = this.recorders.get(id);
-    if (!entry) {
+    if (!entry || entry.released) {
       return;
     }
-    await entry.recorder.start();
+    entry.paused = false;
+    await entry.capturer.start();
   }
 
   async recorderPauseAsync(id: string): Promise<void> {
     const entry = this.recorders.get(id);
-    if (!entry) {
+    if (!entry || entry.released) {
       return;
     }
-    await entry.recorder.pause();
+    entry.paused = true;
+    try {
+      await entry.capturer.stop();
+    } catch (_err) {}
   }
 
   async recorderStopAsync(id: string): Promise<string> {
     const entry = this.recorders.get(id);
     if (!entry) {
-      return '';
+      return "";
     }
+    entry.paused = true;
     try {
-      await entry.recorder.stop();
-    } catch (_err) {
-      // ignore
-    }
+      await entry.capturer.stop();
+    } catch (_err) {}
+    try {
+      // Patch final RIFF/data sizes in WAV header.
+      fileIo.writeSync(entry.fd, buildWavHeader(entry.pcmBytesWritten), {
+        offset: 0,
+        length: WAV_HEADER_BYTES,
+      });
+      fileIo.fsyncSync(entry.fd);
+    } catch (_err) {}
     return entry.uri;
   }
 
@@ -255,17 +331,14 @@ class OriginalExpoAudioModule extends UITurboModule {
     if (!entry) {
       return;
     }
+    entry.released = true;
     this.recorders.delete(id);
     try {
-      await entry.recorder.release();
-    } catch (_err) {
-      // ignore
-    }
+      await entry.capturer.release();
+    } catch (_err) {}
     try {
       fileIo.closeSync(entry.fd);
-    } catch (_err) {
-      // ignore
-    }
+    } catch (_err) {}
   }
 }
 

@@ -89,23 +89,14 @@ class OriginalT3NativeControlsModule final : public rnoh::ArkTSTurboModule {
         0, +[](jsi::Runtime&, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
           return jsi::Value(true);
         }};
-    methodMap_["isFilePreviewFinished"] = {
-        1, +[](jsi::Runtime&, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
-          return jsi::Value(true);
-        }};
+    methodMap_.insert(ARK_METHOD_METADATA(isFilePreviewFinished, 1));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(presentVideo, 4));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(presentFile, 4));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(presentFiles, 5));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(updateFile, 3));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(dismissFile, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(shareFileFromSource, 3));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(saveImageToLibrary, 3));
-    for (const char* asyncVoidMethod : {
-             "presentVideo",
-             "presentFile",
-             "presentFiles",
-             "updateFile",
-         }) {
-      methodMap_[asyncVoidMethod] = {
-          3, +[](jsi::Runtime& rt, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
-            return makeResolvedPromise(rt, jsi::Value::undefined());
-          }};
-    }
   }
 
   jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {

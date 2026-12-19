@@ -606,6 +606,28 @@ struct OriginalMenuView {
   }
 
   @Builder
+  private buildSubtitleMenuItem(entry: FlattenedMenuEntry) {
+    Column({ space: 2 }) {
+      Text(entry.selected ? ('✓ ' + entry.title) : entry.title)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(entry.destructive ? Color.Red : undefined)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+      Text(entry.subtitle)
+        .fontSize(12)
+        .opacity(0.65)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+    }
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .width(260)
+  }
+
+  @Builder
   private buildNativeMenu() {
     Menu() {
       if (this.menuTitle.length > 0) {
@@ -613,21 +635,35 @@ struct OriginalMenuView {
           .enabled(false)
       }
       ForEach(this.entries, (entry: FlattenedMenuEntry, index: number) => {
-        MenuItem({
-          content: entry.title,
-          labelInfo: entry.subtitle.length > 0 ? entry.subtitle : undefined,
-        })
-          .selected(entry.selected)
-          .selectIcon(entry.selected)
-          .enabled(!entry.disabled)
-          .contentFontColor(entry.destructive ? Color.Red : undefined)
-          .onClick(() => {
-            if (!entry.disabled) {
-              this.emitMenuEvent('pressAction', entry.id);
-            }
+        if (entry.subtitle.length > 0) {
+          MenuItem({
+            builder: (): void => {
+              this.buildSubtitleMenuItem(entry);
+            },
           })
+            .enabled(!entry.disabled)
+            .onClick(() => {
+              if (!entry.disabled) {
+                this.emitMenuEvent('pressAction', entry.id);
+              }
+            })
+        } else {
+          MenuItem({
+            content: entry.title,
+          })
+            .selected(entry.selected)
+            .selectIcon(entry.selected)
+            .enabled(!entry.disabled)
+            .contentFontColor(entry.destructive ? Color.Red : undefined)
+            .onClick(() => {
+              if (!entry.disabled) {
+                this.emitMenuEvent('pressAction', entry.id);
+              }
+            })
+        }
       }, (entry: FlattenedMenuEntry, index: number) => String(index) + ':' + entry.id + ':' + entry.title + ':' + String(entry.selected))
     }
+    .constraintSize({ minWidth: 220, maxWidth: 280 })
   }
 
   build() {

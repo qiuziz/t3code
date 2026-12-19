@@ -5,7 +5,7 @@ export const RNSVG_SVG_VIEW_ANDROID_NAME: string = "RNSVGSvgViewAndroid";
 
 interface SvgBrush {
   type?: number;
-  payload?: number;
+  payload?: Object;
   brushRef?: string;
 }
 
@@ -50,6 +50,8 @@ interface GradientDef {
   y2: number;
   cx: number;
   cy: number;
+  fx: number;
+  fy: number;
   rx: number;
   stops: Array<[number, string]>;
 }
@@ -68,8 +70,14 @@ function argbToCss(argb: number): string {
 }
 
 function resolveColorProp(val: Object | undefined, inherited: string): string {
-  if (typeof val === "number") return argbToCss(val);
+  if (typeof val === "number" && Number.isFinite(val)) return argbToCss(val);
   if (typeof val === "string" && val.length > 0) return val;
+  if (typeof val === "object" && val !== null) {
+    const brush = val as SvgBrush;
+    if (brush.type === 0 && typeof brush.payload === "number") {
+      return argbToCss(brush.payload as number);
+    }
+  }
   return inherited;
 }
 
@@ -80,10 +88,24 @@ function resolveBrushProp(val: Object | undefined, hasProp: boolean, currentColo
     if (val === "none" || val === "transparent") return "none";
     return val === "currentColor" ? currentColor : val;
   }
-  if (typeof val === "number") return argbToCss(val);
+  if (typeof val === "number" && Number.isFinite(val)) return argbToCss(val);
+  if (Array.isArray(val)) {
+    const arr = val as Object[];
+    if (arr.length > 0) {
+      const kind = Number(arr[0]);
+      if (kind === 0 && arr.length > 1 && typeof arr[1] === "number") return argbToCss(arr[1] as number);
+      if (kind === 1 && arr.length > 1 && typeof arr[1] === "string") return `url(#${arr[1] as string})`;
+      if (kind === 2) return currentColor;
+      if (kind === -1) return "none";
+    }
+    return inherited;
+  }
   if (typeof val === "object") {
     const brush = val as SvgBrush;
-    if (brush.type === 0 && typeof brush.payload === "number") return argbToCss(brush.payload);
+    if (brush.type === 0) {
+      if (typeof brush.payload === "number") return argbToCss(brush.payload as number);
+      if (typeof brush.payload === "string" && (brush.payload as string).length > 0) return brush.payload as string;
+    }
     if (brush.type === 1 && typeof brush.brushRef === "string" && brush.brushRef.length > 0) {
       return `url(#${brush.brushRef})`;
     }
@@ -108,14 +130,384 @@ function parseDimNum(val: Object | undefined, refSize: number, fallback: number)
 }
 
 function hasPropKey(raw: Record<string, Object>, propList: Object | undefined, key: string): boolean {
-  if (raw[key] !== undefined || Object.keys(raw).indexOf(key) >= 0) return true;
+  if (raw[key] !== undefined) return true;
   if (Array.isArray(propList)) {
     const arr = propList as Object[];
     for (let i = 0; i < arr.length; i++) {
       if (arr[i] === key) return true;
     }
   }
+  const keys = Object.keys(raw);
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i] === key) return true;
+  }
   return false;
+}
+
+function isSvgCmdChar(ch: string): boolean {
+  return (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z");
+}
+
+function arcToBeziers(
+  c: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  rxIn: number,
+  ryIn: number,
+  phiDeg: number,
+  largeArc: number,
+  sweep: number,
+  x2: number,
+  y2: number
+): void {
+  if (Math.abs(x1 - x2) < 1e-6 && Math.abs(y1 - y2) < 1e-6) return;
+  let rx = Math.abs(rxIn);
+  let ry = Math.abs(ryIn);
+  if (rx < 1e-6 || ry < 1e-6) {
+    c.lineTo(x2, y2);
+    return;
+  }
+  const phi = (phiDeg * Math.PI) / 180;
+  const cosPhi = Math.cos(phi);
+  const sinPhi = Math.sin(phi);
+  const dx2 = (x1 - x2) / 2;
+  const dy2 = (y1 - y2) / 2;
+  const x1p = cosPhi * dx2 + sinPhi * dy2;
+  const y1p = -sinPhi * dx2 + cosPhi * dy2;
+
+  const rxSq0 = rx * rx;
+  const rySq0 = ry * ry;
+  const x1pSq = x1p * x1p;
+  const y1pSq = y1p * y1p;
+  const lambda = x1pSq / rxSq0 + y1pSq / rySq0;
+  if (lambda > 1) {
+    const s = Math.sqrt(lambda);
+    rx *= s;
+    ry *= s;
+  }
+  const rxSq = rx * rx;
+  const rySq = ry * ry;
+  const num = Math.max(0, rxSq * rySq - rxSq * y1pSq - rySq * x1pSq);
+  const den = rxSq * y1pSq + rySq * x1pSq;
+  const coef = (largeArc === sweep ? -1 : 1) * (den > 1e-12 ? Math.sqrt(num / den) : 0);
+  const cxp = coef * ((rx * y1p) / ry);
+  const cyp = coef * (-(ry * x1p) / rx);
+  const cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2;
+  const cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2;
+
+  const vecAngle = (ux: number, uy: number, vx: number, vy: number): number => {
+    const dot = ux * vx + uy * vy;
+    const len = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+    const ratio = len > 1e-12 ? Math.max(-1, Math.min(1, dot / len)) : 1;
+    const ang = Math.acos(ratio);
+    return ux * vy - uy * vx < 0 ? -ang : ang;
+  };
+
+  const ux = (x1p - cxp) / rx;
+  const uy = (y1p - cyp) / ry;
+  const vx = (-x1p - cxp) / rx;
+  const vy = (-y1p - cyp) / ry;
+  const theta1 = vecAngle(1, 0, ux, uy);
+  let dTheta = vecAngle(ux, uy, vx, vy);
+  if (sweep === 0 && dTheta > 0) dTheta -= Math.PI * 2;
+  else if (sweep !== 0 && dTheta < 0) dTheta += Math.PI * 2;
+
+  const segments = Math.max(1, Math.ceil(Math.abs(dTheta) / (Math.PI / 2)));
+  const delta = dTheta / segments;
+  const t = (4 / 3) * Math.tan(delta / 4);
+
+  let a1 = theta1;
+  for (let i = 0; i < segments; i++) {
+    const a2 = a1 + delta;
+    const cos1 = Math.cos(a1);
+    const sin1 = Math.sin(a1);
+    const cos2 = Math.cos(a2);
+    const sin2 = Math.sin(a2);
+    const p1x = cos1 - t * sin1;
+    const p1y = sin1 + t * cos1;
+    const p2x = cos2 + t * sin2;
+    const p2y = sin2 - t * cos2;
+    const cp1x = cx + cosPhi * rx * p1x - sinPhi * ry * p1y;
+    const cp1y = cy + sinPhi * rx * p1x + cosPhi * ry * p1y;
+    const cp2x = cx + cosPhi * rx * p2x - sinPhi * ry * p2y;
+    const cp2y = cy + sinPhi * rx * p2x + cosPhi * ry * p2y;
+    const ex = cx + cosPhi * rx * cos2 - sinPhi * ry * sin2;
+    const ey = cy + sinPhi * rx * cos2 + cosPhi * ry * sin2;
+    c.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, ex, ey);
+    a1 = a2;
+  }
+}
+
+function traceSvgPath(c: CanvasRenderingContext2D, d: string): boolean {
+  const len = d.length;
+  let pos = 0;
+
+  const skipSep = (): void => {
+    while (pos < len) {
+      const code = d.charCodeAt(pos);
+      if (code === 32 || code === 9 || code === 10 || code === 13 || code === 44) {
+        pos++;
+      } else {
+        break;
+      }
+    }
+  };
+
+  const readNumber = (): number => {
+    skipSep();
+    if (pos >= len) return NaN;
+    const start = pos;
+    const ch0 = d.charAt(pos);
+    if (ch0 === "+" || ch0 === "-") pos++;
+    let hasDigit = false;
+    while (pos < len && d.charAt(pos) >= "0" && d.charAt(pos) <= "9") {
+      hasDigit = true;
+      pos++;
+    }
+    if (pos < len && d.charAt(pos) === ".") {
+      pos++;
+      while (pos < len && d.charAt(pos) >= "0" && d.charAt(pos) <= "9") {
+        hasDigit = true;
+        pos++;
+      }
+    }
+    if (!hasDigit) {
+      pos = start;
+      return NaN;
+    }
+    if (pos < len && (d.charAt(pos) === "e" || d.charAt(pos) === "E")) {
+      const expStart = pos;
+      pos++;
+      if (pos < len && (d.charAt(pos) === "+" || d.charAt(pos) === "-")) pos++;
+      let hasExpDigit = false;
+      while (pos < len && d.charAt(pos) >= "0" && d.charAt(pos) <= "9") {
+        hasExpDigit = true;
+        pos++;
+      }
+      if (!hasExpDigit) pos = expStart;
+    }
+    return Number(d.slice(start, pos));
+  };
+
+  const readFlag = (): number => {
+    skipSep();
+    if (pos >= len) return NaN;
+    const ch = d.charAt(pos);
+    if (ch === "0" || ch === "1") {
+      pos++;
+      return ch === "1" ? 1 : 0;
+    }
+    return NaN;
+  };
+
+  const hasMoreNumbers = (): boolean => {
+    skipSep();
+    if (pos >= len) return false;
+    const ch = d.charAt(pos);
+    return (ch >= "0" && ch <= "9") || ch === "+" || ch === "-" || ch === ".";
+  };
+
+  c.beginPath();
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  let lastCx = 0;
+  let lastCy = 0;
+  let lastCmd = "";
+  let drew = false;
+
+  while (pos < len) {
+    skipSep();
+    if (pos >= len) break;
+    let cmd = d.charAt(pos);
+    if (isSvgCmdChar(cmd)) {
+      pos++;
+    } else if (lastCmd.length > 0) {
+      cmd = lastCmd === "M" ? "L" : (lastCmd === "m" ? "l" : lastCmd);
+    } else {
+      break;
+    }
+
+    if (cmd === "Z" || cmd === "z") {
+      c.closePath();
+      cx = sx;
+      cy = sy;
+      lastCx = cx;
+      lastCy = cy;
+      lastCmd = cmd;
+      drew = true;
+      continue;
+    }
+
+    if (cmd === "M" || cmd === "m") {
+      let first = true;
+      while (hasMoreNumbers()) {
+        const x = readNumber();
+        const y = readNumber();
+        if (!Number.isFinite(x) || !Number.isFinite(y)) break;
+        const nx = cmd === "m" ? cx + x : x;
+        const ny = cmd === "m" ? cy + y : y;
+        if (first) {
+          c.moveTo(nx, ny);
+          sx = nx;
+          sy = ny;
+          first = false;
+        } else {
+          c.lineTo(nx, ny);
+        }
+        cx = nx;
+        cy = ny;
+        lastCx = cx;
+        lastCy = cy;
+        drew = true;
+      }
+      lastCmd = cmd;
+    } else if (cmd === "L" || cmd === "l") {
+      while (hasMoreNumbers()) {
+        const x = readNumber();
+        const y = readNumber();
+        if (!Number.isFinite(x) || !Number.isFinite(y)) break;
+        cx = cmd === "l" ? cx + x : x;
+        cy = cmd === "l" ? cy + y : y;
+        c.lineTo(cx, cy);
+        lastCx = cx;
+        lastCy = cy;
+        drew = true;
+      }
+      lastCmd = cmd;
+    } else if (cmd === "H" || cmd === "h") {
+      while (hasMoreNumbers()) {
+        const x = readNumber();
+        if (!Number.isFinite(x)) break;
+        cx = cmd === "h" ? cx + x : x;
+        c.lineTo(cx, cy);
+        lastCx = cx;
+        lastCy = cy;
+        drew = true;
+      }
+      lastCmd = cmd;
+    } else if (cmd === "V" || cmd === "v") {
+      while (hasMoreNumbers()) {
+        const y = readNumber();
+        if (!Number.isFinite(y)) break;
+        cy = cmd === "v" ? cy + y : y;
+        c.lineTo(cx, cy);
+        lastCx = cx;
+        lastCy = cy;
+        drew = true;
+      }
+      lastCmd = cmd;
+    } else if (cmd === "C" || cmd === "c") {
+      while (hasMoreNumbers()) {
+        const x1 = readNumber();
+        const y1 = readNumber();
+        const x2 = readNumber();
+        const y2 = readNumber();
+        const x = readNumber();
+        const y = readNumber();
+        if (!Number.isFinite(y)) break;
+        const rel = cmd === "c";
+        const ax1 = rel ? cx + x1 : x1;
+        const ay1 = rel ? cy + y1 : y1;
+        const ax2 = rel ? cx + x2 : x2;
+        const ay2 = rel ? cy + y2 : y2;
+        const ax = rel ? cx + x : x;
+        const ay = rel ? cy + y : y;
+        c.bezierCurveTo(ax1, ay1, ax2, ay2, ax, ay);
+        lastCx = ax2;
+        lastCy = ay2;
+        cx = ax;
+        cy = ay;
+        drew = true;
+      }
+      lastCmd = cmd;
+    } else if (cmd === "S" || cmd === "s") {
+      while (hasMoreNumbers()) {
+        const x2 = readNumber();
+        const y2 = readNumber();
+        const x = readNumber();
+        const y = readNumber();
+        if (!Number.isFinite(y)) break;
+        const rel = cmd === "s";
+        const ax1 = (lastCmd === "C" || lastCmd === "c" || lastCmd === "S" || lastCmd === "s") ? 2 * cx - lastCx : cx;
+        const ay1 = (lastCmd === "C" || lastCmd === "c" || lastCmd === "S" || lastCmd === "s") ? 2 * cy - lastCy : cy;
+        const ax2 = rel ? cx + x2 : x2;
+        const ay2 = rel ? cy + y2 : y2;
+        const ax = rel ? cx + x : x;
+        const ay = rel ? cy + y : y;
+        c.bezierCurveTo(ax1, ay1, ax2, ay2, ax, ay);
+        lastCx = ax2;
+        lastCy = ay2;
+        cx = ax;
+        cy = ay;
+        lastCmd = cmd;
+        drew = true;
+      }
+    } else if (cmd === "Q" || cmd === "q") {
+      while (hasMoreNumbers()) {
+        const x1 = readNumber();
+        const y1 = readNumber();
+        const x = readNumber();
+        const y = readNumber();
+        if (!Number.isFinite(y)) break;
+        const rel = cmd === "q";
+        const ax1 = rel ? cx + x1 : x1;
+        const ay1 = rel ? cy + y1 : y1;
+        const ax = rel ? cx + x : x;
+        const ay = rel ? cy + y : y;
+        c.quadraticCurveTo(ax1, ay1, ax, ay);
+        lastCx = ax1;
+        lastCy = ay1;
+        cx = ax;
+        cy = ay;
+        drew = true;
+      }
+      lastCmd = cmd;
+    } else if (cmd === "T" || cmd === "t") {
+      while (hasMoreNumbers()) {
+        const x = readNumber();
+        const y = readNumber();
+        if (!Number.isFinite(y)) break;
+        const rel = cmd === "t";
+        const ax1 = (lastCmd === "Q" || lastCmd === "q" || lastCmd === "T" || lastCmd === "t") ? 2 * cx - lastCx : cx;
+        const ay1 = (lastCmd === "Q" || lastCmd === "q" || lastCmd === "T" || lastCmd === "t") ? 2 * cy - lastCy : cy;
+        const ax = rel ? cx + x : x;
+        const ay = rel ? cy + y : y;
+        c.quadraticCurveTo(ax1, ay1, ax, ay);
+        lastCx = ax1;
+        lastCy = ay1;
+        cx = ax;
+        cy = ay;
+        lastCmd = cmd;
+        drew = true;
+      }
+    } else if (cmd === "A" || cmd === "a") {
+      while (hasMoreNumbers()) {
+        const rx = readNumber();
+        const ry = readNumber();
+        const rot = readNumber();
+        const largeArc = readFlag();
+        const sweep = readFlag();
+        const x = readNumber();
+        const y = readNumber();
+        if (!Number.isFinite(y) || !Number.isFinite(largeArc) || !Number.isFinite(sweep)) break;
+        const rel = cmd === "a";
+        const ax = rel ? cx + x : x;
+        const ay = rel ? cy + y : y;
+        arcToBeziers(c, cx, cy, rx, ry, rot, largeArc, sweep, ax, ay);
+        cx = ax;
+        cy = ay;
+        lastCx = cx;
+        lastCy = cy;
+        drew = true;
+      }
+      lastCmd = cmd;
+    } else {
+      break;
+    }
+  }
+  return drew;
 }
 
 @Component
@@ -131,6 +523,7 @@ export struct OriginalSvgView {
   private unsubscribers: Array<() => void> = [];
   private subscribedTags: Set<Tag> = new Set();
   private redrawTimer: number = -1;
+  private settleTimer: number = -1;
   private gradients: Map<string, GradientDef> = new Map();
 
   aboutToAppear(): void {
@@ -141,6 +534,10 @@ export struct OriginalSvgView {
     if (this.redrawTimer !== -1) {
       clearTimeout(this.redrawTimer);
       this.redrawTimer = -1;
+    }
+    if (this.settleTimer !== -1) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = -1;
     }
     for (const unsub of this.unsubscribers) {
       try { unsub(); } catch (_) {}
@@ -155,6 +552,16 @@ export struct OriginalSvgView {
       this.redrawTimer = -1;
       this.drawSvg();
     }, 0);
+  }
+
+  private scheduleSettleRedraw(): void {
+    if (this.settleTimer !== -1) {
+      clearTimeout(this.settleTimer);
+    }
+    this.settleTimer = setTimeout((): void => {
+      this.settleTimer = -1;
+      this.drawSvg();
+    }, 60);
   }
 
   private ensureSubscribed(tag: Tag): void {
@@ -188,15 +595,23 @@ export struct OriginalSvgView {
             stops.push([off, argbToCss(Number(nums[i + 1]) || 0)]);
           }
         }
+        const cx = parseDimNum(raw["cx"], vbW, vbW / 2);
+        const cy = parseDimNum(raw["cy"], vbH, vbH / 2);
+        const fx = parseDimNum(raw["fx"], vbW, cx);
+        const fy = parseDimNum(raw["fy"], vbH, cy);
+        const rxRaw = raw["rx"] !== undefined ? raw["rx"] : (raw["r"] !== undefined ? raw["r"] : raw["ry"]);
+        const rx = parseDimNum(rxRaw, Math.max(vbW, vbH), Math.max(vbW, vbH) / 2);
         const def: GradientDef = {
           kind: type === "RNSVGLinearGradient" ? "linear" : "radial",
           x1: parseDimNum(raw["x1"], vbW, 0),
           y1: parseDimNum(raw["y1"], vbH, 0),
           x2: parseDimNum(raw["x2"], vbW, vbW),
           y2: parseDimNum(raw["y2"], vbH, 0),
-          cx: parseDimNum(raw["cx"], vbW, vbW / 2),
-          cy: parseDimNum(raw["cy"], vbH, vbH / 2),
-          rx: parseDimNum(raw["rx"], vbW, vbW / 2),
+          cx: cx,
+          cy: cy,
+          fx: fx,
+          fy: fy,
+          rx: rx,
           stops: stops,
         };
         this.gradients.set(name, def);
@@ -214,10 +629,10 @@ export struct OriginalSvgView {
     if (brush.startsWith("url(#") && brush.endsWith(")")) {
       const id = brush.slice(5, -1);
       const def = this.gradients.get(id);
-      if (def) {
+      if (def && def.stops.length > 0) {
         const grad = def.kind === "linear"
           ? this.canvasCtx.createLinearGradient(def.x1, def.y1, def.x2, def.y2)
-          : this.canvasCtx.createRadialGradient(def.cx, def.cy, 0, def.cx, def.cy, Math.max(0.01, def.rx));
+          : this.canvasCtx.createRadialGradient(def.fx, def.fy, 0, def.cx, def.cy, Math.max(0.01, def.rx));
         for (let i = 0; i < def.stops.length; i++) {
           grad.addColorStop(def.stops[i][0], def.stops[i][1]);
         }
@@ -230,7 +645,7 @@ export struct OriginalSvgView {
 
   private deriveStyle(raw: Record<string, Object>, parent: InheritedSvgStyle): InheritedSvgStyle {
     const propList = raw["propList"];
-    const color = resolveColorProp(raw["color"], parent.color);
+    const color = resolveColorProp(raw["color"] !== undefined ? raw["color"] : raw["tintColor"], parent.color);
     const fill = resolveBrushProp(raw["fill"], hasPropKey(raw, propList, "fill"), color, parent.fill);
     const stroke = resolveBrushProp(raw["stroke"], hasPropKey(raw, propList, "stroke"), color, parent.stroke);
     const fillOpacity = typeof raw["fillOpacity"] === "number" ? (raw["fillOpacity"] as number) : parent.fillOpacity;
@@ -264,18 +679,14 @@ export struct OriginalSvgView {
     };
   }
 
-  private paintCurrentPath(style: InheritedSvgStyle, path2d?: Path2D): void {
+  private paintCurrentPath(style: InheritedSvgStyle): void {
     const c = this.canvasCtx;
     const fillStyle = this.resolveCanvasStyle(style.fill);
     if (fillStyle !== undefined && style.fillOpacity > 0 && style.opacity > 0) {
       c.save();
       c.globalAlpha = Math.max(0, Math.min(1, style.opacity * style.fillOpacity));
       c.fillStyle = fillStyle;
-      if (path2d) {
-        c.fill(path2d, style.fillRule);
-      } else {
-        c.fill(style.fillRule);
-      }
+      c.fill(style.fillRule);
       c.restore();
     }
     const strokeStyle = this.resolveCanvasStyle(style.stroke);
@@ -286,11 +697,7 @@ export struct OriginalSvgView {
       c.lineWidth = style.strokeWidth;
       c.lineCap = style.lineCap;
       c.lineJoin = style.lineJoin;
-      if (path2d) {
-        c.stroke(path2d);
-      } else {
-        c.stroke();
-      }
+      c.stroke();
       c.restore();
     }
   }
@@ -318,11 +725,8 @@ export struct OriginalSvgView {
 
     if (type === "RNSVGPath") {
       const d = typeof raw["d"] === "string" ? (raw["d"] as string) : "";
-      if (d.length > 0) {
-        try {
-          const p = new Path2D(d);
-          this.paintCurrentPath(style, p);
-        } catch (_) {}
+      if (d.length > 0 && traceSvgPath(c, d)) {
+        this.paintCurrentPath(style);
       }
     } else if (type === "RNSVGCircle") {
       const cx = parseDimNum(raw["cx"], vbW, 0);
@@ -397,8 +801,12 @@ export struct OriginalSvgView {
     if (!root) return;
 
     const c = this.canvasCtx;
-    const drawW = this.canvasW > 0 ? this.canvasW : (root.layoutMetrics?.frame?.size?.width ?? 24);
-    const drawH = this.canvasH > 0 ? this.canvasH : (root.layoutMetrics?.frame?.size?.height ?? 24);
+    const ctxW = Number(c.width);
+    const ctxH = Number(c.height);
+    const frameW = root.layoutMetrics?.frame?.size?.width ?? 0;
+    const frameH = root.layoutMetrics?.frame?.size?.height ?? 0;
+    const drawW = this.canvasW > 0 ? this.canvasW : (Number.isFinite(ctxW) && ctxW > 0 ? ctxW : frameW);
+    const drawH = this.canvasH > 0 ? this.canvasH : (Number.isFinite(ctxH) && ctxH > 0 ? ctxH : frameH);
     if (drawW <= 0 || drawH <= 0) return;
 
     c.clearRect(0, 0, drawW, drawH);
@@ -415,7 +823,7 @@ export struct OriginalSvgView {
       this.collectDefs(children[i], vbW, vbH);
     }
 
-    const rootColor = resolveColorProp(raw["color"], "#000000");
+    const rootColor = resolveColorProp(raw["color"] !== undefined ? raw["color"] : raw["tintColor"], "#000000");
     const rootStyle: InheritedSvgStyle = {
       color: rootColor,
       fill: "#000000",
@@ -452,6 +860,7 @@ export struct OriginalSvgView {
         .onReady((): void => {
           this.canvasReady = true;
           this.drawSvg();
+          this.scheduleSettleRedraw();
         })
         .onAreaChange((_oldVal: Area, newVal: Area): void => {
           const w = Number(newVal.width);
