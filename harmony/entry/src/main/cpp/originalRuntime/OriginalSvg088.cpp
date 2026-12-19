@@ -1,4 +1,5 @@
 #include "OriginalSvg088.h"
+#include "RNOHCorePackage/ComponentBinders/ViewComponentJSIBinder.h"
 #include "RNOHCorePackage/ComponentInstances/ViewComponentInstance.h"
 #include <react/renderer/components/view/ConcreteViewShadowNode.h>
 #include <react/renderer/components/view/ViewProps.h>
@@ -74,6 +75,28 @@ class OriginalSvgComponentInstanceFactoryDelegate final : public rnoh::Component
   }
 };
 
+class OriginalSvgJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {
+             "bbWidth", "bbHeight", "minX", "minY", "vbWidth", "vbHeight",
+             "align", "meetOrSlice", "color", "tintColor",
+             "d", "fill", "fillOpacity", "fillRule",
+             "stroke", "strokeWidth", "strokeOpacity", "strokeLinecap",
+             "strokeLinejoin", "strokeDasharray", "strokeDashoffset", "strokeMiterlimit",
+             "cx", "cy", "r", "rx", "ry", "x", "y", "width", "height",
+             "x1", "y1", "x2", "y2", "fx", "fy",
+             "gradient", "gradientUnits", "gradientTransform",
+             "name", "matrix", "opacity", "clipPath", "clipRule",
+             "content", "font", "dx", "dy", "href", "vectorEffect",
+         }) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
+  }
+};
+
 class OriginalSvg088Package final : public rnoh::Package {
  public:
   explicit OriginalSvg088Package(Context ctx) : Package(std::move(ctx)) {}
@@ -100,6 +123,29 @@ class OriginalSvg088Package final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<RNSVGPatternDescriptor>(),
         facebook::react::concreteComponentDescriptorProvider<RNSVGUseDescriptor>(),
         facebook::react::concreteComponentDescriptorProvider<RNSVGImageDescriptor>(),
+    };
+  }
+  rnoh::ComponentJSIBinderByString createComponentJSIBinderByName() override {
+    auto binder = std::make_shared<OriginalSvgJSIBinder>();
+    return {
+        {kRNSVGSvgViewName, binder},
+        {kRNSVGSvgViewAndroidName, binder},
+        {kRNSVGGroupName, binder},
+        {kRNSVGPathName, binder},
+        {kRNSVGCircleName, binder},
+        {kRNSVGRectName, binder},
+        {kRNSVGLineName, binder},
+        {kRNSVGEllipseName, binder},
+        {kRNSVGDefsName, binder},
+        {kRNSVGLinearGradientName, binder},
+        {kRNSVGRadialGradientName, binder},
+        {kRNSVGTextName, binder},
+        {kRNSVGTSpanName, binder},
+        {kRNSVGClipPathName, binder},
+        {kRNSVGMaskName, binder},
+        {kRNSVGPatternName, binder},
+        {kRNSVGUseName, binder},
+        {kRNSVGImageName, binder},
     };
   }
 };

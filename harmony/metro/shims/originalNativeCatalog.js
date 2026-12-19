@@ -207,6 +207,13 @@
       reader.close(); // JS view only. Never touches the paired desktop.
       clear();
     }
+    if (typeof globalThis !== "undefined") {
+      globalThis.__t3HarmonyRefreshNativeCatalog = function () {
+        if (!closed) {
+          refresh();
+        }
+      };
+    }
     return Object.freeze({
       environmentCatalog,
       environmentShell,

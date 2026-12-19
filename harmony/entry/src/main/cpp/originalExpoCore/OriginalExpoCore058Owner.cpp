@@ -154,6 +154,12 @@ jsi::Value resolveNativeExpoViewConfig(
         {"accessible", "pointerEvents", "testID"},
         {});
   }
+  if (moduleName == "T3NativeControls" && viewName == "LayoutMetrics") {
+    return makeExpoViewConfig(
+        rt,
+        {"accessible", "pointerEvents", "testID"},
+        {{"topMetricsChange", "onMetricsChange"}});
+  }
   if (moduleName == "T3NativeControls" && viewName == "PresentationSource") {
     return makeExpoViewConfig(
         rt,

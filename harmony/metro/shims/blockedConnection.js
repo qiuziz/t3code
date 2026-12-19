@@ -133,6 +133,9 @@ var originalBlockedConnectionLayer = Layer.effect(tag, Effect.gen(function* () {
                 if (typeof globalThis !== "undefined") {
                   if (!globalThis.__t3HarmonyEnvironmentLabels) globalThis.__t3HarmonyEnvironmentLabels = new Map();
                   globalThis.__t3HarmonyEnvironmentLabels.set(environmentId, envLabel);
+                  if (typeof globalThis.__t3HarmonyRefreshNativeCatalog === "function") {
+                    globalThis.__t3HarmonyRefreshNativeCatalog();
+                  }
                 }
                 if (supervisor && supervisor.target) supervisor.target.label = envLabel;
               }

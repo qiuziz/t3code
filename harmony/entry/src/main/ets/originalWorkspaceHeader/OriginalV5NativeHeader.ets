@@ -84,6 +84,7 @@ class HeaderSlot {
   public height: number;
   public iconName: string;
   public originX: number;
+  public searches: boolean;
   public content?: Content;
   constructor(row: HeaderRowInput, mode: string, width: number, content?: Content, iconName: string = '', originX: number = 0) {
     this.tag = row.tag;
@@ -94,6 +95,7 @@ class HeaderSlot {
     this.height = row.actualHeight;
     this.iconName = iconName;
     this.originX = originX;
+    this.searches = row.searches;
     this.content = content;
   }
 }
@@ -120,8 +122,20 @@ class HeaderShape {
   public trailing: HeaderSlot[] = [];
   public customTitle?: HeaderSlot;
   public customSubtitle?: HeaderSlot;
+  public searchBarTag: number = 0;
+  public searchPlaceholder: string = 'Search';
+  public searchCancelText: string = 'Cancel';
+  public searchAutoFocus: boolean = false;
 }
 class EmptyHeaderEvent {}
+interface SearchTextEventPayload {
+  text: string;
+}
+interface SearchBarRawProps {
+  placeholder?: string;
+  cancelButtonText?: string;
+  autoFocus?: boolean;
+}
 
 function bounded(value: number | undefined): number {
   return value !== undefined && Number.isFinite(value) && value > 0 && value <= 32768 ? value : 0;
@@ -169,6 +183,10 @@ export struct OriginalV5NativeHeader {
   @StorageProp('t3OriginalWideSplitActive') @Watch('onWideSplitChange') private wideSplitActive: boolean = false;
   @State private header: HeaderShape = new HeaderShape();
   @State private layout: HeaderPlan = { left: 0, middle: 0, right: 0, margin: 0, back: 0 };
+  @State private searchActive: boolean = false;
+  @State private searchQuery: string = '';
+  private searchCmdTag: number = 0;
+  private unregisterSearchCmd?: () => void;
   private localWidth: number = 0;
   private nativeHeight: number = 0;
   private lastReportedHeight: number = 0;
@@ -189,6 +207,11 @@ export struct OriginalV5NativeHeader {
     this.timer = -1;
     for (const off of this.subscriptions.values()) off();
     this.subscriptions.clear();
+    if (this.unregisterSearchCmd !== undefined) {
+      this.unregisterSearchCmd();
+      this.unregisterSearchCmd = undefined;
+    }
+    this.searchCmdTag = 0;
   }
 
   private onWideSplitChange(): void {
@@ -288,8 +311,19 @@ export struct OriginalV5NativeHeader {
           input = itemInput(reg.getDescriptor<RNSStackHeaderItemIOS.Descriptor>(tag));
         } else if (child.type === RNSStackHeaderItemSpacerIOS.NAME) {
           input = spacerInput(reg.getDescriptor<RNSStackHeaderItemSpacerIOS.Descriptor>(tag));
+        } else if (child.type === 'RNSSearchBar') {
+          shape.searchBarTag = tag;
+          const sp = child.rawProps as SearchBarRawProps;
+          if (typeof sp.placeholder === 'string' && sp.placeholder.length > 0) {
+            shape.searchPlaceholder = sp.placeholder;
+          }
+          if (typeof sp.cancelButtonText === 'string' && sp.cancelButtonText.length > 0) {
+            shape.searchCancelText = sp.cancelButtonText;
+          }
+          shape.searchAutoFocus = sp.autoFocus === true;
+          continue;
         } else {
-          continue; // SearchBar and any unknown native child do not become fake controls.
+          continue; // Unknown native child does not become a fake control.
         }
         if (input.owner === config.tag && input.hasReactChild) {
           if (input.placement === 'title') shape.hasDeclaredCustomTitle = true;
@@ -371,8 +405,79 @@ export struct OriginalV5NativeHeader {
       if (config !== undefined && this.keepsOnlyOwnedPreviousSlots(config)) return;
     }
     this.header = shape;
+    this.bindSearchBarCommands(shape.searchBarTag);
+    if (shape.searchBarTag === 0 && this.searchActive) {
+      this.searchActive = false;
+      this.searchQuery = '';
+    }
     this.replan();
     this.reportReservation();
+  }
+
+  private bindSearchBarCommands(tag: number): void {
+    if (tag === this.searchCmdTag) return;
+    if (this.unregisterSearchCmd !== undefined) {
+      this.unregisterSearchCmd();
+      this.unregisterSearchCmd = undefined;
+    }
+    this.searchCmdTag = tag;
+    if (tag <= 0) return;
+    this.unregisterSearchCmd = this.ctx.componentCommandReceiver.registerCommandCallback(
+      tag,
+      (commandName: string, args: Object[]): void => {
+        if (commandName === 'focus') {
+          this.openSearch();
+        } else if (commandName === 'blur' || commandName === 'cancelSearch') {
+          this.closeSearch(commandName === 'cancelSearch');
+        } else if (commandName === 'clearText') {
+          this.searchQuery = '';
+          this.emitSearchText('changeText', '');
+        } else if (commandName === 'setText') {
+          const next = args.length > 0 && typeof args[0] === 'string' ? args[0] as string : '';
+          this.searchQuery = next;
+          this.emitSearchText('changeText', next);
+        } else if (commandName === 'setActive') {
+          const active = args.length > 0 && args[0] === true;
+          if (active) this.openSearch();
+          else this.closeSearch(true);
+        }
+      },
+    );
+  }
+
+  private emitSearchEmpty(eventName: string): void {
+    if (this.header.searchBarTag <= 0) return;
+    this.ctx.rnInstance.emitComponentEvent(this.header.searchBarTag, eventName, new EmptyHeaderEvent());
+  }
+
+  private emitSearchText(eventName: string, text: string): void {
+    if (this.header.searchBarTag <= 0) return;
+    const payload: SearchTextEventPayload = { text: text };
+    this.ctx.rnInstance.emitComponentEvent(this.header.searchBarTag, eventName, payload);
+  }
+
+  private openSearch(): void {
+    if (this.header.searchBarTag <= 0) return;
+    const wasActive = this.searchActive;
+    this.searchActive = true;
+    if (!wasActive) {
+      this.emitSearchEmpty('open');
+      this.emitSearchEmpty('searchFocus');
+    }
+  }
+
+  private closeSearch(isCancel: boolean): void {
+    if (!this.searchActive) return;
+    if (isCancel) {
+      if (this.searchQuery.length > 0) {
+        this.searchQuery = '';
+        this.emitSearchText('changeText', '');
+      }
+      this.emitSearchEmpty('cancelButtonPress');
+    }
+    this.emitSearchEmpty('searchBlur');
+    this.emitSearchEmpty('close');
+    this.searchActive = false;
   }
 
   private replan(): void {
@@ -401,7 +506,12 @@ export struct OriginalV5NativeHeader {
     if (config === undefined || config.rawProps.hidden === true || config.childrenTags.indexOf(tag) < 0 ||
       (reg.getDescriptor(tag) === undefined)) return;
     const d = reg.getDescriptor<RNSStackHeaderItemIOS.Descriptor>(tag);
-    if (!headerPressAllowed(itemInput(d), config.tag, this.isCurrent())) return;
+    const input = itemInput(d);
+    if (input.searches && this.header.searchBarTag > 0) {
+      this.openSearch();
+      return;
+    }
+    if (!headerPressAllowed(input, config.tag, this.isCurrent())) return;
     new RNSStackHeaderItemIOS.EventEmitter(this.ctx.rnInstance, tag).emit('headerItemPress', new EmptyHeaderEvent());
   }
 
@@ -502,7 +612,71 @@ export struct OriginalV5NativeHeader {
 
   build() {
     Row() {
-      if (this.header.visible && this.localWidth > 0) {
+      if (this.header.visible && this.localWidth > 0 && this.searchActive && this.header.searchBarTag > 0) {
+        Row({ space: 8 }) {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+              .fontSize(16)
+              .fontColor([this.header.subtitleColor])
+            TextInput({ text: this.searchQuery, placeholder: this.header.searchPlaceholder })
+              .layoutWeight(1)
+              .height(34)
+              .fontSize(15)
+              .fontColor(this.header.titleColor)
+              .placeholderColor(this.header.subtitleColor)
+              .backgroundColor(Color.Transparent)
+              .padding({ left: 0, right: 0 })
+              .enterKeyType(EnterKeyType.Search)
+              .defaultFocus(true)
+              .onChange((val: string): void => {
+                this.searchQuery = val;
+                this.emitSearchText('changeText', val);
+              })
+              .onSubmit((): void => {
+                this.emitSearchText('searchButtonPress', this.searchQuery);
+              })
+            if (this.searchQuery.length > 0) {
+              Button({ type: ButtonType.Circle, stateEffect: true }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(12)
+                  .fontColor([this.header.subtitleColor])
+              }
+              .width(22)
+              .height(22)
+              .backgroundColor('#1A8E8E93')
+              .onClick((): void => {
+                this.searchQuery = '';
+                this.emitSearchText('changeText', '');
+              })
+            }
+          }
+          .layoutWeight(1)
+          .height(38)
+          .padding({ left: 12, right: 10 })
+          .borderRadius(19)
+          .backgroundColor(this.headerPillBg())
+          .backgroundBlurStyle(BlurStyle.Thin)
+          .border({ width: 0.8, color: this.headerPillBorder() })
+
+          Button({ type: ButtonType.Capsule, stateEffect: true }) {
+            Text(this.header.searchCancelText)
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.header.tint)
+          }
+          .height(36)
+          .padding({ left: 12, right: 12 })
+          .backgroundColor(this.headerPillBg())
+          .backgroundBlurStyle(BlurStyle.Thin)
+          .border({ width: 0.8, color: this.headerPillBorder() })
+          .onClick((): void => {
+            this.closeSearch(true);
+          })
+        }
+        .width('100%')
+        .height(TOP_ROW_VP)
+        .alignItems(VerticalAlign.Center)
+      } else if (this.header.visible && this.localWidth > 0) {
         if (this.header.showBack) {
           Stack({ alignContent: Alignment.Center }) {
             Button({ type: ButtonType.Circle, stateEffect: true }) {

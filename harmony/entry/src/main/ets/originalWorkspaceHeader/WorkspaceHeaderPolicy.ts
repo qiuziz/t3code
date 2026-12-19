@@ -49,7 +49,7 @@ export function classifiesHeaderRow(config: number, input: HeaderRowInput): stri
   }
   if (!side || input.hasMenu) return 'not-supported';
   if (input.title.trim().length === 0 && !input.hasIcon && !input.searches) return 'not-supported';
-  if (input.reactsToPress || input.disabled) return 'button';
+  if (input.reactsToPress || input.disabled || input.searches) return 'button';
   return 'not-supported';
 }
 
