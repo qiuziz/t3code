@@ -478,16 +478,8 @@ export struct OriginalV5NativeHeader {
       this.schedule(false);
       if (config !== undefined && this.keepsOnlyOwnedPreviousSlots(config)) return;
     }
-    const previousSearchBarTag = this.header.searchBarTag;
     this.header = shape;
     this.bindSearchBarCommands(shape.searchBarTag);
-    // Stacked search (Harmony has no Liquid Glass, so the home Search button dispatches
-    // searchMode=active and mounts RNSSearchBar) must show the field as soon as the bar
-    // appears. focus()/setActive() commands can be issued before this tag is bound, so
-    // relying on them alone left the Search icon looking dead.
-    if (shape.searchBarTag > 0 && previousSearchBarTag !== shape.searchBarTag && !this.searchActive) {
-      this.openSearch();
-    }
     if (shape.searchBarTag === 0 && this.searchActive) {
       this.searchActive = false;
       this.searchQuery = '';
