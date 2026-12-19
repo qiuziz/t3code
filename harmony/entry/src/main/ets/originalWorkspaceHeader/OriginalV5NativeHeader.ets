@@ -88,6 +88,8 @@ interface RawHeaderMenuNode {
   children?: RawHeaderMenuNode[];
 }
 
+const HEADER_MENU_WIDTH_VP: number = 240;
+
 class HeaderMenuEntry {
   public readonly id: string;
   public readonly title: string;
@@ -615,6 +617,9 @@ export struct OriginalV5NativeHeader {
           })
       }, (entry: HeaderMenuEntry): string => entry.id)
     }
+    // bindMenu otherwise sizes the popup from the 38vp anchor button, which broke
+    // "Review changes" into "Review / change / s". Give the menu a readable fixed width.
+    .width(HEADER_MENU_WIDTH_VP)
   }
 
   private back(): void {
