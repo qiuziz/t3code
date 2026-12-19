@@ -160,12 +160,18 @@ export struct OriginalSvgView {
   @State private svgDataUri: string = "";
   private unsubscribers: Array<() => void> = [];
   private subscribedTags: Set<Tag> = new Set();
+  private lastSvgXml: string = "";
+  private rebuildTimer: number = -1;
 
   aboutToAppear(): void {
     this.rebuildSvg();
   }
 
   aboutToDisappear(): void {
+    if (this.rebuildTimer !== -1) {
+      clearTimeout(this.rebuildTimer);
+      this.rebuildTimer = -1;
+    }
     for (const unsub of this.unsubscribers) {
       try { unsub(); } catch (_) {}
     }
@@ -173,11 +179,19 @@ export struct OriginalSvgView {
     this.subscribedTags.clear();
   }
 
+  private scheduleRebuild(): void {
+    if (this.rebuildTimer !== -1) return;
+    this.rebuildTimer = setTimeout((): void => {
+      this.rebuildTimer = -1;
+      this.rebuildSvg();
+    }, 0);
+  }
+
   private ensureSubscribed(tag: Tag): void {
     if (this.subscribedTags.has(tag)) return;
     this.subscribedTags.add(tag);
     this.unsubscribers.push(this.ctx.descriptorRegistry.subscribeToDescriptorChanges(tag, () => {
-      this.rebuildSvg();
+      this.scheduleRebuild();
     }));
   }
 
@@ -286,6 +300,8 @@ export struct OriginalSvgView {
       return;
     }
     const svgXml = `<svg xmlns="http://www.w3.org/2000/svg" width="${vbW}" height="${vbH}" viewBox="${minX} ${minY} ${vbW} ${vbH}">${body}</svg>`;
+    if (svgXml === this.lastSvgXml && this.svgDataUri.length > 0) return;
+    this.lastSvgXml = svgXml;
     try {
       const cacheDir = this.ctx.uiAbilityContext.cacheDir;
       const key = fnv1aHex(svgXml);

@@ -264,7 +264,6 @@ struct OriginalSafeAreaFabricProvider {
         // full live window snapshots and their genuine system/cutout insets.
         publisher.publish(box, (metrics: OriginalSafeAreaMetrics): void => {
           if (!this.current()) throw new Error('Original safe-area window retired');
-          hilog.info(0x3201, 'T3SafeArea', 'emit insetsChange tag=%{public}d frame=%{public}dx%{public}d insets=%{public}d/%{public}d', this.tag, Math.round(metrics.frame.width), Math.round(metrics.frame.height), Math.round(metrics.insets.top), Math.round(metrics.insets.bottom));
           new RNCSafeAreaProvider.EventEmitter(this.ctx.rnInstance, this.tag).emit('insetsChange', metrics);
           this.emittedMeasuredInsets = true;
         });

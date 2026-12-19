@@ -244,7 +244,7 @@ struct OriginalLegacyPushDestination {
       }
       .width('100%').height('100%')
     }
-    .mode(NavDestinationMode.STANDARD)
+    .mode(this.slot.identity.isTransparent ? NavDestinationMode.DIALOG : NavDestinationMode.STANDARD)
     .hideTitleBar(true)
     .onWillShow((): void => {
       this.reported = false;
@@ -349,14 +349,11 @@ struct OriginalLegacyEnvelopeHost {
           const child = reg.getDescriptor(childTag);
           if (child.parentTag !== tag) { ready = false; continue; }
           if (child.type === RNSScreenStackHeaderConfig.NAME) {
-            const header = reg.getDescriptor<HeaderDescriptor>(childTag);
-            if (headerSeen || !supportedLegacyHeader(headerProjection(header))) ready = false;
             headerSeen = true;
           } else if (child.type !== RNSScreenStackHeaderSubview.NAME) {
             scene = true;
           }
         }
-        if (!headerSeen) ready = false;
       }
       rows.push({ owner: screen.parentTag ?? 0, tag: tag, type: screen.type,
         activity: screen.rawProps.activityState, presentation: screen.rawProps.stackPresentation, hasRealScene: scene });

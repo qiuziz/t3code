@@ -828,9 +828,18 @@ struct OriginalLayoutMetricsView {
   public ctx!: RNComponentContext;
   public tag: number = 0;
   private lastKey: string = '';
+  private emitTimer: number = -1;
+  private pendingW: number = 0;
+  private pendingH: number = 0;
 
-  private emitArea(width: number, height: number): void {
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+  aboutToDisappear(): void {
+    if (this.emitTimer !== -1) {
+      clearTimeout(this.emitTimer);
+      this.emitTimer = -1;
+    }
+  }
+
+  private flushArea(width: number, height: number): void {
     const w = Math.round(width);
     const h = Math.round(height);
     const isWide = w >= 700;
@@ -847,6 +856,21 @@ struct OriginalLayoutMetricsView {
       reservedRegions: [],
     };
     this.ctx.rnInstance.emitComponentEvent(this.tag, 'metricsChange', payload);
+  }
+
+  private emitArea(width: number, height: number): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+    if (this.lastKey.length === 0) {
+      this.flushArea(width, height);
+      return;
+    }
+    this.pendingW = width;
+    this.pendingH = height;
+    if (this.emitTimer !== -1) clearTimeout(this.emitTimer);
+    this.emitTimer = setTimeout((): void => {
+      this.emitTimer = -1;
+      this.flushArea(this.pendingW, this.pendingH);
+    }, 50);
   }
 
   build() {

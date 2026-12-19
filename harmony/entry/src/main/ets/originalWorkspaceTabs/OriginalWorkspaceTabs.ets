@@ -133,6 +133,7 @@ struct OriginalWorkspaceTabsHost {
   @State private slots: TabContentBinding[] = [];
   @State private barHidden: boolean = false;
   @State private selectedKey: string = '';
+  @State private activeVisualIndex: number = 0;
   @State private isDarkScheme: boolean = IosTheme.isDark;
   @State private tintArgb: number = 0;
   @State private hasTintArgb: boolean = false;
@@ -151,6 +152,7 @@ struct OriginalWorkspaceTabsHost {
   private syncTimer: number = -1;
   private alignTimer: number = -1;
   private ackTimer: number = -1;
+  private forceReadyTimer: number = -1;
   private canRetrySlot: boolean = false;
   private stopHost?: () => void;
   private stopScreens: Map<number, () => void> = new Map();
@@ -170,9 +172,11 @@ struct OriginalWorkspaceTabsHost {
     if (this.syncTimer !== -1) clearTimeout(this.syncTimer);
     if (this.alignTimer !== -1) clearTimeout(this.alignTimer);
     if (this.ackTimer !== -1) clearTimeout(this.ackTimer);
+    if (this.forceReadyTimer !== -1) clearTimeout(this.forceReadyTimer);
     this.syncTimer = -1;
     this.alignTimer = -1;
     this.ackTimer = -1;
+    this.forceReadyTimer = -1;
     this.authority.invalidate();
     this.stopHost?.();
     for (const stop of this.stopScreens.values()) stop();
@@ -281,6 +285,7 @@ struct OriginalWorkspaceTabsHost {
       const chosen = presentationIndex(latestRows, this.protocol.selectedScreenKey, undefined);
       if (chosen < 0) return;
       this.initialIndex = chosen;
+      this.activeVisualIndex = chosen;
       this.mountEpoch += 1;
       this.slots = next;
     } else {
@@ -348,6 +353,7 @@ struct OriginalWorkspaceTabsHost {
   private tabsDidAppear(): void {
     this.tabsReady = true;
     this.visualIndex = this.initialIndex;
+    this.activeVisualIndex = this.initialIndex;
     this.queueAlignment();
   }
 
@@ -355,25 +361,26 @@ struct OriginalWorkspaceTabsHost {
     if (!this.tabsReady || index < 0 || index >= this.slots.length) return;
     if (index === this.visualIndex && !this.authority.hasPending()) return;
     if (!this.authority.observe(this.mountEpoch, index, this.slots[index].id)) {
-      this.quarantineVisualCallback();
+      this.authority.invalidate();
+      this.visualIndex = index;
+      this.activeVisualIndex = index;
+      this.queueAlignment();
       return;
     }
     if (this.ackTimer !== -1) clearTimeout(this.ackTimer);
     this.ackTimer = -1;
+    if (this.forceReadyTimer !== -1) {
+      clearTimeout(this.forceReadyTimer);
+      this.forceReadyTimer = -1;
+    }
     this.visualIndex = index;
+    this.activeVisualIndex = index;
     if (index >= 0 && index < this.slots.length) {
       this.selectedKey = this.slots[index].id.screenKey;
     }
     // Physical onChange acknowledges the controlled shift only. It must
     // never produce a second user event or feed navigation state back to JS.
     this.queueAlignment();
-  }
-
-  private quarantineVisualCallback(): void {
-    this.nativeFault = true;
-    this.inputLocked = true;
-    this.authority.invalidate();
-    this.ctx.logger.warn('Original compact tabs withheld an unmatched ArkUI index callback');
   }
 
   private queueAlignment(): void {
@@ -383,7 +390,25 @@ struct OriginalWorkspaceTabsHost {
       if (!this.mounted || !this.tabsReady || this.inputLocked || this.authority.hasPending()) return;
       const shown = this.committedVisible ?? (this.visualIndex >= 0 ? this.slots[this.visualIndex]?.id : undefined);
       const desired = presentationIndex(this.rows, this.protocol.selectedScreenKey, shown);
-      if (desired < 0 || desired === this.visualIndex) return;
+      const targetIndex = this.rows.findIndex((r: OriginalTabRow): boolean => r.screenKey === this.protocol.selectedScreenKey);
+      if (desired < 0 || desired === this.visualIndex) {
+        if (targetIndex >= 0 && targetIndex !== this.visualIndex && this.forceReadyTimer === -1) {
+          this.forceReadyTimer = setTimeout((): void => {
+            this.forceReadyTimer = -1;
+            if (!this.mounted || !this.tabsReady || this.inputLocked || this.authority.hasPending()) return;
+            const forced = this.rows.findIndex((r: OriginalTabRow): boolean => r.screenKey === this.protocol.selectedScreenKey);
+            if (forced >= 0 && forced !== this.visualIndex && forced < this.slots.length) {
+              if (!this.authority.begin(this.mountEpoch, forced, this.slots[forced].id)) return;
+              this.controller.changeIndex(forced);
+            }
+          }, 250);
+        }
+        return;
+      }
+      if (this.forceReadyTimer !== -1) {
+        clearTimeout(this.forceReadyTimer);
+        this.forceReadyTimer = -1;
+      }
       if (!this.authority.begin(this.mountEpoch, desired, this.slots[desired].id)) return;
       this.ackTimer = setTimeout((): void => {
         this.ackTimer = -1;
@@ -498,6 +523,13 @@ struct OriginalWorkspaceTabsHost {
     .padding({ top: 4, bottom: 4 })
   }
 
+  private isSlotVisuallyActive(slot: TabContentBinding): boolean {
+    if (this.activeVisualIndex >= 0 && this.activeVisualIndex < this.slots.length) {
+      return this.slots[this.activeVisualIndex].id.screenKey === slot.id.screenKey;
+    }
+    return this.selectedKey === slot.id.screenKey;
+  }
+
   @Builder
   private realTab(slot: TabContentBinding): void {
     TabContent() {
@@ -508,10 +540,10 @@ struct OriginalWorkspaceTabsHost {
       }
         .width('100%')
         .height('100%')
-        .enabled(this.selectedKey === slot.id.screenKey)
-        .hitTestBehavior(this.selectedKey === slot.id.screenKey ? HitTestMode.Default : HitTestMode.None)
-        .accessibilityLevel(this.selectedKey === slot.id.screenKey ? 'auto' : 'no-hide-descendants')
-        .zIndex(this.selectedKey === slot.id.screenKey ? 1 : 0)
+        .enabled(this.isSlotVisuallyActive(slot))
+        .hitTestBehavior(this.isSlotVisuallyActive(slot) ? HitTestMode.Default : HitTestMode.None)
+        .accessibilityLevel(this.isSlotVisuallyActive(slot) ? 'auto' : 'no-hide-descendants')
+        .zIndex(this.isSlotVisuallyActive(slot) ? 1 : 0)
         .onVisibleAreaChange([0.0, 1.0], (visible: boolean, ratio: number): void => {
           this.onTabVisibleArea(slot, visible, ratio);
         })
@@ -619,10 +651,12 @@ struct OriginalWorkspaceTabsHost {
     .width('100%')
     .height('100%')
     .onAreaChange((_old: Area, area: Area): void => {
-      const w = Number(area.width);
-      const h = Number(area.height);
-      const gx = Number(area.globalPosition.x ?? 0);
-      const safeGx = Number.isFinite(gx) ? gx : 0;
+      const rawW = Number(area.width);
+      const rawH = Number(area.height);
+      const rawGx = Number(area.globalPosition.x ?? 0);
+      const w = Number.isFinite(rawW) ? Math.round(rawW) : 0;
+      const h = Number.isFinite(rawH) ? Math.round(rawH) : 0;
+      const safeGx = Number.isFinite(rawGx) ? Math.round(rawGx) : 0;
       if (Number.isFinite(w) && Number.isFinite(h) &&
         (w !== this.hostWidth || h !== this.hostHeight || safeGx !== this.hostGlobalX)) {
         this.hostWidth = w;

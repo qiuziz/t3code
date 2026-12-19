@@ -14,6 +14,7 @@ export interface LegacyRoute {
   owner: number;
   tag: number;
   pathName: string;
+  isTransparent: boolean;
 }
 
 export interface LegacyHeaderInput {
@@ -36,8 +37,13 @@ export function legacyRoutePlan(owner: number, rows: LegacyRouteRow[]): LegacyRo
       row.tag <= 0 || row.tag === owner || used.has(row.tag) || (row.activity !== 0 && row.activity !== 2)) return null;
     used.add(row.tag);
     if (row.activity === 0) continue; // The exact NativeStackView supplies 0 only for preloads.
-    if ((row.presentation !== undefined && row.presentation !== 'push') || !row.hasRealScene) return null;
-    active.push({ owner: owner, tag: row.tag, pathName: String(row.tag) });
+    const pres = row.presentation ?? 'push';
+    const validPres = pres === 'push' || pres === 'modal' || pres === 'fullScreenModal' ||
+      pres === 'formSheet' || pres === 'pageSheet' || pres === 'containedModal' ||
+      pres === 'transparentModal' || pres === 'containedTransparentModal';
+    if (!validPres || !row.hasRealScene) return null;
+    const isTransparent = pres === 'transparentModal' || pres === 'containedTransparentModal';
+    active.push({ owner: owner, tag: row.tag, pathName: String(row.tag), isTransparent: isTransparent });
   }
   return active;
 }
