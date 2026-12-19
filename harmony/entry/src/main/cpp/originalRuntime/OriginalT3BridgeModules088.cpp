@@ -108,7 +108,13 @@ class OriginalT3NativeControlsModule final : public rnoh::TurboModule {
   }
 
   jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {
-    if (propName.utf8(rt) == "ViewPrototypes") return jsi::Object(rt);
+    if (propName.utf8(rt) == "ViewPrototypes") {
+      jsi::Object vp(rt);
+      vp.setProperty(rt, "T3NativeControls_LayoutMetrics", jsi::Object(rt));
+      vp.setProperty(rt, "T3NativeControls_PresentationSource", jsi::Object(rt));
+      vp.setProperty(rt, "T3NativeControls_SegmentedControl", jsi::Object(rt));
+      return vp;
+    }
     return TurboModule::get(rt, propName);
   }
 };

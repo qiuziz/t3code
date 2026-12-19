@@ -22,6 +22,25 @@ const MENU_VIEW_NAME: string = 'MenuView';
 const T3_TERMINAL_SURFACE_NAME: string = 'ViewManagerAdapter_T3TerminalSurface';
 const T3_REVIEW_DIFF_SURFACE_NAME: string = 'ViewManagerAdapter_T3ReviewDiffSurface';
 const EXPO_CAMERA_VIEW_NAME: string = 'ViewManagerAdapter_ExpoCamera';
+const T3_LAYOUT_METRICS_NAME: string = 'ViewManagerAdapter_T3NativeControls_LayoutMetrics';
+const RNS_SEARCH_BAR_NAME: string = 'RNSSearchBar';
+
+interface LayoutSafeAreaPayload {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+interface LayoutMetricsPayload {
+  width: number;
+  height: number;
+  hasHinge: boolean;
+  horizontalSizeClass: string;
+  verticalBarEdge: string;
+  safeArea: LayoutSafeAreaPayload;
+  reservedRegions: Object[];
+}
 
 interface BarcodeScannedPayload {
   type: string;
@@ -804,6 +823,57 @@ struct OriginalExpoCameraView {
   }
 }
 
+@Component
+struct OriginalLayoutMetricsView {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  private lastKey: string = '';
+
+  private emitArea(width: number, height: number): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+    const w = Math.round(width);
+    const h = Math.round(height);
+    const isWide = w >= 700;
+    const key = `${w}x${h}:${isWide ? 1 : 0}`;
+    if (key === this.lastKey) return;
+    this.lastKey = key;
+    const payload: LayoutMetricsPayload = {
+      width: w,
+      height: h,
+      hasHinge: isWide,
+      horizontalSizeClass: isWide ? 'regular' : 'compact',
+      verticalBarEdge: isWide ? 'right' : 'none',
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      reservedRegions: [],
+    };
+    this.ctx.rnInstance.emitComponentEvent(this.tag, 'metricsChange', payload);
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      Stack()
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+        .onAreaChange((_oldVal: Area, newVal: Area): void => {
+          this.emitArea(Number(newVal.width), Number(newVal.height));
+        })
+    }
+  }
+}
+
+@Component
+struct OriginalSearchBarPlaceholderView {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      Stack().width(0).height(0).hitTestBehavior(HitTestMode.None)
+    }
+  }
+}
+
 @Builder
 function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
   if (ctx.componentName === RNS_SCREEN_CONTENT_WRAPPER_NAME || ctx.componentName === RNS_SCROLL_VIEW_MARKER_NAME) {
@@ -828,6 +898,10 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
     OriginalExpoCameraView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === RNSVG_SVG_VIEW_NAME || ctx.componentName === RNSVG_SVG_VIEW_ANDROID_NAME) {
     OriginalSvgView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === T3_LAYOUT_METRICS_NAME) {
+    OriginalLayoutMetricsView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === RNS_SEARCH_BAR_NAME) {
+    OriginalSearchBarPlaceholderView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
 }
 
@@ -849,6 +923,8 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
     map.set(EXPO_CAMERA_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(RNSVG_SVG_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(RNSVG_SVG_VIEW_ANDROID_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(T3_LAYOUT_METRICS_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(RNS_SEARCH_BAR_NAME, wrapBuilder(buildOriginalPassthroughView));
     return map;
   }
 }

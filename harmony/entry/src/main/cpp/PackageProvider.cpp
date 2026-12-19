@@ -22,6 +22,8 @@ constexpr char kRNSScreenContentWrapperName[] = "RNSScreenContentWrapper";
 constexpr char kRNSScrollViewMarkerName[] = "RNSScrollViewMarker";
 constexpr char kRNCSafeAreaViewName[] = "RNCSafeAreaView";
 constexpr char kPresentationSourceName[] = "ViewManagerAdapter_T3NativeControls_PresentationSource";
+constexpr char kLayoutMetricsName[] = "ViewManagerAdapter_T3NativeControls_LayoutMetrics";
+constexpr char kRNSSearchBarName[] = "RNSSearchBar";
 constexpr char kExpoPasteInputName[] = "ViewManagerAdapter_ExpoPasteInput";
 constexpr char kT3ComposerEditorName[] = "ViewManagerAdapter_T3ComposerEditor";
 constexpr char kEnrichedMarkdownName[] = "EnrichedMarkdown";
@@ -114,6 +116,26 @@ class RNSScrollViewMarkerDescriptor final : public facebook::react::ConcreteComp
 
 using RNCSafeAreaViewShadowNode = facebook::react::ConcreteViewShadowNode<kRNCSafeAreaViewName, facebook::react::ViewProps>;
 using PresentationSourceShadowNode = facebook::react::ConcreteViewShadowNode<kPresentationSourceName, facebook::react::ViewProps>;
+
+class DynamicPayloadViewEventEmitter final : public facebook::react::ViewEventEmitter {
+ public:
+  using ViewEventEmitter::ViewEventEmitter;
+  void emitDynamic(const std::string& name, const folly::dynamic& payload) const {
+    dispatchEvent(name, [payload](facebook::jsi::Runtime& rt) {
+      return facebook::jsi::valueFromDynamic(rt, payload);
+    });
+  }
+};
+
+using LayoutMetricsShadowNode = facebook::react::ConcreteViewShadowNode<
+    kLayoutMetricsName,
+    facebook::react::ViewProps,
+    DynamicPayloadViewEventEmitter>;
+
+using RNSSearchBarShadowNode = facebook::react::ConcreteViewShadowNode<
+    kRNSSearchBarName,
+    facebook::react::ViewProps,
+    DynamicPayloadViewEventEmitter>;
 using ExpoPasteInputShadowNode = facebook::react::ConcreteViewShadowNode<kExpoPasteInputName, facebook::react::ViewProps>;
 using SymbolModuleShadowNode = facebook::react::ConcreteViewShadowNode<kSymbolModuleName, facebook::react::ViewProps>;
 using ExpoBlurViewShadowNode = facebook::react::ConcreteViewShadowNode<kExpoBlurViewName, facebook::react::ViewProps>;
@@ -333,6 +355,83 @@ class EnrichedMarkdownJSIBinder final : public rnoh::ViewComponentJSIBinder {
     events.setProperty(rt, "topTaskListItemPress", createDirectEvent(rt, "onTaskListItemPress"));
     events.setProperty(rt, "topLinksChange", createDirectEvent(rt, "onLinksChange"));
     return events;
+  }
+};
+
+class LayoutMetricsJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createDirectEventTypes(facebook::jsi::Runtime& rt) override {
+    auto events = ViewComponentJSIBinder::createDirectEventTypes(rt);
+    events.setProperty(rt, "topMetricsChange", createDirectEvent(rt, "onMetricsChange"));
+    return events;
+  }
+};
+
+class RNSSearchBarJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {
+             "hideWhenScrolling",
+             "autoCapitalize",
+             "placeholder",
+             "placement",
+             "allowToolbarIntegration",
+             "obscureBackground",
+             "hideNavigationBar",
+             "cancelButtonText",
+             "cancelButtonHidden",
+             "barTintColor",
+             "tintColor",
+             "textColor",
+             "autoFocus",
+             "disableBackButtonOverride",
+             "inputType",
+             "hintTextColor",
+             "headerIconColor",
+             "shouldShowHintSearchIcon",
+         }) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
+  }
+
+  facebook::jsi::Object createDirectEventTypes(facebook::jsi::Runtime& rt) override {
+    auto events = ViewComponentJSIBinder::createDirectEventTypes(rt);
+    events.setProperty(rt, "topSearchFocus", createDirectEvent(rt, "onSearchFocus"));
+    events.setProperty(rt, "topSearchBlur", createDirectEvent(rt, "onSearchBlur"));
+    events.setProperty(rt, "topSearchButtonPress", createDirectEvent(rt, "onSearchButtonPress"));
+    events.setProperty(rt, "topCancelButtonPress", createDirectEvent(rt, "onCancelButtonPress"));
+    events.setProperty(rt, "topChangeText", createDirectEvent(rt, "onChangeText"));
+    events.setProperty(rt, "topClose", createDirectEvent(rt, "onClose"));
+    events.setProperty(rt, "topOpen", createDirectEvent(rt, "onOpen"));
+    return events;
+  }
+};
+
+class LayoutMetricsAndSearchBarEvents final : public rnoh::EventEmitRequestHandler {
+ public:
+  void handleEvent(Context const& event) override {
+    if (!event.shadowViewRegistry || !event.payload) return;
+    const auto cname = event.shadowViewRegistry->getComponentName(event.tag);
+    if (cname != kLayoutMetricsName && cname != kRNSSearchBarName) return;
+    const auto emitter = event.shadowViewRegistry->getEventEmitter<DynamicPayloadViewEventEmitter>(event.tag);
+    if (!emitter) return;
+    const auto payload = ArkJS(event.env).getDynamic(event.payload);
+    if (cname == kLayoutMetricsName && event.eventName == "metricsChange") {
+      emitter->emitDynamic("metricsChange", payload);
+      return;
+    }
+    if (cname == kRNSSearchBarName &&
+        (event.eventName == "searchFocus" ||
+         event.eventName == "searchBlur" ||
+         event.eventName == "searchButtonPress" ||
+         event.eventName == "cancelButtonPress" ||
+         event.eventName == "changeText" ||
+         event.eventName == "close" ||
+         event.eventName == "open")) {
+      emitter->emitDynamic(event.eventName, payload);
+    }
   }
 };
 
@@ -677,6 +776,8 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<RNSScrollViewMarkerDescriptor>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<RNCSafeAreaViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<PresentationSourceShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<LayoutMetricsShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<RNSSearchBarShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoPasteInputShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<SymbolModuleShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoBlurViewShadowNode>>(),
@@ -699,6 +800,8 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         {kRNSScrollViewMarkerName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
         {kRNCSafeAreaViewName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
         {kPresentationSourceName, std::make_shared<PresentationSourceJSIBinder>()},
+        {kLayoutMetricsName, std::make_shared<LayoutMetricsJSIBinder>()},
+        {kRNSSearchBarName, std::make_shared<RNSSearchBarJSIBinder>()},
         {kExpoPasteInputName, std::make_shared<ExpoPasteInputJSIBinder>()},
         {kSymbolModuleName, std::make_shared<SymbolModuleJSIBinder>()},
         {kExpoBlurViewName, std::make_shared<ExpoBlurViewJSIBinder>()},
@@ -719,7 +822,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
   }
 
   rnoh::EventEmitRequestHandlers createEventEmitRequestHandlers() override {
-    return {std::make_shared<T3ComposerEditorEvents>(), std::make_shared<MenuViewEvents>(), std::make_shared<T3SurfaceEvents>()};
+    return {std::make_shared<T3ComposerEditorEvents>(), std::make_shared<MenuViewEvents>(), std::make_shared<T3SurfaceEvents>(), std::make_shared<LayoutMetricsAndSearchBarEvents>()};
   }
 };
 }  // namespace

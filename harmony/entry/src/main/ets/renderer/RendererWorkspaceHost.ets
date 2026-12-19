@@ -236,7 +236,14 @@ export class RendererWorkspaceHost {
 
   originalShellBinding(): string {
     const lease = this.readOriginalShellLease();
-    const label: string = this.store !== null ? this.store.environmentLabel().trim() : '';
+    let label: string = this.store !== null ? this.store.environmentLabel().trim() : '';
+    const owner = this.owner;
+    if (label.length === 0 && owner !== null && owner.httpBaseUrl.length > 0) {
+      const m: RegExpMatchArray | null = owner.httpBaseUrl.match(/^https?:\/\/([^\/:]+)/i);
+      if (m !== null && m.length > 1 && m[1].length > 0) {
+        label = m[1];
+      }
+    }
     return lease === null ? '' : this.originalShellTap?.binding(lease, label) ?? '';
   }
 

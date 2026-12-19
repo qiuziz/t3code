@@ -1,5 +1,17 @@
 import { util } from "@kit.ArkTS";
+import { fileIo as fs } from "@kit.CoreFileKit";
 import { RNComponentContext, RNViewBase, Tag } from "@rnoh/react-native-openharmony";
+
+const writtenSvgCache: Set<string> = new Set();
+
+function fnv1aHex(input: string): string {
+  let h: number = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0") + "_" + input.length.toString(16);
+}
 
 export const RNSVG_SVG_VIEW_NAME: string = "RNSVGSvgView";
 export const RNSVG_SVG_VIEW_ANDROID_NAME: string = "RNSVGSvgViewAndroid";
@@ -273,11 +285,22 @@ export struct OriginalSvgView {
       this.svgDataUri = "";
       return;
     }
-    const svgXml = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX} ${minY} ${vbW} ${vbH}">${body}</svg>`;
+    const svgXml = `<svg xmlns="http://www.w3.org/2000/svg" width="${vbW}" height="${vbH}" viewBox="${minX} ${minY} ${vbW} ${vbH}">${body}</svg>`;
     try {
-      const bytes = new util.TextEncoder().encodeInto(svgXml);
-      const b64 = new util.Base64Helper().encodeToStringSync(bytes);
-      this.svgDataUri = `data:image/svg+xml;base64,${b64}`;
+      const cacheDir = this.ctx.uiAbilityContext.cacheDir;
+      const key = fnv1aHex(svgXml);
+      const filePath = `${cacheDir}/rnsvg_${key}.svg`;
+      if (!writtenSvgCache.has(key)) {
+        const bytes = new util.TextEncoder().encodeInto(svgXml);
+        const file = fs.openSync(filePath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+        try {
+          fs.writeSync(file.fd, bytes.buffer);
+        } finally {
+          fs.closeSync(file);
+        }
+        writtenSvgCache.add(key);
+      }
+      this.svgDataUri = `file://${filePath}`;
     } catch (_) {
       this.svgDataUri = "";
     }
