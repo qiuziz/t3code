@@ -8,19 +8,31 @@
   /** Polls an already-owned *local* ABI only to notice first publication/revocation. */
   function installOriginalWorkspacePolling(data, state) {
     var stopped = false;
+    var active = false;
     var clock = null;
+    var schedule = delayMs => {
+      if (stopped || !active) return;
+      if (clock !== null) clearTimeout(clock);
+      clock = setTimeout(tick, delayMs);
+    };
     var tick = () => {
-      void data.poll().catch(() => change(null));
+      clock = null;
+      if (stopped || !active) return;
+      void data.poll().then(
+        ready => schedule(ready ? 2000 : 400),
+        () => change(null)
+      );
     };
     var change = next => {
       if (stopped) return;
       if (next === "active") {
-        if (clock !== null) return;
+        if (active) return;
+        active = true;
         data.resume();
         tick();
-        clock = setInterval(tick, 400);
       } else {
-        if (clock !== null) clearInterval(clock);
+        active = false;
+        if (clock !== null) clearTimeout(clock);
         clock = null;
         data.pause();
       }
@@ -37,7 +49,7 @@
     return () => {
       if (stopped) return;
       stopped = true;
-      if (clock !== null) clearInterval(clock);
+      if (clock !== null) clearTimeout(clock);
       clock = null;
       listener?.remove();
       data.close();
