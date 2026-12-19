@@ -170,7 +170,8 @@ jsi::Value resolveNativeExpoViewConfig(
   if (moduleName == "T3NativeControls" && viewName == "SegmentedControl") {
     return makeExpoViewConfig(
         rt,
-        {"values", "options", "segments", "selectedIndex", "enabled", "disabled",
+        {"labels", "values", "options", "segments", "selectedIndex", "enabled", "disabled",
+         "trackColor", "selectedColor", "textColor", "mutedColor",
          "tintColor", "appearance", "accessible", "pointerEvents", "testID"},
         {{"topChange", "onChange"},
          {"topSelectionChange", "onSelectionChange"},

@@ -1,4 +1,5 @@
 #include "OriginalT3BridgeModules088.h"
+#include "RNOH/ArkTSTurboModule.h"
 #include "RNOH/TurboModule.h"
 #include <memory>
 #include <string>
@@ -80,10 +81,10 @@ class OriginalT3ComposerEditorModule final : public rnoh::TurboModule {
   std::shared_ptr<jsi::Object> protoCache_;
 };
 
-class OriginalT3NativeControlsModule final : public rnoh::TurboModule {
+class OriginalT3NativeControlsModule final : public rnoh::ArkTSTurboModule {
  public:
   explicit OriginalT3NativeControlsModule(rnoh::ArkTSTurboModule::Context context)
-      : TurboModule(std::move(context), "T3NativeControls") {
+      : ArkTSTurboModule(std::move(context), "T3NativeControls") {
     methodMap_["is24HourFormat"] = {
         0, +[](jsi::Runtime&, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
           return jsi::Value(true);
@@ -92,13 +93,13 @@ class OriginalT3NativeControlsModule final : public rnoh::TurboModule {
         1, +[](jsi::Runtime&, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
           return jsi::Value(true);
         }};
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(shareFileFromSource, 3));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(saveImageToLibrary, 3));
     for (const char* asyncVoidMethod : {
              "presentVideo",
              "presentFile",
              "presentFiles",
              "updateFile",
-             "shareFileFromSource",
-             "saveImageToLibrary",
          }) {
       methodMap_[asyncVoidMethod] = {
           3, +[](jsi::Runtime& rt, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
@@ -115,7 +116,7 @@ class OriginalT3NativeControlsModule final : public rnoh::TurboModule {
       vp.setProperty(rt, "T3NativeControls_SegmentedControl", jsi::Object(rt));
       return vp;
     }
-    return TurboModule::get(rt, propName);
+    return ArkTSTurboModule::get(rt, propName);
   }
 };
 
