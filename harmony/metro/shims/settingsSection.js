@@ -7,27 +7,122 @@ var _row = require("../../../apps/mobile/src/features/settings/components/Settin
 
 exports.SettingsSidebarContext = _orig.SettingsSidebarContext;
 
-function triggerSwitchToArkts() {
-  var doRestart = function () {
-    try {
-      var mod = _rn.TurboModuleRegistry.get("T3HarmonyRendererWorkspace");
-      if (mod && typeof mod.restartInArkts === "function") {
-        void mod.restartInArkts();
-      }
-    } catch (_err) {}
+// RNOH 0.88 does not implement AlertManager.alertWithArgs, so RN Alert.alert throws.
+// Confirmation is rendered inline with plain SettingsRow / Pressable, no Alert, no Modal.
+var CONFIRM_RESET_MS = 5000;
+
+function restartInArkts() {
+  try {
+    var mod = _rn.TurboModuleRegistry.get("T3HarmonyRendererWorkspace");
+    if (mod && typeof mod.restartInArkts === "function") {
+      void mod.restartInArkts();
+    }
+  } catch (_err) {}
+}
+
+function SwitchToArktsRow() {
+  var state = React.useState(false);
+  var confirming = state[0];
+  var setConfirming = state[1];
+  var timerRef = React.useRef(null);
+  var colorScheme = _rn.Appearance && typeof _rn.Appearance.getColorScheme === "function"
+    ? _rn.Appearance.getColorScheme()
+    : "light";
+  var isDark = colorScheme === "dark";
+
+  var clearTimer = function () {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
   };
-  if (_rn.Alert && typeof _rn.Alert.alert === "function") {
-    _rn.Alert.alert(
-      "Switch to ArkTS",
-      "The app will restart in ArkTS native mode.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Restart", style: "destructive", onPress: doRestart }
-      ]
-    );
-  } else {
-    doRestart();
+
+  React.useEffect(function () {
+    return clearTimer;
+  }, []);
+
+  var arm = function () {
+    clearTimer();
+    setConfirming(true);
+    timerRef.current = setTimeout(function () {
+      timerRef.current = null;
+      setConfirming(false);
+    }, CONFIRM_RESET_MS);
+  };
+
+  var cancel = function () {
+    clearTimer();
+    setConfirming(false);
+  };
+
+  var confirm = function () {
+    clearTimer();
+    setConfirming(false);
+    restartInArkts();
+  };
+
+  if (!confirming) {
+    return React.createElement(_row.SettingsRow, {
+      icon: "arrow.triangle.2.circlepath",
+      label: "Switch to ArkTS and restart",
+      onPress: arm
+    });
   }
+
+  var accent = "#D9468F";
+  var muted = isDark ? "rgba(235, 235, 245, 0.6)" : "rgba(60, 60, 67, 0.6)";
+  var buttonBase = {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 12
+  };
+
+  return React.createElement(
+    _rn.View,
+    { key: "__t3_harmony_switch_arkts_confirm" },
+    React.createElement(_row.SettingsRow, {
+      icon: "arrow.triangle.2.circlepath",
+      label: "Switch to ArkTS and restart",
+      value: "Tap again to confirm restart",
+      valuePosition: "below",
+      onPress: confirm
+    }),
+    React.createElement(
+      _rn.View,
+      { style: { flexDirection: "row", gap: 12, paddingHorizontal: 16, paddingBottom: 12 } },
+      React.createElement(
+        _rn.Pressable,
+        {
+          accessibilityRole: "button",
+          accessibilityLabel: "Confirm restart",
+          onPress: confirm,
+          style: [buttonBase, { backgroundColor: accent }]
+        },
+        React.createElement(
+          _rn.Text,
+          { style: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" } },
+          "Confirm restart"
+        )
+      ),
+      React.createElement(
+        _rn.Pressable,
+        {
+          accessibilityRole: "button",
+          accessibilityLabel: "Cancel",
+          onPress: cancel,
+          style: [buttonBase, { backgroundColor: isDark ? "rgba(255, 255, 255, 0.10)" : "rgba(60, 60, 67, 0.08)" }]
+        },
+        React.createElement(
+          _rn.Text,
+          { style: { color: muted, fontSize: 16, fontWeight: "500" } },
+          "Cancel"
+        )
+      )
+    )
+  );
 }
 
 function withRowDividers(kids, isDark) {
@@ -87,12 +182,7 @@ function SettingsSection(props) {
   var arktsSection = React.createElement(
     _orig.SettingsSection,
     { key: "__t3_harmony_renderer_section", title: "HarmonyOS Renderer" },
-    React.createElement(_row.SettingsRow, {
-      key: "__t3_harmony_switch_arkts",
-      icon: "arrow.triangle.2.circlepath",
-      label: "Switch to ArkTS and restart",
-      onPress: triggerSwitchToArkts
-    })
+    React.createElement(SwitchToArktsRow, { key: "__t3_harmony_switch_arkts" })
   );
 
   return React.createElement(React.Fragment, null, mainSection, arktsSection);
