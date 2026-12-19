@@ -152,7 +152,6 @@ struct OriginalWorkspaceTabsHost {
   private syncTimer: number = -1;
   private alignTimer: number = -1;
   private ackTimer: number = -1;
-  private forceReadyTimer: number = -1;
   private canRetrySlot: boolean = false;
   private stopHost?: () => void;
   private stopScreens: Map<number, () => void> = new Map();
@@ -172,11 +171,9 @@ struct OriginalWorkspaceTabsHost {
     if (this.syncTimer !== -1) clearTimeout(this.syncTimer);
     if (this.alignTimer !== -1) clearTimeout(this.alignTimer);
     if (this.ackTimer !== -1) clearTimeout(this.ackTimer);
-    if (this.forceReadyTimer !== -1) clearTimeout(this.forceReadyTimer);
     this.syncTimer = -1;
     this.alignTimer = -1;
     this.ackTimer = -1;
-    this.forceReadyTimer = -1;
     this.authority.invalidate();
     this.stopHost?.();
     for (const stop of this.stopScreens.values()) stop();
@@ -306,6 +303,7 @@ struct OriginalWorkspaceTabsHost {
       if (metaChanged) this.metaVersion += 1;
     }
     this.inputLocked = this.nativeFault;
+    AppStorage.setOrCreate<boolean>('t3OriginalWideSplitActive', this.isExpandedWide());
     this.emitSelection(decision);
     for (const bound of this.slots) this.completeVisibleLifecycle(bound);
     this.queueAlignment();
@@ -337,11 +335,19 @@ struct OriginalWorkspaceTabsHost {
   }
 
   private floatingRailTap(index: number): void {
-    if (this.inputLocked || !this.tabsReady || this.syncTimer !== -1 || index < 0 || index >= this.slots.length ||
+    if (this.inputLocked || !this.tabsReady || index < 0 || index >= this.slots.length ||
       !this.screenIsLive(this.slots[index])) return;
     // Widefold floating vertical rail is visible even when compact system barHidden is true.
-    this.emitSelection(this.protocol.nativeTap(this.slots[index].id.screenKey, false, this.rows));
+    const decision = this.protocol.nativeTap(this.slots[index].id.screenKey, false, this.rows);
+    this.emitSelection(decision);
     this.selectedKey = this.protocol.selectedScreenKey;
+    if (this.authority.hasPending()) {
+      this.authority.invalidate();
+      if (this.ackTimer !== -1) {
+        clearTimeout(this.ackTimer);
+        this.ackTimer = -1;
+      }
+    }
     this.queueAlignment();
   }
 
@@ -362,6 +368,10 @@ struct OriginalWorkspaceTabsHost {
     if (index === this.visualIndex && !this.authority.hasPending()) return;
     if (!this.authority.observe(this.mountEpoch, index, this.slots[index].id)) {
       this.authority.invalidate();
+      if (this.ackTimer !== -1) {
+        clearTimeout(this.ackTimer);
+        this.ackTimer = -1;
+      }
       this.visualIndex = index;
       this.activeVisualIndex = index;
       this.queueAlignment();
@@ -369,10 +379,6 @@ struct OriginalWorkspaceTabsHost {
     }
     if (this.ackTimer !== -1) clearTimeout(this.ackTimer);
     this.ackTimer = -1;
-    if (this.forceReadyTimer !== -1) {
-      clearTimeout(this.forceReadyTimer);
-      this.forceReadyTimer = -1;
-    }
     this.visualIndex = index;
     this.activeVisualIndex = index;
     if (index >= 0 && index < this.slots.length) {
@@ -388,27 +394,12 @@ struct OriginalWorkspaceTabsHost {
     this.alignTimer = setTimeout((): void => {
       this.alignTimer = -1;
       if (!this.mounted || !this.tabsReady || this.inputLocked || this.authority.hasPending()) return;
+      const directWanted = this.rows.findIndex((row: OriginalTabRow): boolean =>
+        row.screenKey === this.protocol.selectedScreenKey);
       const shown = this.committedVisible ?? (this.visualIndex >= 0 ? this.slots[this.visualIndex]?.id : undefined);
-      const desired = presentationIndex(this.rows, this.protocol.selectedScreenKey, shown);
-      const targetIndex = this.rows.findIndex((r: OriginalTabRow): boolean => r.screenKey === this.protocol.selectedScreenKey);
-      if (desired < 0 || desired === this.visualIndex) {
-        if (targetIndex >= 0 && targetIndex !== this.visualIndex && this.forceReadyTimer === -1) {
-          this.forceReadyTimer = setTimeout((): void => {
-            this.forceReadyTimer = -1;
-            if (!this.mounted || !this.tabsReady || this.inputLocked || this.authority.hasPending()) return;
-            const forced = this.rows.findIndex((r: OriginalTabRow): boolean => r.screenKey === this.protocol.selectedScreenKey);
-            if (forced >= 0 && forced !== this.visualIndex && forced < this.slots.length) {
-              if (!this.authority.begin(this.mountEpoch, forced, this.slots[forced].id)) return;
-              this.controller.changeIndex(forced);
-            }
-          }, 250);
-        }
-        return;
-      }
-      if (this.forceReadyTimer !== -1) {
-        clearTimeout(this.forceReadyTimer);
-        this.forceReadyTimer = -1;
-      }
+      const desired = directWanted >= 0 ? directWanted :
+        presentationIndex(this.rows, this.protocol.selectedScreenKey, shown);
+      if (desired < 0 || desired === this.visualIndex) return;
       if (!this.authority.begin(this.mountEpoch, desired, this.slots[desired].id)) return;
       this.ackTimer = setTimeout((): void => {
         this.ackTimer = -1;
@@ -471,10 +462,9 @@ struct OriginalWorkspaceTabsHost {
 
   private itemArgb(selected: boolean): number {
     if (selected) {
-      if (this.hasTintArgb) return this.tintArgb;
       return 0xFFD9468F;
     }
-    return this.isDarkScheme ? 0xFF8E8E93 : 0xFF737373;
+    return this.isDarkScheme ? 0xFFA1A1AA : 0xFF6E6E73;
   }
 
   @Builder
@@ -567,10 +557,9 @@ struct OriginalWorkspaceTabsHost {
 
   private railItemArgb(selected: boolean): number {
     if (selected) {
-      if (this.hasTintArgb) return this.tintArgb;
       return 0xFFD9468F;
     }
-    return this.isDarkScheme ? 0xFFE8EAED : 0xFF28303C;
+    return this.isDarkScheme ? 0xFFA1A1AA : 0xFF6E6E73;
   }
 
   @Builder
@@ -605,7 +594,7 @@ struct OriginalWorkspaceTabsHost {
         }
         .width(44).height(44)
         .backgroundColor(this.selectedKey === slot.id.screenKey
-          ? (this.isDarkScheme ? '#30D9468F' : '#1FD9468F')
+          ? (this.isDarkScheme ? '#33D9468F' : '#22D9468F')
           : Color.Transparent)
         .animation({ duration: 180, curve: Curve.EaseOut })
         .accessibilityText(slot.label.length > 0 ? slot.label : slot.id.screenKey)
@@ -643,6 +632,7 @@ struct OriginalWorkspaceTabsHost {
           .onChange((index: number): void => { this.tabsDidChange(index); })
           .width('100%')
           .height('100%')
+          .padding({ right: this.isExpandedWide() ? 68 : 0 })
         if (this.isExpandedWide()) {
           this.floatingVerticalRail()
         }
@@ -650,6 +640,7 @@ struct OriginalWorkspaceTabsHost {
     }
     .width('100%')
     .height('100%')
+    .backgroundColor(this.isDarkScheme ? '#FF0B0B0D' : '#FFF8F7F9')
     .onAreaChange((_old: Area, area: Area): void => {
       const rawW = Number(area.width);
       const rawH = Number(area.height);
@@ -662,6 +653,7 @@ struct OriginalWorkspaceTabsHost {
         this.hostWidth = w;
         this.hostHeight = h;
         this.hostGlobalX = safeGx;
+        AppStorage.setOrCreate<boolean>('t3OriginalWideSplitActive', this.isExpandedWide());
       }
     })
   }

@@ -35,6 +35,35 @@ class DestinationContent {
   }
 }
 
+interface ActiveBackHandler {
+  readonly depth: () => number;
+  readonly isInteractive: () => boolean;
+  readonly dispatch: () => void;
+  shownSeq: number;
+}
+const activeCompactBackHandlers: Map<number, ActiveBackHandler> = new Map();
+let activeCompactBackSeq: number = 0;
+
+export function dispatchActiveCompactStackBack(): boolean {
+  let best: ActiveBackHandler | undefined = undefined;
+  let bestDepth: number = 1;
+  let bestSeq: number = -1;
+  for (const h of activeCompactBackHandlers.values()) {
+    if (!h.isInteractive()) continue;
+    const d = h.depth();
+    if (d > bestDepth || (d === bestDepth && d > 1 && h.shownSeq > bestSeq)) {
+      best = h;
+      bestDepth = d;
+      bestSeq = h.shownSeq;
+    }
+  }
+  if (best !== undefined) {
+    best.dispatch();
+    return true;
+  }
+  return false;
+}
+
 function liveScreen(ctx: RNComponentContext, owner: number, identity: StackRouteIdentity): RNSStackScreen.Descriptor | undefined {
   if ((ctx.descriptorRegistry.getDescriptor(identity.tag) === undefined)) {
     return undefined;
@@ -55,6 +84,20 @@ struct CompactStackDestination {
   private lastViewport?: CompactBodyMeasure;
   private shown: boolean = false;
   private lastBackAt: number = -1000;
+
+  aboutToAppear(): void {
+    activeCompactBackSeq += 1;
+    activeCompactBackHandlers.set(this.destination.identity.tag, {
+      depth: (): number => this.routeDepth(),
+      isInteractive: (): boolean => this.isHeaderInteractive(),
+      dispatch: (): void => { this.forwardOriginalBack(); },
+      shownSeq: activeCompactBackSeq,
+    });
+  }
+
+  aboutToDisappear(): void {
+    activeCompactBackHandlers.delete(this.destination.identity.tag);
+  }
 
   private isHeaderInteractive(): boolean {
     const screen = liveScreen(this.ctx, this.owner, this.destination.identity);
@@ -141,9 +184,15 @@ struct CompactStackDestination {
       }.width('100%').height('100%')
     }
       .hideTitleBar(true)
+      .backgroundColor(Color.Transparent)
       .onWillAppear((): void => { this.getEmitter()?.emit('willAppear', new CompactLifecyclePayload()); })
       .onShown((): void => {
         this.shown = true;
+        const entry = activeCompactBackHandlers.get(this.destination.identity.tag);
+        if (entry !== undefined) {
+          activeCompactBackSeq += 1;
+          entry.shownSeq = activeCompactBackSeq;
+        }
         this.getEmitter()?.emit('didAppear', new CompactLifecyclePayload());
       })
       .onWillDisappear((): void => { this.getEmitter()?.emit('willDisappear', new CompactLifecyclePayload()); })
@@ -152,6 +201,9 @@ struct CompactStackDestination {
         this.getEmitter()?.emit('didDisappear', new CompactLifecyclePayload());
       })
       .onBackPressed((): boolean => {
+        if (this.routeDepth() <= 1 && dispatchActiveCompactStackBack()) {
+          return true;
+        }
         this.forwardOriginalBack();
         return true;
       })
@@ -308,6 +360,7 @@ struct OriginalCompactStackHost {
       .mode(NavigationMode.Stack)
       .hideNavBar(true)
       .hideTitleBar(true)
+      .backgroundColor(Color.Transparent)
       .navDestination(this.buildNativeDestination)
       .width('100%')
       .height('100%')

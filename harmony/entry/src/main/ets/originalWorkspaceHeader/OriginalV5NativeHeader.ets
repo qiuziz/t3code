@@ -385,8 +385,11 @@ export struct OriginalV5NativeHeader {
       // drop the redundant gearshape button from the left sidebar header.
       const isWideSplit = this.wideSplitActive;
       if (isWideSplit) {
-        const isGearSlot = (s: HeaderSlot): boolean =>
-          s.mode === 'button' && (s.iconName.toLowerCase().includes('gear') || s.title.toLowerCase().includes('setting'));
+        const isGearSlot = (s: HeaderSlot): boolean => {
+          const icon = s.iconName.toLowerCase();
+          const title = s.title.toLowerCase();
+          return icon.includes('gear') || title.includes('setting') || s.title.includes('设置');
+        };
         shape.leading = shape.leading.filter((s: HeaderSlot): boolean => !isGearSlot(s));
         shape.trailing = shape.trailing.filter((s: HeaderSlot): boolean => !isGearSlot(s));
       }
@@ -516,10 +519,17 @@ export struct OriginalV5NativeHeader {
   }
 
   private back(): void {
+    if (!this.isCurrent()) return;
     const screen = this.screen();
     const config = screen === undefined ? undefined : this.config(screen);
     if (config !== undefined && headerBackAvailable(config.rawProps.hidden === true,
-      config.rawProps.backButtonHidden === true, this.nativeDepth(), this.isCurrent())) this.requestBack();
+      config.rawProps.backButtonHidden === true, this.nativeDepth(), this.isCurrent())) {
+      this.requestBack();
+      return;
+    }
+    if (this.header.showBack && this.nativeDepth() > 1) {
+      this.requestBack();
+    }
   }
 
   @Builder
@@ -546,15 +556,15 @@ export struct OriginalV5NativeHeader {
   }
 
   private headerPillBg(): string {
-    return this.isDarkHeader() ? '#75222428' : '#85FFFFFF';
+    return this.isDarkHeader() ? '#88222428' : '#A6FFFFFF';
   }
 
   private headerPillBorder(): string {
-    return this.isDarkHeader() ? '#33FFFFFF' : '#B8FFFFFF';
+    return this.isDarkHeader() ? '#40FFFFFF' : '#E6FFFFFF';
   }
 
   private headerPillShadow(): string {
-    return this.isDarkHeader() ? '#45000000' : '#18000000';
+    return this.isDarkHeader() ? '#52000000' : '#22000000';
   }
 
   @Builder
@@ -577,7 +587,7 @@ export struct OriginalV5NativeHeader {
                   .width(38).height(38)
                   .backgroundColor(this.headerPillBg())
                   .backgroundBlurStyle(BlurStyle.Thin)
-                  .border({ width: 0.8, color: this.headerPillBorder() })
+                  .border({ width: 1, color: this.headerPillBorder() })
                   .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
                   .enabled(!slot.disabled).accessibilityText(slot.title)
                   .onClick((): void => { this.press(slot.tag); })
@@ -595,7 +605,7 @@ export struct OriginalV5NativeHeader {
                   .padding({ left: 14, right: 14 })
                   .backgroundColor(this.headerPillBg())
                   .backgroundBlurStyle(BlurStyle.Thin)
-                  .border({ width: 0.8, color: this.headerPillBorder() })
+                  .border({ width: 1, color: this.headerPillBorder() })
                   .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
                   .enabled(!slot.disabled).accessibilityText(slot.title)
                   .onClick((): void => { this.press(slot.tag); })
@@ -685,7 +695,7 @@ export struct OriginalV5NativeHeader {
             .width(38).height(38)
             .backgroundColor(this.headerPillBg())
             .backgroundBlurStyle(BlurStyle.Thin)
-            .border({ width: 0.8, color: this.headerPillBorder() })
+            .border({ width: 1, color: this.headerPillBorder() })
             .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
             .accessibilityText(this.header.backLabel).onClick((): void => { this.back(); })
           }.width(this.layout.back).height(CONTROL_VP)

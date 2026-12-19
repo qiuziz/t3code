@@ -246,6 +246,7 @@ struct OriginalLegacyPushDestination {
     }
     .mode(this.slot.identity.isTransparent ? NavDestinationMode.DIALOG : NavDestinationMode.STANDARD)
     .hideTitleBar(true)
+    .backgroundColor(Color.Transparent)
     .onWillShow((): void => {
       this.reported = false;
       this.emitter()?.emit('willAppear', new EmptyLegacyEvent());
@@ -410,6 +411,7 @@ struct OriginalLegacyEnvelopeHost {
 
   build() {
     Navigation(this.nav)
+      .backgroundColor(Color.Transparent)
       .mode(NavigationMode.Stack)
       .navDestination(this.destination)
       .titleMode(NavigationTitleMode.Mini)
