@@ -420,17 +420,6 @@ export default class EntryAbility extends UIAbility {
         routeRendererWant(scope, entry.want);
       }
     });
-    if (choice.mode === 'arkts') {
-      stage.loadContent('pages/Index', (error) => {
-        if (!scope.isCurrent() || this.windowGeneration !== generation) { return; }
-        if (error.code) {
-          hilog.error(DOMAIN, 'testTag', 'ArkTS root load failed code=%{public}d', error.code);
-          return;
-        }
-        this.refreshMainWindowAppearance();
-      });
-      return;
-    }
     const win = this.appearanceWindow;
     if (!originalRendererLaunchQualified() || win === undefined || this.rnIssuedInThisProcess) {
       await this.loadNativeRecovery(stage, scope, generation);

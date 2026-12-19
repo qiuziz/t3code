@@ -1,4 +1,5 @@
 #include "OriginalT3BridgeModules088.h"
+#include "RNOH/ArkTSTurboModule.h"
 #include "RNOH/TurboModule.h"
 #include <memory>
 #include <string>
@@ -80,10 +81,10 @@ class OriginalT3ComposerEditorModule final : public rnoh::TurboModule {
   std::shared_ptr<jsi::Object> protoCache_;
 };
 
-class OriginalT3NativeControlsModule final : public rnoh::TurboModule {
+class OriginalT3NativeControlsModule final : public rnoh::ArkTSTurboModule {
  public:
   explicit OriginalT3NativeControlsModule(rnoh::ArkTSTurboModule::Context context)
-      : TurboModule(std::move(context), "T3NativeControls") {
+      : ArkTSTurboModule(std::move(context), "T3NativeControls") {
     methodMap_["is24HourFormat"] = {
         0, +[](jsi::Runtime&, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
           return jsi::Value(true);
@@ -92,13 +93,13 @@ class OriginalT3NativeControlsModule final : public rnoh::TurboModule {
         1, +[](jsi::Runtime&, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
           return jsi::Value(true);
         }};
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(shareFileFromSource, 3));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(saveImageToLibrary, 3));
     for (const char* asyncVoidMethod : {
              "presentVideo",
              "presentFile",
              "presentFiles",
              "updateFile",
-             "shareFileFromSource",
-             "saveImageToLibrary",
          }) {
       methodMap_[asyncVoidMethod] = {
           3, +[](jsi::Runtime& rt, facebook::react::TurboModule&, const jsi::Value*, size_t) -> jsi::Value {
@@ -113,9 +114,10 @@ class OriginalT3NativeControlsModule final : public rnoh::TurboModule {
       vp.setProperty(rt, "T3NativeControls_LayoutMetrics", jsi::Object(rt));
       vp.setProperty(rt, "T3NativeControls_PresentationSource", jsi::Object(rt));
       vp.setProperty(rt, "T3NativeControls_SegmentedControl", jsi::Object(rt));
+      vp.setProperty(rt, "T3NativeControls_FrostedCutout", jsi::Object(rt));
       return vp;
     }
-    return TurboModule::get(rt, propName);
+    return ArkTSTurboModule::get(rt, propName);
   }
 };
 
@@ -130,10 +132,86 @@ class OriginalEmptyExpoModule final : public rnoh::TurboModule {
   }
 };
 
+constexpr const char* kReviewDiffViewPrototypeJs = R"JS(
+(function() {
+  function dispatchCmd(self, command, args) {
+    try {
+      var ref = self && typeof self.getNativeRef === "function" ? self.getNativeRef() : null;
+      var fabric = globalThis.nativeFabricUIManager;
+      if (fabric && typeof fabric.dispatchCommand === "function" && ref) {
+        var internal = ref._internalInstanceHandle || ref.__internalInstanceHandle;
+        if (internal && internal.stateNode && internal.stateNode.node) {
+          fabric.dispatchCommand(internal.stateNode.node, command, args || []);
+          return true;
+        }
+      }
+      var tag = self && (self.nativeTag || (ref && ref._nativeTag));
+      var uiMgr = globalThis.__turboModuleProxy && globalThis.__turboModuleProxy("UIManager");
+      if (uiMgr && typeof uiMgr.dispatchViewManagerCommand === "function" && typeof tag === "number") {
+        uiMgr.dispatchViewManagerCommand(tag, command, args || []);
+        return true;
+      }
+    } catch (_e) {}
+    return false;
+  }
+  return {
+    T3ReviewDiffSurface: {
+      setRowsJson: function(rowsJson, contentResetKey) {
+        dispatchCmd(this, "setRowsJson", [String(rowsJson || ""), String(contentResetKey || "")]);
+        return Promise.resolve();
+      },
+      setTokensJson: function(tokensJson) {
+        dispatchCmd(this, "setTokensJson", [String(tokensJson || "")]);
+        return Promise.resolve();
+      },
+      setTokensPatchJson: function(tokensPatchJson) {
+        dispatchCmd(this, "setTokensPatchJson", [String(tokensPatchJson || "")]);
+        return Promise.resolve(true);
+      },
+      scrollToFile: function(fileId, animated) {
+        dispatchCmd(this, "scrollToFile", [String(fileId || ""), animated !== false]);
+        return Promise.resolve();
+      },
+      scrollToTop: function(animated) {
+        dispatchCmd(this, "scrollToTop", [animated !== false]);
+        return Promise.resolve();
+      }
+    }
+  };
+})
+)JS";
+
+class OriginalT3ReviewDiffSurfaceModule final : public rnoh::TurboModule {
+ public:
+  explicit OriginalT3ReviewDiffSurfaceModule(rnoh::ArkTSTurboModule::Context context)
+      : TurboModule(std::move(context), "T3ReviewDiffSurface") {}
+
+  jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {
+    if (propName.utf8(rt) == "ViewPrototypes") {
+      if (!protoCache_ || protoRt_ != &rt) {
+        auto fn = rt.evaluateJavaScript(
+                        std::make_shared<jsi::StringBuffer>(kReviewDiffViewPrototypeJs),
+                        "OriginalT3ReviewDiffSurfaceProto.js")
+                      .asObject(rt)
+                      .asFunction(rt);
+        protoCache_ = std::make_shared<jsi::Object>(fn.call(rt).asObject(rt));
+        protoRt_ = &rt;
+      }
+      return jsi::Value(rt, *protoCache_);
+    }
+    return TurboModule::get(rt, propName);
+  }
+
+ private:
+  jsi::Runtime* protoRt_ = nullptr;
+  std::shared_ptr<jsi::Object> protoCache_;
+};
+
 class OriginalT3BridgeModulesFactory final : public rnoh::TurboModuleFactoryDelegate {
  public:
   SharedTurboModule createTurboModule(Context context, const std::string& name) const override {
     if (name == "T3ComposerEditor") return std::make_shared<OriginalT3ComposerEditorModule>(std::move(context));
+    if (name == "T3ReviewDiffSurface") return std::make_shared<OriginalT3ReviewDiffSurfaceModule>(std::move(context));
     if (name == "T3NativeControls") return std::make_shared<OriginalT3NativeControlsModule>(std::move(context));
     if (name == "ExpoPasteInput" || name == "ExpoBlur" || name == "SymbolModule") {
       return std::make_shared<OriginalEmptyExpoModule>(std::move(context), name);

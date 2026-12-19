@@ -1,3 +1,5 @@
+import { OriginalWebView } from './OriginalWebView';
+import { OriginalReviewDiffView } from './OriginalReviewDiffView';
 import { ENRICHED_MARKDOWN_NAME, ENRICHED_MARKDOWN_TEXT_NAME, buildOriginalEnrichedMarkdownView } from './OriginalEnrichedMarkdown';
 import { OriginalSvgView, RNSVG_SVG_VIEW_NAME, RNSVG_SVG_VIEW_ANDROID_NAME } from './OriginalSvgView';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
@@ -8,6 +10,7 @@ import {
   RNComponentContext,
   RNOHPackage,
   RNViewBase,
+  Tag,
 } from '@rnoh/react-native-openharmony';
 import { resolveSfSymbolResource } from './OriginalSymbolMap';
 
@@ -24,6 +27,10 @@ const T3_REVIEW_DIFF_SURFACE_NAME: string = 'ViewManagerAdapter_T3ReviewDiffSurf
 const EXPO_CAMERA_VIEW_NAME: string = 'ViewManagerAdapter_ExpoCamera';
 const T3_LAYOUT_METRICS_NAME: string = 'ViewManagerAdapter_T3NativeControls_LayoutMetrics';
 const RNS_SEARCH_BAR_NAME: string = 'RNSSearchBar';
+const T3_SEGMENTED_CONTROL_NAME: string = 'ViewManagerAdapter_T3NativeControls_SegmentedControl';
+const T3_PRESENTATION_SOURCE_NAME: string = 'ViewManagerAdapter_T3NativeControls_PresentationSource';
+const HARMONY_WEB_VIEW_NAME: string = 'HarmonyWebView';
+const FROSTED_CUTOUT_NAME: string = 'ViewManagerAdapter_T3NativeControls_FrostedCutout';
 
 interface LayoutSafeAreaPayload {
   top: number;
@@ -567,6 +574,7 @@ struct OriginalMenuView {
   @State private entries: Array<FlattenedMenuEntry> = [];
   @State private menuTitle: string = '';
   @State private openOnLongPress: boolean = false;
+  @State private isMenuShown: boolean = false;
   private unregisterDescriptorChangesListener?: () => void = undefined;
 
   private applyDescriptor(desc: Descriptor): void {
@@ -641,14 +649,24 @@ struct OriginalMenuView {
       } else {
         Stack({ alignContent: Alignment.TopStart }) {
           ContentSlot(this.ctx.getContentForTag(this.tag))
+          Stack()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(Color.Transparent)
+            .onClick(() => {
+              if (this.entries.length > 0) {
+                this.isMenuShown = true;
+              }
+            })
         }
         .width('100%')
         .height('100%')
-        .bindMenu(this.buildNativeMenu(), {
+        .bindMenu(this.isMenuShown, this.buildNativeMenu(), {
           onAppear: () => {
             this.emitMenuEvent('openMenu', '');
           },
           onDisappear: () => {
+            this.isMenuShown = false;
             this.emitMenuEvent('closeMenu', '');
           },
         })
@@ -886,6 +904,98 @@ struct OriginalLayoutMetricsView {
   }
 }
 
+
+interface SegmentedDescriptorLike {
+  rawProps?: Record<string, Object>;
+}
+
+interface SegmentedChangePayload {
+  index: number;
+}
+
+@Component
+struct OriginalSegmentedControlView {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  @State private labels: string[] = [];
+  @State private selectedIndex: number = 0;
+  @State private trackColor: string = '#1F242C';
+  @State private selectedColor: string = '#323946';
+  @State private textColor: string = '#F5F7FA';
+  @State private mutedColor: string = '#9AA3B2';
+  private unsub?: () => void;
+
+  aboutToAppear(): void {
+    this.syncFromDescriptor();
+    this.unsub = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(this.tag, (): void => {
+      this.syncFromDescriptor();
+    });
+  }
+
+  aboutToDisappear(): void {
+    if (this.unsub) {
+      this.unsub();
+      this.unsub = undefined;
+    }
+  }
+
+  private syncFromDescriptor(): void {
+    const desc = this.ctx.descriptorRegistry.getDescriptor(this.tag) as Object | undefined;
+    if (!desc) return;
+    const raw: Record<string, Object> = (desc as SegmentedDescriptorLike).rawProps ?? {};
+    const listRaw = raw['labels'] ?? raw['values'] ?? raw['segments'];
+    if (Array.isArray(listRaw)) {
+      const next: string[] = [];
+      for (let i = 0; i < listRaw.length; i++) {
+        next.push(String(listRaw[i]));
+      }
+      this.labels = next;
+    }
+    const idx = Number(raw['selectedIndex'] ?? 0);
+    this.selectedIndex = Number.isFinite(idx) ? idx : 0;
+    const isLight = raw['appearance'] === 'light';
+    this.trackColor = typeof raw['trackColor'] === 'string' ? (raw['trackColor'] as string) : (isLight ? '#E5E7EB' : '#1F242C');
+    this.selectedColor = typeof raw['selectedColor'] === 'string' ? (raw['selectedColor'] as string) : (isLight ? '#FFFFFF' : '#323946');
+    this.textColor = typeof raw['textColor'] === 'string' ? (raw['textColor'] as string) : (isLight ? '#111827' : '#F5F7FA');
+    this.mutedColor = typeof raw['mutedColor'] === 'string' ? (raw['mutedColor'] as string) : (isLight ? '#6B7280' : '#9AA3B2');
+  }
+
+  private selectSegment(index: number): void {
+    this.selectedIndex = index;
+    const payload: SegmentedChangePayload = { index: index };
+    this.ctx.rnInstance.emitComponentEvent(this.tag, 'selectionChange', payload);
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      Row() {
+        ForEach(this.labels, (label: string, idx: number) => {
+          Text(label)
+            .layoutWeight(1)
+            .height('100%')
+            .textAlign(TextAlign.Center)
+            .fontSize(13)
+            .fontWeight(idx === this.selectedIndex ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(idx === this.selectedIndex ? this.textColor : this.mutedColor)
+            .backgroundColor(idx === this.selectedIndex ? this.selectedColor : Color.Transparent)
+            .borderRadius(999)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .padding({ left: 8, right: 8 })
+            .onClick((): void => {
+              this.selectSegment(idx);
+            })
+        }, (label: string, idx: number): string => `${idx}:${label}`)
+      }
+      .width('100%')
+      .height('100%')
+      .padding(3)
+      .borderRadius(999)
+      .backgroundColor(this.trackColor)
+    }
+  }
+}
+
 @Component
 struct OriginalSearchBarPlaceholderView {
   public ctx!: RNComponentContext;
@@ -917,7 +1027,7 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
   } else if (ctx.componentName === T3_TERMINAL_SURFACE_NAME) {
     OriginalTerminalSurfaceView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === T3_REVIEW_DIFF_SURFACE_NAME) {
-    OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+    OriginalReviewDiffView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === EXPO_CAMERA_VIEW_NAME) {
     OriginalExpoCameraView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === RNSVG_SVG_VIEW_NAME || ctx.componentName === RNSVG_SVG_VIEW_ANDROID_NAME) {
@@ -926,6 +1036,14 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
     OriginalLayoutMetricsView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === RNS_SEARCH_BAR_NAME) {
     OriginalSearchBarPlaceholderView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === T3_SEGMENTED_CONTROL_NAME) {
+    OriginalSegmentedControlView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === T3_PRESENTATION_SOURCE_NAME) {
+    OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === HARMONY_WEB_VIEW_NAME) {
+    OriginalWebView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === FROSTED_CUTOUT_NAME) {
+    OriginalFrostedCutoutView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
 }
 
@@ -949,6 +1067,92 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
     map.set(RNSVG_SVG_VIEW_ANDROID_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(T3_LAYOUT_METRICS_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(RNS_SEARCH_BAR_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(T3_SEGMENTED_CONTROL_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(T3_PRESENTATION_SOURCE_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(HARMONY_WEB_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(FROSTED_CUTOUT_NAME, wrapBuilder(buildOriginalPassthroughView));
     return map;
+  }
+}
+
+@Component
+struct OriginalFrostedCutoutView {
+  public ctx!: RNComponentContext;
+  public tag: Tag = 0;
+
+  @State private cutoutTop: number = 0;
+  @State private cutoutWidth: number = 0;
+  @State private cutoutHeight: number = 0;
+  @State private cutoutRadius: number = 0;
+  @State private appearance: string = "dark";
+  private canvasSettings: RenderingContextSettings = new RenderingContextSettings(true);
+  private canvasCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.canvasSettings);
+  private canvasReady: boolean = false;
+  private unregister?: () => void;
+
+  aboutToAppear(): void {
+    this.sync();
+    this.unregister = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(this.tag, () => {
+      this.sync();
+      this.drawCutout();
+    });
+  }
+
+  aboutToDisappear(): void {
+    this.unregister?.();
+  }
+
+  private sync(): void {
+    const desc = this.ctx.descriptorRegistry.getDescriptor<Descriptor>(this.tag);
+    const raw = (desc?.rawProps ?? {}) as Record<string, Object>;
+    this.cutoutTop = typeof raw["cutoutTop"] === "number" ? (raw["cutoutTop"] as number) : 0;
+    this.cutoutWidth = typeof raw["cutoutWidth"] === "number" ? (raw["cutoutWidth"] as number) : 0;
+    this.cutoutHeight = typeof raw["cutoutHeight"] === "number" ? (raw["cutoutHeight"] as number) : 0;
+    this.cutoutRadius = typeof raw["cutoutRadius"] === "number" ? (raw["cutoutRadius"] as number) : 0;
+    this.appearance = typeof raw["appearance"] === "string" ? (raw["appearance"] as string) : "dark";
+  }
+
+  private drawCutout(): void {
+    if (!this.canvasReady) return;
+    const w = this.canvasCtx.width;
+    const h = this.canvasCtx.height;
+    if (w <= 0 || h <= 0) return;
+    this.canvasCtx.clearRect(0, 0, w, h);
+    this.canvasCtx.save();
+    this.canvasCtx.fillStyle = this.appearance === "light" ? "rgba(248,250,252,0.82)" : "rgba(11,13,16,0.78)";
+    this.canvasCtx.beginPath();
+    this.canvasCtx.rect(0, 0, w, h);
+    if (this.cutoutWidth > 0 && this.cutoutHeight > 0) {
+      const cx = Math.max(0, (w - this.cutoutWidth) / 2);
+      const cy = Math.max(0, this.cutoutTop);
+      const cw = Math.min(w, this.cutoutWidth);
+      const ch = Math.min(h, this.cutoutHeight);
+      const r = Math.min(this.cutoutRadius, cw / 2, ch / 2);
+      this.canvasCtx.moveTo(cx + r, cy);
+      this.canvasCtx.lineTo(cx + cw - r, cy);
+      this.canvasCtx.arcTo(cx + cw, cy, cx + cw, cy + r, r);
+      this.canvasCtx.lineTo(cx + cw, cy + ch - r);
+      this.canvasCtx.arcTo(cx + cw, cy + ch, cx + cw - r, cy + ch, r);
+      this.canvasCtx.lineTo(cx + r, cy + ch);
+      this.canvasCtx.arcTo(cx, cy + ch, cx, cy + ch - r, r);
+      this.canvasCtx.lineTo(cx, cy + r);
+      this.canvasCtx.arcTo(cx, cy, cx + r, cy, r);
+      this.canvasCtx.closePath();
+    }
+    this.canvasCtx.fill("evenodd");
+    this.canvasCtx.restore();
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      Canvas(this.canvasCtx)
+        .width("100%")
+        .height("100%")
+        .hitTestBehavior(HitTestMode.None)
+        .onReady(() => {
+          this.canvasReady = true;
+          this.drawCutout();
+        })
+    }
   }
 }

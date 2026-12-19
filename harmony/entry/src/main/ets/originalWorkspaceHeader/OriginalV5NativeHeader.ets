@@ -476,8 +476,13 @@ export struct OriginalV5NativeHeader {
       this.schedule(false);
       if (config !== undefined && this.keepsOnlyOwnedPreviousSlots(config)) return;
     }
+    const prevSearchBarTag = this.header.searchBarTag;
     this.header = shape;
     this.bindSearchBarCommands(shape.searchBarTag);
+    if (shape.searchBarTag > 0 && shape.searchAutoFocus && !this.searchActive &&
+      (prevSearchBarTag !== shape.searchBarTag || shape.searchAutoFocus)) {
+      this.openSearch();
+    }
     if (shape.searchBarTag === 0 && this.searchActive) {
       this.searchActive = false;
       this.searchQuery = '';

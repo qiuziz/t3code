@@ -24,6 +24,9 @@ constexpr char kRNCSafeAreaViewName[] = "RNCSafeAreaView";
 constexpr char kPresentationSourceName[] = "ViewManagerAdapter_T3NativeControls_PresentationSource";
 constexpr char kLayoutMetricsName[] = "ViewManagerAdapter_T3NativeControls_LayoutMetrics";
 constexpr char kRNSSearchBarName[] = "RNSSearchBar";
+constexpr char kSegmentedControlName[] = "ViewManagerAdapter_T3NativeControls_SegmentedControl";
+constexpr char kFrostedCutoutName[] = "ViewManagerAdapter_T3NativeControls_FrostedCutout";
+constexpr char kHarmonyWebViewName[] = "HarmonyWebView";
 constexpr char kExpoPasteInputName[] = "ViewManagerAdapter_ExpoPasteInput";
 constexpr char kT3ComposerEditorName[] = "ViewManagerAdapter_T3ComposerEditor";
 constexpr char kEnrichedMarkdownName[] = "EnrichedMarkdown";
@@ -134,6 +137,20 @@ using LayoutMetricsShadowNode = facebook::react::ConcreteViewShadowNode<
 
 using RNSSearchBarShadowNode = facebook::react::ConcreteViewShadowNode<
     kRNSSearchBarName,
+    facebook::react::ViewProps,
+    DynamicPayloadViewEventEmitter>;
+
+using FrostedCutoutShadowNode = facebook::react::ConcreteViewShadowNode<
+    kFrostedCutoutName,
+    facebook::react::ViewProps,
+    facebook::react::ViewEventEmitter>;
+using SegmentedControlShadowNode = facebook::react::ConcreteViewShadowNode<
+    kSegmentedControlName,
+    facebook::react::ViewProps,
+    DynamicPayloadViewEventEmitter>;
+
+using HarmonyWebViewShadowNode = facebook::react::ConcreteViewShadowNode<
+    kHarmonyWebViewName,
     facebook::react::ViewProps,
     DynamicPayloadViewEventEmitter>;
 using ExpoPasteInputShadowNode = facebook::react::ConcreteViewShadowNode<kExpoPasteInputName, facebook::react::ViewProps>;
@@ -409,17 +426,106 @@ class RNSSearchBarJSIBinder final : public rnoh::ViewComponentJSIBinder {
   }
 };
 
+class FrostedCutoutJSIBinder final : public rnoh::ViewComponentJSIBinder {
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = rnoh::ViewComponentJSIBinder::createNativeProps(rt);
+    props.setProperty(rt, "cutoutTop", true);
+    props.setProperty(rt, "cutoutWidth", true);
+    props.setProperty(rt, "cutoutHeight", true);
+    props.setProperty(rt, "cutoutRadius", true);
+    props.setProperty(rt, "appearance", true);
+    return props;
+  }
+};
+
+class SegmentedControlJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {
+             "labels",
+             "values",
+             "options",
+             "segments",
+             "selectedIndex",
+             "trackColor",
+             "selectedColor",
+             "textColor",
+             "mutedColor",
+             "tintColor",
+             "appearance",
+             "enabled",
+             "disabled",
+         }) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
+  }
+
+  facebook::jsi::Object createDirectEventTypes(facebook::jsi::Runtime& rt) override {
+    auto events = ViewComponentJSIBinder::createDirectEventTypes(rt);
+    events.setProperty(rt, "topSelectionChange", createDirectEvent(rt, "onSelectionChange"));
+    events.setProperty(rt, "topChange", createDirectEvent(rt, "onChange"));
+    events.setProperty(rt, "topValueChange", createDirectEvent(rt, "onValueChange"));
+    return events;
+  }
+};
+
+class HarmonyWebViewJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {
+             "source",
+             "injectedJavaScript",
+             "injectedJavaScriptBeforeContentLoaded",
+             "javaScriptEnabled",
+             "domStorageEnabled",
+         }) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
+  }
+
+  facebook::jsi::Object createDirectEventTypes(facebook::jsi::Runtime& rt) override {
+    auto events = ViewComponentJSIBinder::createDirectEventTypes(rt);
+    events.setProperty(rt, "topLoadingStart", createDirectEvent(rt, "onLoadingStart"));
+    events.setProperty(rt, "topLoadingFinish", createDirectEvent(rt, "onLoadingFinish"));
+    events.setProperty(rt, "topLoadingError", createDirectEvent(rt, "onLoadingError"));
+    events.setProperty(rt, "topMessage", createDirectEvent(rt, "onMessage"));
+    events.setProperty(rt, "topNavigationStateChange", createDirectEvent(rt, "onNavigationStateChange"));
+    return events;
+  }
+};
+
 class LayoutMetricsAndSearchBarEvents final : public rnoh::EventEmitRequestHandler {
  public:
   void handleEvent(Context const& event) override {
     if (!event.shadowViewRegistry || !event.payload) return;
     const auto cname = event.shadowViewRegistry->getComponentName(event.tag);
-    if (cname != kLayoutMetricsName && cname != kRNSSearchBarName) return;
+    if (cname != kLayoutMetricsName && cname != kRNSSearchBarName &&
+        cname != kSegmentedControlName && cname != kHarmonyWebViewName) return;
     const auto emitter = event.shadowViewRegistry->getEventEmitter<DynamicPayloadViewEventEmitter>(event.tag);
     if (!emitter) return;
     const auto payload = ArkJS(event.env).getDynamic(event.payload);
     if (cname == kLayoutMetricsName && event.eventName == "metricsChange") {
       emitter->emitDynamic("metricsChange", payload);
+      return;
+    }
+    if (cname == kSegmentedControlName &&
+        (event.eventName == "selectionChange" ||
+         event.eventName == "change" ||
+         event.eventName == "valueChange")) {
+      emitter->emitDynamic(event.eventName, payload);
+      return;
+    }
+    if (cname == kHarmonyWebViewName &&
+        (event.eventName == "loadingStart" ||
+         event.eventName == "loadingFinish" ||
+         event.eventName == "loadingError" ||
+         event.eventName == "message" ||
+         event.eventName == "navigationStateChange")) {
+      emitter->emitDynamic(event.eventName, payload);
       return;
     }
     if (cname == kRNSSearchBarName &&
@@ -778,6 +884,9 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<PresentationSourceShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<LayoutMetricsShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<RNSSearchBarShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<SegmentedControlShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<FrostedCutoutShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<HarmonyWebViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoPasteInputShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<SymbolModuleShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoBlurViewShadowNode>>(),
@@ -802,6 +911,9 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         {kPresentationSourceName, std::make_shared<PresentationSourceJSIBinder>()},
         {kLayoutMetricsName, std::make_shared<LayoutMetricsJSIBinder>()},
         {kRNSSearchBarName, std::make_shared<RNSSearchBarJSIBinder>()},
+        {kSegmentedControlName, std::make_shared<SegmentedControlJSIBinder>()},
+        {kFrostedCutoutName, std::make_shared<FrostedCutoutJSIBinder>()},
+        {kHarmonyWebViewName, std::make_shared<HarmonyWebViewJSIBinder>()},
         {kExpoPasteInputName, std::make_shared<ExpoPasteInputJSIBinder>()},
         {kSymbolModuleName, std::make_shared<SymbolModuleJSIBinder>()},
         {kExpoBlurViewName, std::make_shared<ExpoBlurViewJSIBinder>()},

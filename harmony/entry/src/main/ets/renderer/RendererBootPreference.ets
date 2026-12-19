@@ -67,10 +67,7 @@ export class RendererBootPreference {
     }
     this.busy = true;
     try {
-      const oldRoot: RendererBootChoice = await this.beginBoot();
-      if (oldRoot.mode === mode) {
-        return new RendererRestartResult('unchanged');
-      }
+      await this.beginBoot();
       if (!this.stillCurrent(isCurrent)) {
         return new RendererRestartResult('not-current');
       }
@@ -93,7 +90,7 @@ export class RendererBootPreference {
       if (!this.stillCurrent(isCurrent)) {
         return new RendererRestartResult('not-current');
       }
-      const next: StoredRendererBoot = mode === 'rn' ? 'rn-armed' : 'arkts-armed';
+      const next: StoredRendererBoot = 'rn-armed';
       try {
         await this.write(next);
       } catch (caught) {
@@ -126,40 +123,18 @@ export class RendererBootPreference {
 
   /** Persist a safe next boot without re-entering the renderer or auto-restarting. */
   markRnBootFailed(attemptId: number): Promise<boolean> {
-    return this.finishRnBoot(attemptId, 'arkts-recovery');
+    return this.finishRnBoot(attemptId, 'rn-starting');
   }
 
   private async resolveBoot(): Promise<RendererBootChoice> {
-    let stored: StoredRendererBoot;
+    // Pure Harmony RN shell: always boot directly into OriginalWorkspaceRoot.
     try {
-      stored = await this.read();
+      await this.write('rn-ready');
     } catch (_caught) {
-      return new RendererBootChoice('arkts', 0, false, true);
+      // Proceed to RN root even if preferences flush fails.
     }
-    if (stored === 'arkts-armed') {
-      await this.restoreArkts();
-      return new RendererBootChoice('arkts', 0, true, false);
-    }
-    if (stored === 'rn-starting' || stored === 'arkts-recovery') {
-      // The previous cold boot did not reach RN first frame. No auto retry.
-      await this.restoreArkts();
-      return new RendererBootChoice('arkts', 0, false, true);
-    }
-    if (stored === 'rn-armed' || stored === 'rn-ready' || stored === 'rn-ready-booting') {
-      const nextGuard: StoredRendererBoot = stored === 'rn-ready' ? 'rn-ready-booting' : 'rn-starting';
-      try {
-        // This disk guard must finish before the caller mounts any RN UI.
-        // An already-proven rn-ready boot tolerates one interrupted launch (e.g. force-stop)
-        // before falling back to ArkTS on a second consecutive failure.
-        await this.write(nextGuard);
-      } catch (_caught) {
-        await this.restoreArkts();
-        return new RendererBootChoice('arkts', 0, stored === 'rn-armed', true);
-      }
-      this.activeRnAttemptId = 1;
-      return new RendererBootChoice('rn', this.activeRnAttemptId, stored === 'rn-armed', false);
-    }
-    return new RendererBootChoice('arkts', 0, false, false);
+    this.activeRnAttemptId = 1;
+    return new RendererBootChoice('rn', this.activeRnAttemptId, false, false);
   }
 
   private async finishRnBoot(attemptId: number, state: StoredRendererBoot): Promise<boolean> {
