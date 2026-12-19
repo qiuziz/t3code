@@ -842,7 +842,11 @@ struct OriginalLayoutMetricsView {
   private flushArea(width: number, height: number): void {
     const w = Math.round(width);
     const h = Math.round(height);
-    const isWide = w >= 700;
+    // Wide/Duo geometry switches at the same window edge as the native widefold rail
+    // (OriginalWorkspaceTabs.isExpandedWide: right edge >= 720vp and height >= 500vp) and the
+    // expanded split in apps/mobile/src/lib/layout.ts (EXPANDED_LAYOUT_MIN_WIDTH = 720).
+    // Short landscape phone windows keep the compact bottom bar, so they are not wide.
+    const isWide = w >= 720 && h >= 500;
     const key = `${w}x${h}:${isWide ? 1 : 0}`;
     if (key === this.lastKey) return;
     this.lastKey = key;

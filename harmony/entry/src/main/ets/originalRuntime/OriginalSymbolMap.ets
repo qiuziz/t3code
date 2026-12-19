@@ -43,7 +43,7 @@ export function resolveSfSymbolResource(name: string): Resource {
     case 'checkmark': return $r('sys.symbol.checkmark');
     case 'checkmark.circle': return $r('sys.symbol.checkmark_circle');
     case 'checkmark.circle.fill': return $r('sys.symbol.checkmark_circle_fill');
-    case 'checkmark.shield': return $r('sys.symbol.exclamationmark_shield_fill');
+    case 'checkmark.shield': return $r('sys.symbol.checkmark_shield');
     case 'chevron.down': return $r('sys.symbol.chevron_down');
     case 'chevron.left': return $r('sys.symbol.chevron_left');
     case 'chevron.left.forwardslash.chevron.right': return $r('sys.symbol.code');
@@ -72,7 +72,7 @@ export function resolveSfSymbolResource(name: string): Resource {
     case 'externaldrive': return $r('sys.symbol.externaldrive');
     case 'flask': return $r('sys.symbol.wand_and_stars');
     case 'internaldrive': return $r('sys.symbol.externaldrive');
-    case 'stethoscope': return $r('sys.symbol.waveform');
+    case 'stethoscope': return $r('sys.symbol.stethoscope');
     case 'eye': return $r('sys.symbol.eye');
     case 'eye.slash': return $r('sys.symbol.eye_slash');
     case 'face.smiling': return $r('sys.symbol.face_smiling');
@@ -91,7 +91,7 @@ export function resolveSfSymbolResource(name: string): Resource {
     case 'info.circle': return $r('sys.symbol.info_circle');
     case 'info.circle.fill': return $r('sys.symbol.info_circle_fill');
     case 'iphone': return $r('sys.symbol.phone');
-    case 'key': return $r('sys.symbol.home_key');
+    case 'key': return $r('sys.symbol.key');
     case 'keyboard': return $r('sys.symbol.keyboard');
     case 'laptopcomputer': return $r('sys.symbol.pc');
     case 'line.3.horizontal': return $r('sys.symbol.line_3_horizontal');
@@ -170,9 +170,16 @@ export function resolveSfSymbolResource(name: string): Resource {
     case 'xmark': return $r('sys.symbol.xmark');
     case 'xmark.circle': return $r('sys.symbol.xmark_circle');
     case 'xmark.circle.fill': return $r('sys.symbol.xmark_circle_fill');
-    case 'flask': return $r('sys.symbol.lightbulb');
-    case 'internaldrive': return $r('sys.symbol.externaldrive');
-    case 'stethoscope': return $r('sys.symbol.heart');
+    case 'cloud': return $r('sys.symbol.cloud');
+    case 'doc': return $r('sys.symbol.doc');
+    case 'doc.on.clipboard': return $r('sys.symbol.text_clipboard');
+    case 'doc.text.magnifyingglass': return $r('sys.symbol.doc_text_badge_magnifyingglass');
+    case 'keyboard.chevron.compact.down': return $r('sys.symbol.keyboard');
+    case 'lock.fill': return $r('sys.symbol.lock_fill');
+    case 'lock.shield': return $r('sys.symbol.lock_shield');
+    case 'pause': return $r('sys.symbol.pause');
+    case 'quote.bubble': return $r('sys.symbol.quote');
+    case 'terminal': return $r('sys.symbol.code_slash');
     default:
       return $r('sys.symbol.circle');
   }
