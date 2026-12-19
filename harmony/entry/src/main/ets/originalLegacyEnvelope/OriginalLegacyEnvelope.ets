@@ -399,13 +399,20 @@ struct OriginalLegacyEnvelopeHost {
     if (prefix === this.presented.length && prefix === request.length) return;
     // Reuse the CPF native one-to-one destination topology, but only commit
     // React-ordered suffixes. No UIKit gesture emulation or optimistic pop.
-    if (!this.observeCurrentPaths(this.presented)) return;
-    const animateTransition = this.presented.length > 0 && slots.length > 0;
-    for (let i = this.presented.length; i > prefix; i--) {
-      this.nav.pop(animateTransition && i === prefix + 1);
-    }
-    for (let i = prefix; i < slots.length; i++) {
-      this.nav.pushPathByName(slots[i].identity.pathName, slots[i], animateTransition && i === slots.length - 1);
+    if (!this.observeCurrentPaths(this.presented)) {
+      // Resync native NavPathStack instead of permanently wedging future pushes/resets.
+      this.nav.clear(false);
+      for (let i = 0; i < slots.length; i++) {
+        this.nav.pushPathByName(slots[i].identity.pathName, slots[i], false);
+      }
+    } else {
+      const animateTransition = this.presented.length > 0 && slots.length > 0;
+      for (let i = this.presented.length; i > prefix; i--) {
+        this.nav.pop(animateTransition && i === prefix + 1);
+      }
+      for (let i = prefix; i < slots.length; i++) {
+        this.nav.pushPathByName(slots[i].identity.pathName, slots[i], animateTransition && i === slots.length - 1);
+      }
     }
     if (this.observeCurrentPaths(request)) this.presented = request;
     publishLegacyStackTopRevision();

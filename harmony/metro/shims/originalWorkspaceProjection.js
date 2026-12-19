@@ -219,6 +219,20 @@
         }
       };
     }
+    var threadRetryCount = new Map();
+    function scheduleThreadRetry(environmentId, threadId, key) {
+      var attempt = (threadRetryCount.get(key) || 0) + 1;
+      if (attempt > 3) return;
+      threadRetryCount.set(key, attempt);
+      var delay = attempt === 1 ? 800 : attempt === 2 ? 2000 : 4000;
+      setTimeout(() => {
+        if (disposed) return;
+        var cur = registry.get(displayed);
+        if (cur === null || cur.environmentId !== environmentId) return;
+        if (threadLoadedGen.get(key) === cur.generation) return;
+        ensureThreadLoaded(environmentId, threadId, cur.generation);
+      }, delay);
+    }
     function ensureThreadLoaded(environmentId, threadId, generation) {
       if (typeof native.readOriginalThread !== "function") return;
       var key = threadKey(environmentId, threadId);
@@ -228,11 +242,15 @@
       void Promise.resolve(native.readOriginalThread(environmentId, threadId)).then(rawJson => {
         threadInFlight.delete(key);
         var currentDisplayed = registry.get(displayed);
-        if (disposed || currentDisplayed === null || currentDisplayed.environmentId !== environmentId || currentDisplayed.generation !== generation) return;
+        if (disposed || currentDisplayed === null || currentDisplayed.environmentId !== environmentId) return;
         try {
           var decoded = decodeNativeThreadSnapshot(rawJson);
-          if (decoded === null || decoded.projection.thread.id !== threadId) return;
-          threadLoadedGen.set(key, generation);
+          if (decoded === null || decoded.projection.thread.id !== threadId) {
+            scheduleThreadRetry(environmentId, threadId, key);
+            return;
+          }
+          threadRetryCount.delete(key);
+          threadLoadedGen.set(key, currentDisplayed.generation);
           var state = Object.assign({}, _t3toolsClientRuntimeStateThreads.EMPTY_ENVIRONMENT_THREAD_STATE, {
             sequence: decoded.sequence,
             data: Option.some(decoded.projection),
@@ -248,9 +266,13 @@
             }
           });
           registry.set(backing, _effectReactivity.AsyncResult.success(state));
-        } catch {}
+        } catch (err) {
+          try { console.warn("[T3Original] decodeNativeThreadSnapshot failed", threadId, String(err)); } catch {}
+          scheduleThreadRetry(environmentId, threadId, key);
+        }
       }, () => {
         threadInFlight.delete(key);
+        scheduleThreadRetry(environmentId, threadId, key);
       });
     }
     function loadEarlierHistory(environmentId, threadId) {

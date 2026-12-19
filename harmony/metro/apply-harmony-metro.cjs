@@ -46,6 +46,8 @@ const MOBILE_SRC_SHIMS = new Map([
   [path.join(mobileRoot, "src/features/voice-input/voiceGrantStorage.ts"), path.join(shimsDir, "voiceGrantStorage.js")],
   [path.join(mobileRoot, "src/features/settings/components/SettingsSection.tsx"), path.join(shimsDir, "settingsSection.js")],
   [path.join(mobileRoot, "src/components/ui/AppSymbol.tsx"), path.join(shimsDir, "appSymbol.js")],
+  [path.join(mobileRoot, "src/components/ui/RowPressable.tsx"), path.join(shimsDir, "rowPressable.js")],
+  [path.join(mobileRoot, "src/features/threads/use-thread-settings-sheet-presentation.ts"), path.join(shimsDir, "threadSettingsSheetPresentation.js")],
 ]);
 
 function stripExt(p) {

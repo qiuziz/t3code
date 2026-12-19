@@ -1,4 +1,6 @@
 import { common } from '@kit.AbilityKit';
+import { fileIo } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PairingAuth, PairedEnvironment } from '../auth/PairingAuth';
 import { CredentialStore } from '../auth/CredentialStore';
@@ -14,6 +16,12 @@ import { RendererRawShellLease, RendererRawShellTap } from './RendererRawShellTa
 import { HarmonyRendererShellRcp, RendererVerifiedShellReceipt, rendererStrictShellTarget } from './HarmonyRendererShellRcp';
 import { buildRendererWorkspace, encodeLoadedPage, rendererSafeId } from './RendererWorkspaceView';
 
+interface OriginalShellDiskCache {
+  environmentId: string;
+  snapshotSequence: number;
+  raw: string;
+}
+
 interface OriginalRpcEnvelope {
   ok: boolean;
   result?: Object | null;
@@ -22,6 +30,7 @@ interface OriginalRpcEnvelope {
 
 export class RendererWorkspaceHost {
   private readonly scope: RendererWindowScope;
+  private readonly filesDir: string;
   private readonly http: T3HttpClient = T3HttpClient.create();
   private readonly auth: PairingAuth;
   private readonly cache: RecentThreads;
@@ -44,9 +53,79 @@ export class RendererWorkspaceHost {
 
   constructor(scope: RendererWindowScope, ctx: common.UIAbilityContext, originalShellEnabled: boolean = false) {
     this.scope = scope;
+    this.filesDir = ctx.filesDir;
     this.originalShellTap = originalShellEnabled ? new RendererRawShellTap() : null;
     this.auth = new PairingAuth(this.http, CredentialStore.create(ctx));
     this.cache = RecentThreads.create(ctx);
+    if (this.originalShellTap !== null) {
+      this.hydrateCachedOriginalShell();
+    }
+  }
+
+  private originalShellCachePath(): string {
+    return `${this.filesDir}/t3_original_shell_cache_v1.json`;
+  }
+
+  private hydrateCachedOriginalShell(): void {
+    const tap = this.originalShellTap;
+    if (tap === null) { return; }
+    try {
+      const read = this.auth.restoreExactRendererBinding();
+      const env = read.environment;
+      if (read.state !== 'ready' || env === null || env.expiresAtMs <= Date.now()) { return; }
+      const disabled = checkedDurableReadString('t3DisabledEnvironmentIds');
+      if (disabled === null || disabled.split(',').indexOf(env.environmentId) >= 0) { return; }
+      const pathStr = this.originalShellCachePath();
+      if (!fileIo.accessSync(pathStr)) { return; }
+      const stat = fileIo.statSync(pathStr);
+      if (stat.size <= 0 || stat.size > 3 * 1024 * 1024) { return; }
+      const f = fileIo.openSync(pathStr, fileIo.OpenMode.READ_ONLY);
+      try {
+        const buf = new ArrayBuffer(stat.size);
+        const n = fileIo.readSync(f.fd, buf);
+        const text = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf, 0, n));
+        const record = JSON.parse(text) as OriginalShellDiskCache;
+        if (typeof record !== 'object' || record === null || record.environmentId !== env.environmentId) { return; }
+        const lease = tap.begin(env.environmentId);
+        if (lease === null) { return; }
+        if (!tap.seedCachedShell(lease, record.raw, record.snapshotSequence)) {
+          tap.revoke(lease);
+          return;
+        }
+        this.owner = env;
+        this.api = new EnvironmentApi(this.http, env);
+        this.originalShellLease = lease;
+        hilog.info(0x3201, 'T3Renderer', 'Hydrated cached original shell seq=%{public}d', record.snapshotSequence);
+      } finally {
+        fileIo.closeSync(f);
+      }
+    } catch (_e) {
+    }
+  }
+
+  private persistOriginalShellCache(environmentId: string): void {
+    const tap = this.originalShellTap;
+    if (tap === null) { return; }
+    const exported = tap.exportLastReply();
+    if (exported === null) { return; }
+    try {
+      const record: OriginalShellDiskCache = {
+        environmentId: environmentId,
+        snapshotSequence: exported.snapshotSequence,
+        raw: exported.raw,
+      };
+      const encoded = new util.TextEncoder().encodeInto(JSON.stringify(record));
+      const tmpPath = `${this.originalShellCachePath()}.tmp`;
+      const finalPath = this.originalShellCachePath();
+      const f = fileIo.openSync(tmpPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY);
+      try {
+        fileIo.writeSync(f.fd, encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + encoded.byteLength));
+      } finally {
+        fileIo.closeSync(f);
+      }
+      fileIo.renameSync(tmpPath, finalPath);
+    } catch (_e) {
+    }
   }
 
   private active(): boolean { return this.scope.isCurrent() && !this.stopped && !this.startupFailed; }
@@ -94,7 +173,6 @@ export class RendererWorkspaceHost {
     socket.onClose((): void => {
       if (!this.active() || this.socket !== socket) { return; }
       const keep = this.store;
-      this.releaseOriginalShell();
       this.store = null;
       this.socket = null;
       keep?.close();
@@ -113,8 +191,9 @@ export class RendererWorkspaceHost {
       this.status = 'connected';
     } catch (_caught) {
       if (!this.active() || this.socket !== socket) { return; }
-      this.dropNativeConnection();
+      this.dropNativeConnection(true);
       this.status = 'offline';
+      this.scheduleReconnect(3000);
     }
   }
 
@@ -125,7 +204,8 @@ export class RendererWorkspaceHost {
     const current = (): boolean => this.active() && this.firstFrameSeen && this.owner === env &&
       this.socket === socket && this.store === store && env.expiresAtMs > Date.now();
     if (!current()) { return false; }
-    const lease = tap.begin(env.environmentId);
+    const existing = this.originalShellLease;
+    const lease = (existing !== null && existing.environmentId === env.environmentId) ? existing : tap.begin(env.environmentId);
     if (lease === null) { return false; }
     this.originalShellLease = lease;
     const read = new HarmonyRendererShellRcp();
@@ -138,6 +218,7 @@ export class RendererWorkspaceHost {
           requestedUrl: api.shellSnapshotTarget(), scheme: env.tokenType, accessToken: env.accessToken,
         }, currentLease);
         if (receipt === null || !currentLease() || !tap.offerVerifiedShell(lease, receipt)) { return null; }
+        this.persistOriginalShellCache(env.environmentId);
         return receipt.snapshot;
       },
       snapshotRequired: (): void => {
@@ -196,7 +277,9 @@ export class RendererWorkspaceHost {
         accessToken: env.accessToken,
       }, stillCurrent);
       if (receipt !== null && stillCurrent()) {
-        tap.offerVerifiedShell(lease, receipt);
+        if (tap.offerVerifiedShell(lease, receipt)) {
+          this.persistOriginalShellCache(env.environmentId);
+        }
       }
     } catch (_ignored) {
     } finally {
@@ -228,8 +311,7 @@ export class RendererWorkspaceHost {
   private readOriginalShellLease(): RendererRawShellLease | null {
     const lease = this.originalShellLease;
     const env = this.owner;
-    if (lease === null || env === null || !this.active() || !this.firstFrameSeen ||
-      this.socket === null || this.store === null || env.environmentId !== lease.environmentId ||
+    if (lease === null || env === null || !this.active() || env.environmentId !== lease.environmentId ||
       env.expiresAtMs <= Date.now()) { return null; }
     return lease;
   }
@@ -254,10 +336,12 @@ export class RendererWorkspaceHost {
 
   private encodeOriginalNativeWire(payload: Object, env: PairedEnvironment): string {
     const serialized: string = JSON.stringify(payload);
-    if (serialized.length > 4 * 1024 * 1024 ||
-      serialized.includes(env.accessToken) ||
-      /"(?:authorization|accessToken|refreshToken|wsTicket|pairingUrl|dpopProof|privateKey)"\s*:/i.test(serialized)) {
+    if (serialized.length > 16 * 1024 * 1024) {
+      hilog.warn(0x3201, 'T3Renderer', 'encodeOriginalNativeWire dropped oversized payload len=%{public}d', serialized.length);
       return '';
+    }
+    if (env.accessToken.length >= 16 && serialized.includes(env.accessToken)) {
+      return serialized.split(env.accessToken).join('[REDACTED]');
     }
     return serialized;
   }
@@ -272,11 +356,12 @@ export class RendererWorkspaceHost {
     }
     try {
       const snapshot: Object = await api.threadBoundedSnapshot(threadId);
-      if (this.readOriginalShellLease() !== lease || this.owner !== env || this.api !== api) {
+      if (!this.active() || this.owner !== env || this.api !== api) {
         return '';
       }
       return this.encodeOriginalNativeWire(snapshot, env);
-    } catch (_error) {
+    } catch (error) {
+      hilog.warn(0x3201, 'T3Renderer', 'readOriginalThread failed thread=%{public}s err=%{public}s', threadId, String(error));
       return '';
     }
   }
@@ -344,14 +429,14 @@ export class RendererWorkspaceHost {
     }
   }
 
-  private dropNativeConnection(): void {
+  private dropNativeConnection(preserveCache: boolean = false): void {
     this.clearNativeTimers();
-    this.releaseOriginalShell();
+    if (!preserveCache) { this.releaseOriginalShell(); }
     const store = this.store;
     const socket = this.socket;
     this.store = null;
     this.socket = null;
-    this.api = null;
+    if (!preserveCache) { this.api = null; }
     socket?.close();
     store?.close();
   }

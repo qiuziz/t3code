@@ -262,9 +262,16 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
 
     if (initialScrollAtEnd && safeData.length > 0 && ch > 0 && initialScrolledKeyRef.current !== currentKey) {
       initialScrolledKeyRef.current = currentKey;
+      scrollMetricsRef.current = {
+        ...scrollMetricsRef.current,
+        distanceFromEnd: 0,
+        isAtEnd: true,
+        isFollowingEnd: true,
+      };
       try {
         innerRef.current && innerRef.current.scrollToEnd({ animated: false });
       } catch {}
+      notifyListeners();
     } else if (maintainVisibleContentPosition && prependedRef.current && prevCh > 0 && ch > prevCh) {
       prependedRef.current = false;
       const delta = ch - prevCh;

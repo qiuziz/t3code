@@ -3,6 +3,11 @@
  */
 import type { RendererVerifiedShellReceipt } from './HarmonyRendererShellRcp';
 
+export interface RendererExportedShellReply {
+  readonly raw: string;
+  readonly snapshotSequence: number;
+}
+
 export interface RendererRawShellLease {
   readonly environmentId: string;
   readonly generation: number;
@@ -62,6 +67,7 @@ export class RendererRawShellTap {
   private lease: RendererRawShellLease | null = null;
   private snapshotSequence: number = -1;
   private lastReply: string = '';
+  private seededFromCache: boolean = false;
 
   begin(environmentId: string): RendererRawShellLease | null {
     if (!safeBindingId(environmentId) || !Number.isSafeInteger(lastShellGeneration + 1)) { return null; }
@@ -70,6 +76,7 @@ export class RendererRawShellTap {
     this.lease = lease;
     this.snapshotSequence = -1;
     this.lastReply = '';
+    this.seededFromCache = false;
     return lease;
   }
 
@@ -78,6 +85,39 @@ export class RendererRawShellTap {
     this.lease = null;
     this.snapshotSequence = -1;
     this.lastReply = '';
+    this.seededFromCache = false;
+  }
+
+  seedCachedShell(lease: RendererRawShellLease, cachedReplyJson: string, snapshotSequence: number): boolean {
+    if (lease !== this.lease || typeof cachedReplyJson !== 'string' || cachedReplyJson.length === 0 ||
+      cachedReplyJson.length > MAX_SHELL_JSON_CHARS || typeof snapshotSequence !== 'number' ||
+      !Number.isSafeInteger(snapshotSequence) || snapshotSequence < 0) {
+      return false;
+    }
+    try {
+      const parsed = JSON.parse(cachedReplyJson) as RendererShellReply;
+      if (typeof parsed !== 'object' || parsed === null || parsed.environmentId !== lease.environmentId ||
+        parsed.kind !== 'projection' || typeof parsed.value !== 'object' || parsed.value === null) {
+        return false;
+      }
+      parsed.generation = lease.generation;
+      const rewritten: string = JSON.stringify(parsed);
+      if (rewritten.length > MAX_SHELL_JSON_CHARS) { return false; }
+      this.lastReply = rewritten;
+      this.snapshotSequence = snapshotSequence;
+      this.seededFromCache = true;
+      this.cachedBindingKey = '';
+      this.cachedBindingJson = '';
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  exportLastReply(): RendererExportedShellReply | null {
+    if (this.lease === null || this.lastReply.length === 0 || this.snapshotSequence < 0) { return null; }
+    const out: RendererExportedShellReply = { raw: this.lastReply, snapshotSequence: this.snapshotSequence };
+    return out;
   }
 
   /** No call from a socket fallback, enrichment, simplified summary, or a JS route. */
@@ -91,7 +131,7 @@ export class RendererRawShellTap {
     const sequence = raw.snapshotSequence;
     const schema = raw.schemaVersion;
     if (typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence < 0 ||
-      sequence <= this.snapshotSequence || typeof schema !== 'number' || !Number.isSafeInteger(schema) ||
+      (this.seededFromCache ? sequence < this.snapshotSequence : sequence <= this.snapshotSequence) || typeof schema !== 'number' || !Number.isSafeInteger(schema) ||
       schema <= 0 || (raw.environmentId !== undefined && raw.environmentId !== lease.environmentId) ||
       !Array.isArray(raw.threads) || !Array.isArray(raw.archivedThreads) || !Array.isArray(raw.projects) ||
       raw.threads.length + raw.archivedThreads.length + raw.projects.length > MAX_SHELL_ROWS) {
@@ -120,6 +160,7 @@ export class RendererRawShellTap {
       }
       this.lastReply = serialized;
       this.snapshotSequence = sequence;
+      this.seededFromCache = false;
       return true;
     } catch (_caught) {
       return false;
