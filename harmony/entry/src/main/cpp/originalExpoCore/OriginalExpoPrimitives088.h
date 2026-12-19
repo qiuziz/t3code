@@ -152,6 +152,30 @@ class ExpoPrimitiveModule final : public rnoh::TurboModule {
     methodMap_["digestStringAsync"] = {3, digestStringAsync};
   }
 
+  jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {
+    if (name_ != "ExpoCrypto") {
+      const auto key = propName.utf8(rt);
+      if (name_ == "ExpoApplication") {
+        if (key == "applicationId" || key == "nativeApplicationVersion" ||
+            key == "nativeBuildVersion") {
+          auto constants = getConstants(rt, *this, nullptr, 0);
+          if (constants.isObject()) {
+            return constants.asObject(rt).getProperty(rt, propName);
+          }
+        }
+      } else if (name_ == "ExponentConstants") {
+        if (key == "sessionId" || key == "executionEnvironment" ||
+            key == "manifest" || key == "expoConfig") {
+          auto constants = getConstants(rt, *this, nullptr, 0);
+          if (constants.isObject()) {
+            return constants.asObject(rt).getProperty(rt, propName);
+          }
+        }
+      }
+    }
+    return rnoh::TurboModule::get(rt, propName);
+  }
+
  private:
   using Base = facebook::react::TurboModule;
   static ExpoPrimitiveModule& owned(jsi::Runtime& rt, Base& base, size_t actual, size_t expected) {
@@ -238,12 +262,16 @@ class ExpoPrimitiveModule final : public rnoh::TurboModule {
       }
       result.setProperty(rt,"sessionId",jsi::String::createFromUtf8(rt,self.sessionId_));
       result.setProperty(rt,"executionEnvironment","standalone");
-      jsi::Object manifest(rt);
-      manifest.setProperty(rt,"version",jsi::String::createFromUtf8(rt,info.versionName));
-      if (info.installedScheme=="t3code") {
-        manifest.setProperty(rt,"scheme",jsi::String::createFromUtf8(rt,info.installedScheme));
-      }
-      result.setProperty(rt,"manifest",std::move(manifest));
+      auto makeConfig = [&]() {
+        jsi::Object cfg(rt);
+        cfg.setProperty(rt,"version",jsi::String::createFromUtf8(rt,info.versionName));
+        if (info.installedScheme=="t3code") {
+          cfg.setProperty(rt,"scheme",jsi::String::createFromUtf8(rt,info.installedScheme));
+        }
+        return cfg;
+      };
+      result.setProperty(rt,"manifest",makeConfig());
+      result.setProperty(rt,"expoConfig",makeConfig());
     }
     return result;
   }
