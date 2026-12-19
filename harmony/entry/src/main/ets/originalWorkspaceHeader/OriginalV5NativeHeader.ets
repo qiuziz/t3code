@@ -209,6 +209,7 @@ class HeaderShape {
   public searchCancelText: string = 'Cancel';
   public searchAutoFocus: boolean = false;
   public searchPersistent: boolean = false;
+  public searchPlacement: string = '';
 }
 class EmptyHeaderEvent {}
 interface SearchTextEventPayload {
@@ -407,6 +408,7 @@ export struct OriginalV5NativeHeader {
             shape.searchCancelText = sp.cancelButtonText;
           }
           shape.searchAutoFocus = sp.autoFocus === true;
+          shape.searchPlacement = typeof sp.placement === 'string' ? sp.placement : '';
           shape.searchPersistent = sp.placement === 'stacked' ||
             (sp.placement === 'integrated' && sp.allowToolbarIntegration === true);
           continue;
@@ -595,7 +597,8 @@ export struct OriginalV5NativeHeader {
     const leftGap = this.header.leading.length > 1 ? (this.header.leading.length - 1) * 6 : 0;
     const rightGap = this.header.trailing.length > 1 ? (this.header.trailing.length - 1) * 6 : 0;
     const left = this.header.leading.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + leftGap;
-    const right = this.header.trailing.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + rightGap;
+    let right = this.header.trailing.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + rightGap;
+    if (this.showCompactSearchButton()) right += CONTROL_VP + (this.header.trailing.length > 0 ? 6 : 0);
     const hasCenter = this.header.title !== '' || this.header.subtitle !== '' ||
       this.header.customTitle !== undefined || this.header.customSubtitle !== undefined;
     const plan = layoutHeaderRow(this.localWidth, left, right, this.header.showBack, hasCenter);
@@ -603,7 +606,10 @@ export struct OriginalV5NativeHeader {
   }
 
   private reportReservation(): void {
-    const height = this.header.visible && !this.header.transparent ? this.nativeHeight : 0;
+    // The native V5 header is always an overlay above the RN body (Stack TopStart), transparent or
+    // not, so the body must always be inset by the measured header height. Returning 0 for
+    // transparent bars let list content start at y=0 under the status bar / Code BETA row.
+    const height = this.header.visible ? this.nativeHeight : 0;
     if (height === this.lastReportedHeight) return;
     this.lastReportedHeight = height;
     this.reserveBodyTop(height);
@@ -846,16 +852,32 @@ export struct OriginalV5NativeHeader {
   }
 
   private showPersistentSearchRow(): boolean {
-    return this.header.visible && this.localWidth > 0 &&
-      this.header.searchBarTag > 0 && this.header.searchPersistent && !this.searchActive;
+    // Persistent stacked Search capsule belongs to the wide split sidebar / detail only.
+    // Compact single-screen home keeps the trailing Search button and must not grow a second row.
+    return this.wideSplitActive && this.header.visible && this.localWidth > 0 &&
+      this.header.searchBarTag > 0 && this.header.searchPersistent && !this.searchActive &&
+      !this.suppressDuplicateEmptyDetailBrand();
+  }
+
+  private showCompactSearchButton(): boolean {
+    // Compact home (Liquid Glass) declares its search as an integratedButton search bar and no
+    // trailing magnifier item, so iOS draws a round Search button at the top-right of the header.
+    // Render that button here; tapping it opens the header search field.
+    const hasSearchItem = this.header.trailing.concat(this.header.leading)
+      .some((s: HeaderSlot): boolean => s.searches || s.iconName.toLowerCase().includes('magnifyingglass'));
+    return !this.wideSplitActive && this.header.visible && this.localWidth > 0 &&
+      this.header.searchBarTag > 0 && this.header.searchPlacement === 'integratedButton' &&
+      !this.searchActive && !hasSearchItem;
   }
 
   private suppressDuplicateEmptyDetailBrand(): boolean {
+    // Wide split detail column (x > 150vp) that still carries the persistent stacked search bar
+    // while showing the empty "Select a thread" state. Device logs: empty detail reports
+    // title="Chats", leading=0 (compose is drawn by the RN slot), so the old shape test never
+    // matched. An opened thread reports searchBarTag 0 and keeps its own header.
     return this.wideSplitActive && this.headerGlobalX >= 150 &&
-      this.header.customTitle !== undefined &&
-      this.header.title.length === 0 &&
-      this.header.trailing.length === 0 &&
-      this.header.leading.length <= 1;
+      this.header.searchBarTag > 0 && this.header.searchPersistent &&
+      this.header.trailing.length === 0;
   }
 
   build() {
@@ -941,7 +963,9 @@ export struct OriginalV5NativeHeader {
         }
         this.side(this.header.leading, this.layout.left, Alignment.Start)
         Column() {
-          if (this.header.customTitle !== undefined && !this.suppressDuplicateEmptyDetailBrand()) {
+          if (this.suppressDuplicateEmptyDetailBrand()) {
+            // iOS clears the empty detail column bar; draw nothing in the middle.
+          } else if (this.header.customTitle !== undefined) {
             this.reactContent(this.header.customTitle, this.layout.middle,
               this.header.hasDeclaredCustomSubtitle || this.header.subtitle.length > 0 ? 34 : TOP_ROW_VP)
           } else if (!this.header.hasDeclaredCustomTitle && this.header.title.length > 0) {
@@ -958,7 +982,25 @@ export struct OriginalV5NativeHeader {
           }
         }
         .width(this.layout.middle).height('100%').justifyContent(FlexAlign.Center).alignItems(this.header.customTitle !== undefined ? HorizontalAlign.Start : HorizontalAlign.Center).clip(true)
-        this.side(this.header.trailing, this.layout.right, Alignment.End)
+        // layout.right already reserves the compact Search button; the trailing strip must not
+        // consume that reservation too, or the button is pushed past the right edge.
+        this.side(this.header.trailing, this.showCompactSearchButton() ?
+          Math.max(0, this.layout.right - CONTROL_VP - (this.header.trailing.length > 0 ? 6 : 0)) : this.layout.right,
+          Alignment.End)
+        if (this.showCompactSearchButton()) {
+          Stack({ alignContent: Alignment.Center }) {
+            Button({ type: ButtonType.Circle, stateEffect: true }) {
+              SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(20).fontColor([this.header.tint])
+            }
+            .width(38).height(38)
+            .backgroundColor(this.headerPillBg())
+            .backgroundBlurStyle(BlurStyle.Thin)
+            .border({ width: 1, color: this.headerPillBorder() })
+            .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
+            .accessibilityText(this.header.searchPlaceholder)
+            .onClick((): void => { this.openSearch(); })
+          }.width(CONTROL_VP).height(CONTROL_VP).position({ right: 0 })
+        }
       }
       }
       .width('100%')

@@ -150,8 +150,14 @@ struct OriginalWorkspaceRoot {
         const pageW = Number(laidOut.width);
         const pageH = Number(laidOut.height);
         if (Number.isFinite(pageW) && Number.isFinite(pageH) && pageW > 0 && pageH > 0) {
-          AppStorage.setOrCreate("t3OriginalOwnedPageWidthVp", pageW);
-          AppStorage.setOrCreate("t3OriginalOwnedPageHeightVp", pageH);
+          const w = Math.round(pageW);
+          const h = Math.round(pageH);
+          if (AppStorage.get<number>("t3OriginalOwnedPageWidthVp") !== w) {
+            AppStorage.setOrCreate("t3OriginalOwnedPageWidthVp", w);
+          }
+          if (AppStorage.get<number>("t3OriginalOwnedPageHeightVp") !== h) {
+            AppStorage.setOrCreate("t3OriginalOwnedPageHeightVp", h);
+          }
         }
         // A real onAreaChange is required; defer one re-read if ArkUI has not
         // yet attached this node when the callback is first delivered.

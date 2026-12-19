@@ -582,7 +582,7 @@ struct OriginalWorkspaceTabsHost {
         .alignItems(HorizontalAlign.Start)
         .clip(true)
         .enabled(this.isSlotVisuallyActive(slot))
-        .hitTestBehavior(this.isSlotVisuallyActive(slot) ? HitTestMode.Block : HitTestMode.None)
+        .hitTestBehavior(this.isSlotVisuallyActive(slot) ? HitTestMode.Default : HitTestMode.None)
         .accessibilityLevel(this.isSlotVisuallyActive(slot) ? 'auto' : 'no-hide-descendants')
         .zIndex(this.isSlotVisuallyActive(slot) ? 1 : 0)
         .onAreaChange((_old: Area, area: Area): void => {

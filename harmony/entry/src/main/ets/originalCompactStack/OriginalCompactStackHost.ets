@@ -198,7 +198,7 @@ struct CompactStackDestination {
       // Top destination blocks hits so transparent content cannot pass through to the page below;
       // covered destinations are disabled and pass hits through to nothing beneath them.
       .enabled(this.topNow)
-      .hitTestBehavior(this.topNow ? HitTestMode.Block : HitTestMode.None)
+      .hitTestBehavior(this.topNow ? HitTestMode.Default : HitTestMode.None)
       .onWillAppear((): void => {
         this.syncTop();
         this.getEmitter()?.emit('willAppear', new CompactLifecyclePayload());
@@ -369,8 +369,9 @@ struct OriginalCompactStackHost {
         const item = (payload as DestinationContent).identity;
         const routeNames = this.nativePath.getAllPathName();
         const top = this.applied[this.applied.length - 1];
-        return this.present && top !== undefined && sameRoute(top, item) &&
-          routeNames[routeNames.length - 1] === item.screenKey;
+        // Before the first native commit the stack top is unknown; never lock the first screen.
+        if (!this.present || top === undefined || routeNames.length === 0) return true;
+        return sameRoute(top, item) && routeNames[routeNames.length - 1] === item.screenKey;
       },
       routeDepth: (): number => {
         const item = (payload as DestinationContent).identity;
