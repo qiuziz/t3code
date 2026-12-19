@@ -96,6 +96,15 @@ struct OriginalLegacyPushDestination {
   private unsubscribe?: TagSubscription;
   private unsubscribeHeader?: TagSubscription;
   private headerTag: number = 0;
+  // Reactive mirror of isNativeTop so the destination re-evaluates hit blocking
+  // whenever the host publishes a new stack top revision.
+  @StorageProp('t3OriginalLegacyStackTopRevision') @Watch('syncNativeTop') private stackTopRevision: number = 0;
+  @State private nativeTop: boolean = true;
+
+  private syncNativeTop(): void {
+    const next = this.isNativeTop(this.slot.identity);
+    if (this.nativeTop !== next) this.nativeTop = next;
+  }
 
   aboutToAppear(): void {
     const registry = this.ctx.descriptorRegistry;
@@ -104,6 +113,7 @@ struct OriginalLegacyPushDestination {
       this.finishIfMeasured();
     });
     this.projectHeader();
+    this.syncNativeTop();
   }
 
   aboutToDisappear(): void {
@@ -247,7 +257,12 @@ struct OriginalLegacyPushDestination {
     .mode(this.slot.identity.isTransparent ? NavDestinationMode.DIALOG : NavDestinationMode.STANDARD)
     .hideTitleBar(true)
     .backgroundColor(Color.Transparent)
+    // Only the top destination may receive hits; covered pages must not catch
+    // touches that pass through transparent content above them.
+    .enabled(this.nativeTop)
+    .hitTestBehavior(this.nativeTop ? HitTestMode.Block : HitTestMode.None)
     .onWillShow((): void => {
+      this.syncNativeTop();
       this.reported = false;
       this.emitter()?.emit('willAppear', new EmptyLegacyEvent());
     })
@@ -275,6 +290,11 @@ struct OriginalLegacyPushDestination {
       return true; // ArkUI never mutates the path behind React Navigation.
     })
   }
+}
+
+function publishLegacyStackTopRevision(): void {
+  const rev = AppStorage.get<number>('t3OriginalLegacyStackTopRevision') ?? 0;
+  AppStorage.setOrCreate<number>('t3OriginalLegacyStackTopRevision', rev + 1);
 }
 
 @Component
@@ -388,6 +408,7 @@ struct OriginalLegacyEnvelopeHost {
       this.nav.pushPathByName(slots[i].identity.pathName, slots[i], animateTransition && i === slots.length - 1);
     }
     if (this.observeCurrentPaths(request)) this.presented = request;
+    publishLegacyStackTopRevision();
   }
 
   private observeCurrentPaths(expected: LegacyRoute[]): boolean {
