@@ -10,7 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
-import { Text, View } from "nitro-ui-renderer";
+import { MaskedView, Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
@@ -40,9 +40,13 @@ export function ProviderSubagentBar(props: {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
-  const live = props.status !== null && isOrchestrationV2WorkActive(props.status.status);
+  const { status } = props;
+  const live = status !== null && isOrchestrationV2WorkActive(status.status);
   const nowMs = useSecondClock(live);
-  const statusLabel = formatProviderSubagentStatus(props.status, nowMs, m);
+  const visibleStatus = formatProviderSubagentStatus(status, nowMs, m);
+  const statusLabel = live
+    ? formatProviderSubagentStatus({ ...status, startedAt: null }, 0, m)
+    : visibleStatus;
 
   return (
     <ReadOnlyComposerBar>
@@ -72,9 +76,24 @@ export function ProviderSubagentBar(props: {
             </Text>
           )}
         </View>
-        <Text fontSize={12} color={theme.secondary} numberOfLines={1} iosRenderer="label">
-          {m(msg`${{ statusLabel }} · Runs on its own`)}
-        </Text>
+        {/* Nitro Text has no accessibilityLabel. The mask keeps the clock outside VoiceOver's tree. */}
+        <MaskedView
+          maskElement={
+            <Text fontSize={12} numberOfLines={1} iosRenderer="label">
+              {visibleStatus}
+            </Text>
+          }
+        >
+          <Text
+            fontSize={12}
+            numberOfLines={1}
+            iosRenderer="label"
+            color="#00000000"
+            style={{ background: theme.secondary }}
+          >
+            {m(msg`${{ statusLabel }}. It runs on its own and cannot take messages.`)}
+          </Text>
+        </MaskedView>
       </View>
       {props.inspect ? (
         <Button

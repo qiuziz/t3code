@@ -3,7 +3,7 @@ import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/stat
 import {
   isManagedDriverAllowed,
   isProviderDriverKind,
-  resolveProjectProviderInstanceEnabled,
+  resolveReportedProviderEnabled,
   type ModelCapabilities,
   type ModelSelection,
   type ProjectId,
@@ -24,6 +24,7 @@ export type ModelOption = {
   readonly iconBrand?: ProviderIconBrand | undefined;
   readonly isDefault: boolean;
   readonly isLegacy: boolean;
+  readonly supportsAudioInput?: boolean;
   readonly capabilities: ModelCapabilities | null;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
   readonly selection: ModelSelection;
@@ -109,7 +110,7 @@ function computeModelOptions(
     (!isProviderDriverKind(provider.driver) ||
       isManagedDriverAllowed(config?.managedPolicy, provider.driver)) &&
     (config?.settings
-      ? resolveProjectProviderInstanceEnabled(config.settings, projectId, provider.instanceId)
+      ? resolveReportedProviderEnabled(config.settings, projectId, provider)
       : provider.enabled) &&
     provider.installed &&
     provider.auth.status !== "unauthenticated" &&
@@ -151,6 +152,7 @@ function computeModelOptions(
         ...(provider.iconBrand ? { iconBrand: provider.iconBrand } : {}),
         isDefault: model.isDefault === true,
         isLegacy: model.isLegacy === true,
+        supportsAudioInput: model.supportsAudioInput === true,
         capabilities: model.capabilities,
         supportedRuntimeModes: provider.supportedRuntimeModes,
         selection: { instanceId: provider.instanceId, model: model.slug },
@@ -219,7 +221,7 @@ export function isModelSelectionUnavailable(
   if (
     provider !== undefined &&
     !(config.settings
-      ? resolveProjectProviderInstanceEnabled(config.settings, projectId, provider.instanceId)
+      ? resolveReportedProviderEnabled(config.settings, projectId, provider)
       : provider.enabled)
   ) {
     return true;

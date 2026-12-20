@@ -18,7 +18,7 @@ const APP_BUNDLE_ID = isDevelopment
   ? `com.qiuz.t3code.dev.${devBundleIdSuffix || "local"}`
   : "com.qiuz.t3code";
 const APP_PROTOCOL_SCHEMES = isDevelopment ? ["t3code-dev"] : ["t3code"];
-const LAUNCHER_VERSION = 20;
+const LAUNCHER_VERSION = 22;
 const developmentMacIconPngPath = NodePath.join(
   repoRoot,
   "assets",
