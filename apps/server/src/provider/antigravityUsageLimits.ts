@@ -289,12 +289,17 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       input.environment.HOME ?? "",
       caBundlePath,
     );
-    const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
+    // The CLI writes its auth log to this file; use a scoped temp path so the account's real HOME
+    // is never touched while the fork keeps its real-HOME, no-token-copy probe policy.
+    const usageHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
+    const logFile = path.join(usageHome, "usage.log");
+    const args = ["--log-file", logFile, "usage", "--json"];
+    const resolved = yield* resolveSpawnCommand(executable.executablePath, args, {
       env,
     });
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
-        cwd: input.profileDirectory,
+        cwd: usageHome,
         env,
         extendEnv: false,
         shell: resolved.shell,
@@ -330,7 +335,14 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         if (token !== undefined && stored !== undefined) {
           lastRead = { token, fingerprint: stored.fingerprint, email: stored.email };
         }
-        const email = stored?.email;
+        // The JSON omits identity; prefer this invocation's auth log over a token file without an email.
+        const log = yield* collectUint8StreamText({
+          stream: fs.stream(logFile, { bytesToRead: 256 * 1024 }),
+        }).pipe(Effect.orElseSucceed(() => undefined));
+        const email =
+          log?.text.match(
+            /server_oauth\.go:\d+\] applyAuthResult: email=([^,\s@]+@[^\s@]+), authMethod=/u,
+          )?.[1] ?? stored?.email;
         return email === undefined ? limits : { ...limits, cliEmail: email };
       }
       // The CLI ran but returned nothing usable: back off and keep the last known limits.

@@ -161,7 +161,7 @@ describe("Antigravity usage limits", () => {
         if (yield* HostProcess.isWindows) return;
         const usage = yield* probeWith({
           script: [
-            `[ "$1 $2" = "usage --json" ] || exit 9`,
+            `[ "$3 $4" = "usage --json" ] || exit 9`,
             `[ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" != "" ] && exit 7`,
             `[ "$AGY_ACP_FORCE_FILE_STORAGE" != "" ] && exit 7`,
             `[ "$SSH_CONNECTION" != "" ] && exit 7`,
@@ -205,7 +205,7 @@ describe("Antigravity usage limits", () => {
         const usage = yield* probeWith({
           signedIn: false,
           script: [
-            `[ "$1 $2" = "usage --json" ] || exit 9`,
+            `[ "$3 $4" = "usage --json" ] || exit 9`,
             `[ "$HOME" = ${USER_HOME} ] || { echo 'Error: Please sign in to view account usage.' >&2; exit 1; }`,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
