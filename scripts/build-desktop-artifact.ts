@@ -2998,7 +2998,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac") {
     const path = yield* Path.Path;
     const repoRoot = yield* RepoRoot;
-    buildConfig.afterPack = path.join(repoRoot, "scripts/macos-after-pack.ts");
+    // Unsigned macOS builds still need a valid signature; this hook also runs the compile cache.
+    // Upstream's macos-after-pack only pins asset times and prepares the cache, so keep it for
+    // the signed pipeline and let the fork hook sign with T3CODE_MAC_SIGN_IDENTITY otherwise.
+    buildConfig.afterPack = path.join(
+      repoRoot,
+      signed ? "scripts/macos-after-pack.ts" : "scripts/adhoc-sign-after-pack.cjs",
+    );
     buildConfig.mac = {
       target: target === "dmg" ? [target, "zip"] : [target],
       icon: "icon.icns",

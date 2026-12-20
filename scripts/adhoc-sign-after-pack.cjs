@@ -15,6 +15,37 @@ const MACHO_MAGICS = new Set([
   0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe, 0xcafebabe, 0xbebafeca,
 ]);
 
+// A fixed mtime keeps an unchanged loose asset's ZIP entry byte-identical across builds, so the
+// Mac updater can reuse it instead of downloading it again (mirrors scripts/macos-after-pack.ts).
+const ASSET_MODIFIED_TIME = Date.UTC(2000, 0, 1, 12) / 1000;
+
+const pinUnpackedAssetTimes = (context) => {
+  const assets = path.join(
+    context.appOutDir,
+    `${context.packager.appInfo.productFilename}.app`,
+    "Contents/Resources/app.asar.unpacked/apps/server/dist/client/assets",
+  );
+  let actual;
+  try {
+    actual = fs.realpathSync(assets);
+  } catch {
+    return;
+  }
+  const expected = path.join(
+    fs.realpathSync(context.appOutDir),
+    path.relative(context.appOutDir, assets),
+  );
+  // Never follow a staged link out of the build tree.
+  if (actual !== expected) {
+    throw new Error(`Unexpected symlink in unpacked client assets: ${assets}`);
+  }
+  for (const entry of fs.readdirSync(actual, { withFileTypes: true })) {
+    if (entry.isFile()) {
+      fs.utimesSync(path.join(actual, entry.name), ASSET_MODIFIED_TIME, ASSET_MODIFIED_TIME);
+    }
+  }
+};
+
 const isMachO = (filePath) => {
   try {
     const fd = fs.openSync(filePath, "r");
@@ -74,6 +105,7 @@ const run = (args, failure) => {
 };
 
 module.exports = async (context) => {
+  await pinUnpackedAssetTimes(context);
   await require("./prepare-server-compile-cache.cjs")(context);
   if (context.electronPlatformName !== "darwin") return;
 
