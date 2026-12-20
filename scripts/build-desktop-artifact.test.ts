@@ -393,6 +393,24 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
+  it.effect("keeps the fork signing hook for unsigned macOS builds", () =>
+    Effect.gen(function* () {
+      const afterPack = (signed: boolean) =>
+        createBuildConfig("mac", "dmg", "0.0.33", signed, false, undefined, undefined).pipe(
+          Effect.map((config) => NodePath.basename(String(config.afterPack))),
+        );
+
+      assert.equal(yield* afterPack(false), "adhoc-sign-after-pack.cjs");
+      assert.equal(yield* afterPack(true), "macos-after-pack.ts");
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
+        ),
+      ),
+    ),
+  );
+
   it.effect("names updatable AppImages without a version and apart per channel", () =>
     Effect.gen(function* () {
       const appImageName = (version: string) =>
