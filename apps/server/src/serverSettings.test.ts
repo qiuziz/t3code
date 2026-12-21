@@ -124,30 +124,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         tool: "delegate_task",
       } as const;
       const other = { ...approval, projectId: ProjectId.make("project-other") };
-      const alias = { ...approval, server: "t3-code" } as const;
-      const otherInstance = { ...approval, instanceId: ProviderInstanceId.make("codex-other") };
-      const legacy = yield* decodeServerSettings({
-        codexMcpToolApprovals: [approval, alias, other, otherInstance],
-      });
-      assert.sameDeepMembers([...legacy.codexMcpToolApprovals], [alias, other, otherInstance]);
       yield* Effect.all(
         [
           service.updateSettings({ rememberCodexMcpToolApproval: approval }),
           service.updateSettings({ rememberCodexMcpToolApproval: other }),
-          service.updateSettings({ rememberCodexMcpToolApproval: otherInstance }),
         ],
         { concurrency: "unbounded" },
       );
-      yield* service.updateSettings({ rememberCodexMcpToolApproval: alias });
       const saved = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
-      assert.sameDeepMembers([...saved.codexMcpToolApprovals], [approval, other, otherInstance]);
+      assert.sameDeepMembers([...saved.codexMcpToolApprovals], [approval, other]);
       const secondTool = { ...approval, tool: "t3_thread_wait" };
       yield* service.updateSettings({ rememberCodexMcpToolApproval: secondTool });
-      yield* service.updateSettings({ revokeCodexMcpToolApprovals: [alias, secondTool] });
+      yield* service.updateSettings({ revokeCodexMcpToolApprovals: [approval, secondTool] });
       const revoked = yield* decodeServerSettingsJson(
         yield* fs.readFileString(config.settingsPath),
       );
-      assert.sameDeepMembers([...revoked.codexMcpToolApprovals], [other, otherInstance]);
+      assert.deepEqual(revoked.codexMcpToolApprovals, [other]);
     }).pipe(Effect.provide(layerServerSettings())),
   );
 

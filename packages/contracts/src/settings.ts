@@ -1473,8 +1473,7 @@ export const CodexMcpToolApproval = Schema.Struct({
 export type CodexMcpToolApproval = typeof CodexMcpToolApproval.Type;
 
 export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string {
-  // Both allowed server names register the same built-in T3 tools.
-  return JSON.stringify([approval.projectId, approval.instanceId, approval.tool]);
+  return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
 export const ServerSettings = Schema.Struct({
@@ -1762,16 +1761,6 @@ export const ServerSettings = Schema.Struct({
   /** MCP servers T3 adds to every provider session, keyed by server name. */
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   codexMcpToolApprovals: Schema.Array(CodexMcpToolApproval).pipe(
-    Schema.decodeTo(
-      Schema.toType(Schema.Array(CodexMcpToolApproval)),
-      SchemaTransformation.transform({
-        decode: (approvals): readonly CodexMcpToolApproval[] =>
-          Array.from(
-            new Map(approvals.map((entry) => [codexMcpToolApprovalKey(entry), entry])).values(),
-          ),
-        encode: (approvals) => approvals,
-      }),
-    ),
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   /** Skill names hidden from every agent on this environment. */
