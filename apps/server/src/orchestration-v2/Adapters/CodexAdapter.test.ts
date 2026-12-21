@@ -1106,8 +1106,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const sessions = yield* McpProviderSessions.McpProviderSessions;
       const responses: unknown[] = [];
-      let toolName = "delegate_task";
-      const open = Effect.fnUntraced(function* (scenario: string) {
+      let toolName = "t3_project_list";
+      const open = Effect.fnUntraced(function* (scenario: string, serverName: string) {
         yield* sessions.set({
           environmentId: EnvironmentId.make("test"),
           threadId: ThreadId.make(`thread-${scenario}`),
@@ -1128,9 +1128,9 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                   {
                     threadId,
                     turnId,
-                    serverName: "t3-code-direct",
+                    serverName,
                     mode: "form",
-                    message: `Allow the t3-code-direct MCP server to run tool "${toolName}"?`,
+                    message: `Allow the ${serverName} MCP server to run tool "${toolName}"?`,
                     _meta: {
                       codex_approval_kind: "mcp_tool_call",
                       tool_name: toolName,
@@ -1146,8 +1146,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         });
       });
 
-      const first = yield* open("mcp-approval-first");
-      const original = yield* first.thread.startTurn("Delegate a task.");
+      const first = yield* open("mcp-approval-first", "t3-code");
+      const original = yield* first.thread.startTurn("List projects.");
       const request = yield* original.awaitRequest();
       const item = first.harness.turnItems().findLast((entry) => entry.type === "approval_request");
       assert.deepEqual(
@@ -1164,12 +1164,12 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const saved = {
         projectId: first.thread.appThread.projectId,
         instanceId: CODEX_DEFAULT_INSTANCE_ID,
-        server: "t3-code-direct",
-        tool: "delegate_task",
+        server: "t3-code",
+        tool: "t3_project_list",
       } as const;
       assert.deepEqual((yield* serverSettings.getSettings).codexMcpToolApprovals, [saved]);
-      const second = yield* open("mcp-approval-second");
-      yield* second.thread.turn("Delegate a task in a new thread.");
+      const second = yield* open("mcp-approval-second", "t3-code-direct");
+      yield* second.thread.turn("List projects in a new thread.");
       assert.isEmpty(second.harness.requests());
       assert.deepEqual(responses, [
         { action: "accept", content: {} },
@@ -1182,22 +1182,26 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       yield* otherTool.respond({ requestId: waitRequest.id, decision: "cancel" });
       yield* otherTool.awaitTerminal();
 
-      yield* serverSettings.updateSettings({ revokeCodexMcpToolApprovals: [saved] });
-      toolName = "delegate_task";
-      const afterRevoke = yield* second.thread.startTurn("Delegate again.");
-      const afterRevokeRequest = yield* afterRevoke.awaitRequest();
-      yield* afterRevoke.respond({ requestId: afterRevokeRequest.id, decision: "accept" });
-      yield* afterRevoke.awaitTerminal();
+      yield* serverSettings.updateSettings({
+        revokeCodexMcpToolApprovals: [{ ...saved, server: "t3-code-direct" }],
+      });
+      toolName = "t3_project_list";
+      for (const { thread } of [first, second]) {
+        const afterRevoke = yield* thread.startTurn("List projects again.");
+        const afterRevokeRequest = yield* afterRevoke.awaitRequest();
+        yield* afterRevoke.respond({ requestId: afterRevokeRequest.id, decision: "accept" });
+        yield* afterRevoke.awaitTerminal();
+      }
       assert.isEmpty((yield* serverSettings.getSettings).codexMcpToolApprovals);
 
-      const readOnly = yield* open("mcp-approval-write-failure").pipe(
+      const readOnly = yield* open("mcp-approval-write-failure", "t3-code-direct").pipe(
         Effect.provideService(ServerSettings.ServerSettingsService, {
           ...serverSettings,
           updateSettings: () =>
             Effect.fail(new ServerSettingsError({ operation: "write-file", settingsPath: "test" })),
         }),
       );
-      const unsaved = yield* readOnly.thread.startTurn("Delegate with read-only settings.");
+      const unsaved = yield* readOnly.thread.startTurn("List projects with read-only settings.");
       const unsavedRequest = yield* unsaved.awaitRequest();
       yield* unsaved.respond({ requestId: unsavedRequest.id, decision: "acceptAlways" });
       yield* unsaved.awaitTerminal();
@@ -1206,7 +1210,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         readOnly.harness
           .turnItems()
           .some(
-            (entry) => entry.type === "system_notice" && entry.message.includes("delegate_task"),
+            (entry) => entry.type === "system_notice" && entry.message.includes("t3_project_list"),
           ),
       );
       assert.isEmpty((yield* serverSettings.getSettings).codexMcpToolApprovals);

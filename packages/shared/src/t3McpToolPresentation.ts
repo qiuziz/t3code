@@ -115,7 +115,7 @@ function tool(
   return { displayName, labels, icon, summaryAction };
 }
 
-// Codex registers "t3-code-direct" for T3 tools kept out of Code Mode.
+// Codex also exposes T3 tools as plain calls under "t3-code-direct".
 const T3_MCP_SERVER_ALIASES = new Set([
   "t3-code",
   "t3_code",
