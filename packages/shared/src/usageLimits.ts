@@ -547,41 +547,6 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   return [...accounts.values()];
 }
 
-/** Hub accounts whose read failed and that no other report shows as a row, with their names. */
-export function unshownFailedHubAccounts(
-  presentations: LimitPresentations,
-): ReadonlyMap<UsageLimitSourceAccount, string> {
-  const resolveKey = limitAccountKeyResolver(presentations);
-  const shownRows = new Set<string>();
-  for (const [environmentId, presentation] of presentations) {
-    for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
-      if (provider.usageLimits && limitsNotice(provider.usageLimits) === null) {
-        shownRows.add(nativeRowKey(resolveKey, environmentId, provider));
-      }
-    }
-    for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
-      for (const account of source.accounts) {
-        if (limitsNotice(account.usageLimits) === null) {
-          shownRows.add(hubRowKey(resolveKey, environmentId, source, account));
-        }
-      }
-    }
-  }
-  const failed = new Map<UsageLimitSourceAccount, string>();
-  for (const [environmentId, presentation] of presentations) {
-    for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
-      for (const account of source.accounts) {
-        if (account.usageLimits.unavailable?.reason !== "probeFailed") continue;
-        const row = hubRowKey(resolveKey, environmentId, source, account);
-        if (shownRows.has(row)) continue;
-        shownRows.add(row);
-        failed.set(account, account.email ?? hubAccountName(account));
-      }
-    }
-  }
-  return failed;
-}
-
 export interface LimitPoolMember {
   readonly account: LimitAccount;
   readonly window: ServerProviderUsageWindow;
@@ -922,6 +887,14 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
   });
   const driver = accounts[0]?.driver;
   return pools.sort((left, right) => compareUsageWindows(driver, left, right));
+}
+
+/**
+ * A read that failed leaves the account without limits. Its provider message is noise, so the
+ * panels stay silent about it instead of reporting an error the reader cannot act on.
+ */
+export function isFailedUsageRead(limits: ServerProviderUsageLimits): boolean {
+  return limits.unavailable?.reason === "probeFailed";
 }
 
 function limitsNotice(limits: ServerProviderUsageLimits): string | null {

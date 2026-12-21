@@ -14,7 +14,7 @@ import {
   remainingPercent,
   usageLimitDisplayPercent,
 } from "@t3tools/shared/usageLimits";
-import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
+import { accountNotice } from "@t3tools/shared/usageLimitsCopy";
 import { msg } from "gt-i18n";
 import { type ReactNode, useState } from "react";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
@@ -148,7 +148,7 @@ function AccountLimits(props: {
     ? account.displayName?.trim() ||
       (String(account.instanceId) !== String(account.driver) ? account.instanceId : driverLabel)
     : account.label;
-  const notice = limitsNotice(account.limits, m);
+  const notice = accountNotice(account.limits, m);
   const resetCreditInput =
     account.resetCreditInput ??
     (account.instanceId ? { instanceId: account.instanceId } : undefined);

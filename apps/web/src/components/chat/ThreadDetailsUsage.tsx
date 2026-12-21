@@ -11,12 +11,13 @@ import {
   type LimitPace,
   type LimitPoolMember,
   type LimitPoolWindow,
+  isFailedUsageRead,
   paceOf,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
 } from "@t3tools/shared/usageLimits";
-import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
+import { accountNotice, formatDuration } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
 import { groupBy } from "effect/Array";
 import * as Schema from "effect/Schema";
@@ -111,7 +112,9 @@ export function ThreadDetailsUsage({
 
   const provider = providers.find((entry) => entry.instanceId === providerInstanceId);
   const limits = resolved?.kind === "instance" ? resolved.limits : undefined;
-  const notice = limits && limitsNotice(limits, m);
+  // A failed read shows as a plain unavailable row, without repeating the provider's own error.
+  const failedRead = limits !== undefined && isFailedUsageRead(limits);
+  const notice = limits && accountNotice(limits, m);
   const windows =
     resolved?.kind === "pool" ? resolved.windows : notice ? [] : (limits?.windows ?? []);
   const rows = [
@@ -184,6 +187,15 @@ export function ThreadDetailsUsage({
             value={gt`Unavailable`}
             description={[notice]}
             tooltip={<span className="text-foreground">{notice}</span>}
+            opensUsage
+          />
+        ) : failedRead && quotas.length === 0 ? (
+          <UsageRow
+            label={gt({ context: "usage limits row label" })`Limits`}
+            fill={null}
+            tone={null}
+            value={gt`Unavailable`}
+            tooltip={<span className="text-foreground">{gt`Unavailable`}</span>}
             opensUsage
           />
         ) : null}

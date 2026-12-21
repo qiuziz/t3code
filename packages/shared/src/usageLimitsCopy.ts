@@ -10,12 +10,12 @@ import type { M } from "gt-i18n";
 import {
   collectExternalUsageLinks as collectExternalUsageLinksWith,
   cursorUsageWindowDetails as cursorUsageWindowDetailsBase,
+  isFailedUsageRead,
   type LimitPool,
   type LimitPresentations,
   providersWithLimits,
   type ResetCreditChoice,
   resetCountdown,
-  unshownFailedHubAccounts,
 } from "./usageLimits.ts";
 
 const MINUTE = 60_000;
@@ -75,6 +75,18 @@ export function limitsNotice(
   return limits.windows.length === 0 ? resolve(msg("No limits reported.")) : null;
 }
 
+/**
+ * The notice an account shows beside its limits. A failed read has none: the account reports no
+ * limits instead of repeating the provider's own error.
+ * @public
+ */
+export function accountNotice(
+  limits: ServerProviderUsageLimits,
+  resolve: M = mSource,
+): string | null {
+  return isFailedUsageRead(limits) ? null : limitsNotice(limits, resolve);
+}
+
 /** @public */
 export function collectLimitNotices(
   presentations: LimitPresentations,
@@ -83,8 +95,6 @@ export function collectLimitNotices(
   const label = (environmentLabel: string, subject: string) =>
     presentations.size > 1 ? `${environmentLabel} · ${subject}` : subject;
   const notices = new Set<string>();
-  // A failed hub read needs no notice when another report already shows the account's row.
-  const failedAccounts = unshownFailedHubAccounts(presentations);
   for (const presentation of presentations.values()) {
     const environmentLabel = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
@@ -96,6 +106,8 @@ export function collectLimitNotices(
       ) {
         continue;
       }
+      // A failed read is not a notice: the account simply has no limits to show.
+      if (limits && isFailedUsageRead(limits)) continue;
       const notice = limits ? limitsNotice(limits, resolve) : null;
       const name = provider.displayName?.trim() || String(provider.driver);
       if (notice) notices.add(`${label(environmentLabel, name)}: ${notice}`);
@@ -116,12 +128,6 @@ export function collectLimitNotices(
         notices.add(
           resolve(msg`${{ source: label(environmentLabel, source.label) }}: No accounts reported.`),
         );
-      }
-      for (const account of source.accounts) {
-        const name = failedAccounts.get(account);
-        if (name === undefined) continue;
-        const notice = limitsNotice(account.usageLimits, resolve);
-        notices.add(`${label(environmentLabel, source.label)} · ${name}: ${notice}`);
       }
     }
   }
