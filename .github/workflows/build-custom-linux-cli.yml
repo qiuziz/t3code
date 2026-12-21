@@ -12,21 +12,32 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    # Keep identical to build-custom-desktop.yml: every commit that publishes a desktop
+    # release must publish its Linux archive too, or Linux hosts resolve the new release
+    # and fail their update at the checksum lookup (no t3-*-linux-x64.tar.gz entry).
+    # scripts/release-source-guard.test.ts enforces the match.
     paths:
+      - ".github/workflows/build-custom-desktop.yml"
       - ".github/workflows/build-custom-linux-cli.yml"
+      - "apps/desktop/**"
       - "apps/server/**"
       - "apps/web/**"
       - "packages/**"
+      - "native/**"
+      - "scripts/adhoc-sign-after-pack.cjs"
       - "scripts/build-cli-archive.ts"
+      - "scripts/build-desktop-artifact.ts"
+      - "scripts/prepare-server-compile-cache.cjs"
       - "scripts/smoke-cli-archive.ts"
       - "scripts/update-release-package-versions.ts"
       - "scripts/lib/**"
-      - "native/resource-monitor/**"
       - "package.json"
       - "pnpm-lock.yaml"
 
 permissions:
   contents: write
+  # Dispatch the desktop build when a Linux-only dispatch leaves the release one platform short.
+  actions: write
 
 concurrency:
   # Shared with build-custom-desktop.yml so the two release workflows never run at
@@ -254,3 +265,14 @@ jobs:
               --notes "Fork headless CLI archive (linux-x64)."
           fi
           echo "CLI archive: https://github.com/qiuziz/t3code/releases/download/$tag/t3-${version}-linux-x64.tar.gz"
+          # Every release must carry the macOS archive too, so a Linux-only dispatch (a
+          # manual repair) still ends with both platforms on the release. Ask for the desktop
+          # build unless one is already pending for this commit.
+          desktop_archive="t3-${version}-darwin-arm64.tar.gz"
+          if ! gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx "$desktop_archive"; then
+            pending="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-custom-desktop.yml --commit "$GITHUB_SHA" --json status --jq '[.[] | select(.status != "completed")] | length')"
+            if [[ "$pending" == "0" ]]; then
+              echo "macOS archive missing on ${tag}; dispatching build-custom-desktop.yml."
+              gh workflow run build-custom-desktop.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+            fi
+          fi

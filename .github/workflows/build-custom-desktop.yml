@@ -9,18 +9,24 @@ name: Build custom desktop
 on:
   push:
     branches: [main]
+    # Keep identical to build-custom-linux-cli.yml: both archive platforms must be
+    # published for the same commit, or Linux hosts resolve the new release and fail
+    # at the checksum lookup. scripts/release-source-guard.test.ts enforces the match.
     paths:
       - ".github/workflows/build-custom-desktop.yml"
+      - ".github/workflows/build-custom-linux-cli.yml"
       - "apps/desktop/**"
       - "apps/server/**"
       - "apps/web/**"
       - "packages/**"
       - "native/**"
-      - "scripts/build-desktop-artifact.ts"
-      - "scripts/update-release-package-versions.ts"
-      - "scripts/lib/tagged-source-version.ts"
       - "scripts/adhoc-sign-after-pack.cjs"
+      - "scripts/build-cli-archive.ts"
+      - "scripts/build-desktop-artifact.ts"
       - "scripts/prepare-server-compile-cache.cjs"
+      - "scripts/smoke-cli-archive.ts"
+      - "scripts/update-release-package-versions.ts"
+      - "scripts/lib/**"
       - "package.json"
       - "pnpm-lock.yaml"
   workflow_dispatch:
@@ -32,6 +38,8 @@ on:
 
 permissions:
   contents: write
+  # Dispatch the Linux CLI build when a desktop-only dispatch leaves the release one platform short.
+  actions: write
 
 # Serialize builds instead of replacing them. A hosted macOS runner often takes >10m to
 # assign, and cancel-in-progress also cancelled runs that were still pending, leaving
@@ -532,6 +540,18 @@ jobs:
           # The desktop release is the only one carrying latest-mac.yml, so it must stay
           # "latest" even when a Linux-only release for this commit exists.
           gh release edit "$tag" --latest
+          # A release must carry the Linux CLI archive too: a Linux host resolves the newest
+          # release and fails its update when SHA256SUMS lacks its archive. A manual dispatch
+          # or a retried run can publish without the Linux workflow having run for this
+          # commit, so ask for it unless a Linux build is already pending for the commit.
+          linux_archive="t3-${version}-linux-x64.tar.gz"
+          if ! gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx "$linux_archive"; then
+            pending="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-custom-linux-cli.yml --commit "$GITHUB_SHA" --json status --jq '[.[] | select(.status != "completed")] | length')"
+            if [[ "$pending" == "0" ]]; then
+              echo "Linux CLI archive missing on ${tag}; dispatching build-custom-linux-cli.yml."
+              gh workflow run build-custom-linux-cli.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+            fi
+          fi
 
       - name: Clean up macOS signing keychain
         if: always()

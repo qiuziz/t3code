@@ -3,7 +3,7 @@ name: Sync upstream
 # Tracks upstream *stable* releases only (non-prerelease tags such as v0.1.11).
 # Nightly builds move several times a day; syncing them churns the fork and multiplies conflicts.
 #
-# Flow: no conflict -> pull request -> merge -> dispatch the desktop build.
+# Flow: no conflict -> pull request -> merge -> dispatch both custom release builds.
 #       conflict    -> open an "upstream-conflict" issue; the T3 webhook turns it into a thread.
 
 on:
@@ -131,7 +131,9 @@ jobs:
             --title "chore(sync): upstream ${TARGET}" --body "$body" >/dev/null
           gh pr merge --repo "${{ github.repository }}" --merge --delete-branch "$BRANCH"
 
-      # A push made with GITHUB_TOKEN does not start other workflows, so ask for the build explicitly.
+      # A push made with GITHUB_TOKEN does not start other workflows, so ask for the build
+      # explicitly. Both release workflows must run for the merged commit: the release has to
+      # carry the macOS and Linux CLI archives, or Linux hosts fail their update on it.
       - name: Trigger custom desktop build
         if: steps.merge.outputs.conflict == 'false'
         env:
@@ -139,6 +141,12 @@ jobs:
         # --repo is required: with an `upstream` remote present, gh otherwise resolves the
         # workflow against pingdotgg/t3code and fails with "workflow not found".
         run: gh workflow run build-custom-desktop.yml --repo "${{ github.repository }}" --ref main
+
+      - name: Trigger custom Linux CLI build
+        if: steps.merge.outputs.conflict == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-custom-linux-cli.yml --repo "${{ github.repository }}" --ref main
 
       - name: Open a conflict issue
         if: steps.merge.outputs.conflict == 'true'
