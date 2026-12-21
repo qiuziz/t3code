@@ -37,7 +37,10 @@ import type { AntigravityInstallationError } from "./AntigravityInstallation.ts"
 /** The first release with `agy usage`. */
 const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 
-const PROBE_TIMEOUT_MS = 30_000;
+const PROBE_TIMEOUT_MS = 60_000;
+// A timeout interrupts the child with SIGTERM and waits for it to exit. A CLI blocked on a
+// proxy connection can ignore that, so force a kill instead of holding the read open.
+const PROBE_FORCE_KILL_AFTER = "1 second";
 
 const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to see limits.`;
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
@@ -304,6 +307,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         extendEnv: false,
         shell: resolved.shell,
         stdin: "ignore",
+        forceKillAfter: PROBE_FORCE_KILL_AFTER,
       }),
     );
     const [stdout, stderr, exitCode] = yield* Effect.all(

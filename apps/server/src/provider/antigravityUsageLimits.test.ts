@@ -8,6 +8,7 @@ import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -128,6 +129,7 @@ function makeMockHandle(input: {
 /** A probe whose CLI runs are counted, so the read interval stays observable. */
 const probeWithMock = Effect.fn("probeWithMock")(function* (input: {
   readonly handle: (spawnCount: number) => ChildProcessSpawner.ChildProcessHandle;
+  readonly onSpawn?: (command: ChildProcess.Command) => void;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -142,6 +144,7 @@ const probeWithMock = Effect.fn("probeWithMock")(function* (input: {
   const spawner = ChildProcessSpawner.make((command) => {
     if (command._tag !== "StandardCommand") return Effect.die("Expected StandardCommand");
     spawns += 1;
+    input.onSpawn?.(command);
     return Effect.succeed(input.handle(spawns));
   });
   const usage = yield* makeAntigravityUsageProbe({
@@ -470,6 +473,29 @@ describe("Antigravity usage read guards", () => {
         yield* TestClock.adjust("6 minutes");
         yield* usage.probe;
         expect(spawnCount()).toBe(2);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("spawns agy with a force kill so a stalled read cannot hold the probe open", () =>
+      Effect.gen(function* () {
+        // A CLI blocked on a dead proxy connection can ignore SIGTERM. Without forceKillAfter the
+        // timeout would wait for it forever and leave the process running, as happened on this
+        // host: one agy `usage --json` stayed up for over an hour after its probe timed out.
+        let spawnCommand: ChildProcess.Command | undefined;
+        const { usage } = yield* probeWithMock({
+          handle: () => makeMockHandle({ stdout: JSON.stringify(USAGE_OUTPUT) }),
+          onSpawn: (command) => {
+            spawnCommand = command;
+          },
+        });
+
+        yield* usage.probe;
+        const command = spawnCommand;
+        expect(command && ChildProcess.isStandardCommand(command)).toBe(true);
+        const options =
+          command && ChildProcess.isStandardCommand(command) ? command.options : undefined;
+        expect(options?.forceKillAfter).toBe("1 second");
+        expect(options?.stdin).toBe("ignore");
       }).pipe(Effect.scoped),
     );
   });
