@@ -1860,14 +1860,14 @@ function codexThreadRuntimeParams(input: {
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
           },
           // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
-          // keeps polling it. A second, direct-only registration makes it a plain tool call.
+          // keeps polling it. A second direct registration keeps all T3 tools available as
+          // plain tool calls when Code Mode is unavailable or has not refreshed yet.
           [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
             ...t3Server,
-            http_headers: {
-              ...t3Server.http_headers,
-              [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
-            },
-            enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+            // Keep every T3 tool available as a normal Codex tool. The primary
+            // registration hides only the two tools that must not run from Code
+            // Mode, while this registration remains available to the model even
+            // when Code Mode is unavailable or not refreshed for a new thread.
             omit_tools_from: ["code_mode", "deferred"],
           },
         };
