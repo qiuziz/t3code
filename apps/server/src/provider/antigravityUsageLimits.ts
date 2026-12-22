@@ -186,8 +186,8 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   });
   let lastRead:
     | {
-        token: string;
-        fingerprint: string;
+        token: string | undefined;
+        fingerprint: string | undefined;
         email: string | undefined;
       }
     | undefined;
@@ -336,9 +336,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         lastCliRunAtMs = requestedAt;
         lastAttemptAtMs = 0;
         signedOutHold = false;
-        if (token !== undefined && stored !== undefined) {
-          lastRead = { token, fingerprint: stored.fingerprint, email: stored.email };
-        }
         // The JSON omits identity; prefer this invocation's auth log over a token file without an email.
         const log = yield* collectUint8StreamText({
           stream: fs.stream(logFile, { bytesToRead: 256 * 1024 }),
@@ -347,6 +344,9 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           log?.text.match(
             /server_oauth\.go:\d+\] applyAuthResult: email=([^,\s@]+@[^\s@]+), authMethod=/u,
           )?.[1] ?? stored?.email;
+        // Personal sign-ins can live in the Keychain with no token file: remember the CLI's own
+        // account so the next health check does not read the missing token as an account change.
+        lastRead = { token, fingerprint: stored?.fingerprint, email };
         return email === undefined ? limits : { ...limits, cliEmail: email };
       }
       // The CLI ran but returned nothing usable: back off and keep the last known limits.

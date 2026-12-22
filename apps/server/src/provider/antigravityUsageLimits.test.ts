@@ -257,6 +257,30 @@ describe("Antigravity usage limits", () => {
       }).pipe(Effect.scoped),
     );
 
+    it.effect("remembers the CLI's own account from its log when no token file exists", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const usage = yield* probeWith({
+          signedIn: false,
+          script: [
+            `[ "$1" = "--log-file" ] && [ "$3 $4" = "usage --json" ] || exit 9`,
+            `printf '%s\\n' 'server_oauth.go:42] applyAuthResult: email=person@x.com, authMethod=consumer' > "$2"`,
+            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          ].join("\n"),
+        });
+        expect(yield* usage.accountEmail).toBeUndefined();
+        const limits = yield* usage.probe;
+        expect(limits).toMatchObject({ cliEmail: "person@x.com" });
+        // A health check after the read must not read the missing token file as an account change.
+        expect(yield* usage.accountEmail).toBe("person@x.com");
+        const cached = yield* usage.probe;
+        expect(cached.unavailable).toBeUndefined();
+        expect(yield* usage.accountEmail).toBe("person@x.com");
+        yield* usage.clear;
+        expect(yield* usage.accountEmail).toBeUndefined();
+      }).pipe(Effect.scoped),
+    );
+
     it.effect("groups Gemini 5-hour and weekly ahead of Claude and GPT windows", () =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;
