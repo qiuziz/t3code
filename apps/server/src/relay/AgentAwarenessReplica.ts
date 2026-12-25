@@ -1,16 +1,22 @@
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 
-type ProjectedState = Pick<RelayAgentActivityState, "phase" | "updatedAt">;
-
 export interface ActivityReplicaFrame {
   readonly v: 1;
   readonly generation: string;
   readonly sequence: number;
   readonly environmentId: string;
   readonly threadId: string;
-  readonly phase: ProjectedState["phase"] | null;
+  readonly phase: RelayAgentActivityState["phase"] | null;
   readonly updatedAt: string | null;
+  /**
+   * The complete official activity state, forwarded verbatim so the private Harmony
+   * relay can render any field (titles, headline, detail, model, deep link, and
+   * fields added later) without another Desktop change. Null when the state ended.
+   */
+  readonly state: RelayAgentActivityState | null;
+  /** Upstream project id when the publisher knows it. */
+  readonly projectId?: string | null;
 }
 
 export type ActivityReplicaSink = (
@@ -80,7 +86,8 @@ export function makeActivityReplica(
       readonly ok: boolean;
       readonly environmentId: string;
       readonly threadId: string;
-      readonly state: ProjectedState | null;
+      readonly state: RelayAgentActivityState | null;
+      readonly projectId?: string | null;
     }): void {
       if (closed || !input.ok) return;
       if (queue.length >= capacity) invalidate();
@@ -92,6 +99,8 @@ export function makeActivityReplica(
         threadId: input.threadId,
         phase: input.state?.phase ?? null,
         updatedAt: input.state?.updatedAt ?? null,
+        state: input.state === null ? null : { ...input.state },
+        ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
       });
       draining ??= Promise.resolve().then(drain);
     },

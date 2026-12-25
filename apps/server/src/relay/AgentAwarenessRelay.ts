@@ -718,6 +718,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
         environmentId,
         threadId,
         state: input.state,
+        projectId: input.projectId,
       });
       yield* Effect.logInfo("agent activity publish completed", {
         environmentId,

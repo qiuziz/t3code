@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { makeActivityReplica, type ActivityReplicaFrame } from "./AgentAwarenessReplica.ts";
 
 const published = {
@@ -6,15 +7,22 @@ const published = {
   environmentId: "env",
   threadId: "thread",
   state: {
+    environmentId: EnvironmentId.make("env"),
+    threadId: ThreadId.make("thread"),
+    projectTitle: "private project",
     phase: "running" as const,
     updatedAt: "2026-12-10T10:00:00.000Z",
     threadTitle: "private title",
+    headline: "Working",
     detail: "private detail",
+    modelTitle: "model",
+    deepLink: "/threads/env/thread",
   },
+  projectId: "project",
 };
 
 describe("activity replica", () => {
-  it("uses only accepted official events, preserves phase order and omits content", async () => {
+  it("uses only accepted official events, preserves phase order and forwards the full state", async () => {
     const received: ActivityReplicaFrame[] = [];
     const queue = makeActivityReplica(async (frame) => void received.push(frame), "test");
     queue.acceptOfficialPublish({ ...published, ok: false });
@@ -35,6 +43,8 @@ describe("activity replica", () => {
         threadId: "thread",
         phase: "running",
         updatedAt: published.state.updatedAt,
+        state: published.state,
+        projectId: "project",
       },
       {
         v: 1,
@@ -44,6 +54,8 @@ describe("activity replica", () => {
         threadId: "thread",
         phase: "waiting_for_input",
         updatedAt: published.state.updatedAt,
+        state: { ...published.state, phase: "waiting_for_input" },
+        projectId: "project",
       },
       {
         v: 1,
@@ -53,6 +65,8 @@ describe("activity replica", () => {
         threadId: "thread",
         phase: null,
         updatedAt: null,
+        state: null,
+        projectId: "project",
       },
     ]);
     queue.close();

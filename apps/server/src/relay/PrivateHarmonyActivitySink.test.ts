@@ -1,3 +1,4 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { ActivityReplicaFrame } from "./AgentAwarenessReplica.ts";
 import { makePrivateHarmonyActivitySink } from "./PrivateHarmonyActivitySink.ts";
@@ -15,20 +16,32 @@ const frame: ActivityReplicaFrame = {
 const config = { origin: "https://owner-relay.test", environmentId: "env", sourceKey: key };
 
 describe("private Harmony Desktop source sender", () => {
-  it("authenticates exact safe bytes with a dedicated key and never forwards metadata", async () => {
+  it("authenticates exact bytes with a dedicated key and forwards every frame field", async () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockResolvedValue(Response.json({ accepted: true }));
     const send = makePrivateHarmonyActivitySink({ ...config, fetch, now: () => 1796947200000 });
     const signal = new AbortController().signal;
-    await send(
-      { ...frame, title: "private", userToken: "do not pass" } as ActivityReplicaFrame,
-      signal,
-    );
+    const full = {
+      ...frame,
+      state: {
+        environmentId: EnvironmentId.make("env"),
+        threadId: ThreadId.make("mcp:thread"),
+        projectTitle: "Brain",
+        threadTitle: "Review loop",
+        phase: "completed",
+        headline: "Done",
+        modelTitle: "Opus",
+        updatedAt: frame.updatedAt,
+        deepLink: "/threads/env/mcp:thread",
+      },
+      projectId: "project",
+    } as ActivityReplicaFrame;
+    await send(full, signal);
     const [url, init] = fetch.mock.calls[0]!;
     expect(url).toBe("https://owner-relay.test/v1/pilot/activity");
     expect(init).toMatchObject({ method: "POST", signal, redirect: "error", credentials: "omit" });
-    expect(JSON.parse(String(init?.body))).toEqual(frame);
+    expect(JSON.parse(String(init?.body))).toEqual(full);
     const headers = new Headers(init?.headers);
     expect([...headers.keys()].sort()).toEqual([
       "content-type",

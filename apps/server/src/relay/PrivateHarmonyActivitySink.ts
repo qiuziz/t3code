@@ -4,6 +4,8 @@ import { privateHarmonyMac } from "./PrivateHarmonyMac.ts";
 const signatureDomain = "T3 private Harmony accepted activity v1\n";
 const activityPath = "/v1/pilot/activity";
 const responseLimit = 256;
+// Matches the private Harmony relay activity body limit.
+const activityBodyLimit = 16384;
 
 async function assertReceipt(response: Response): Promise<void> {
   if (response.status !== 200 || !response.body) {
@@ -69,17 +71,22 @@ export function makePrivateHarmonyActivitySink(input: {
     if (frame.environmentId !== env || signal.aborted) {
       throw new Error("private_harmony_scope_rejected");
     }
-    const body = JSON.stringify({
-      v: frame.v,
-      generation: frame.generation,
-      sequence: frame.sequence,
-      environmentId: frame.environmentId,
-      threadId: frame.threadId,
-      phase: frame.phase,
-      updatedAt: frame.updatedAt,
-    });
+    // Pass every frame field through; the relay admits and stores unknown fields.
+    let body = JSON.stringify(frame);
+    if (Buffer.byteLength(body) > activityBodyLimit) {
+      // Oversized content must not cost the alert: fall back to the legacy envelope.
+      body = JSON.stringify({
+        v: frame.v,
+        generation: frame.generation,
+        sequence: frame.sequence,
+        environmentId: frame.environmentId,
+        threadId: frame.threadId,
+        phase: frame.phase,
+        updatedAt: frame.updatedAt,
+      });
+    }
     const time = String(now());
-    if (!/^[0-9]{13}$/.test(time) || Buffer.byteLength(body) > 4096) {
+    if (!/^[0-9]{13}$/.test(time) || Buffer.byteLength(body) > activityBodyLimit) {
       throw new Error("private_harmony_event_rejected");
     }
     const mac = privateHarmonyMac(key, signatureDomain, time, body);
