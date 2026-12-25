@@ -12,6 +12,7 @@ const frame: ActivityReplicaFrame = {
   threadId: "mcp:thread",
   phase: "completed",
   updatedAt: "2026-12-11T00:00:00.000Z",
+  state: null,
 };
 const config = { origin: "https://owner-relay.test", environmentId: "env", sourceKey: key };
 
