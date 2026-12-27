@@ -2,21 +2,20 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
-  ANTIGRAVITY_DEFAULT_MODEL,
   EnvironmentId,
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   RunAttemptId,
   RunId,
   ThreadId,
-  type AntigravitySettings,
-  type ProviderInstallState,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInstallState } from "@t3tools/contracts/providerSetup";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { AntigravitySettings } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -26,6 +25,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -140,8 +140,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     readonly defaultChatModel?: string;
     /** Whether the user allows usage reads. Absent leaves the driver default. */
     readonly usageAccess?: Effect.Effect<boolean>;
-    /** Write a Google token so `agy usage` would run if the driver probed. */
-    readonly signedIn?: boolean;
     /** Version reported by the acquired executable for usage-probe tests. */
     readonly usageVersion?: string;
     /** stdout for `agy usage --json`; omitted, the stub rejects the subcommand. */
@@ -189,7 +187,13 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         "#!/bin/sh",
         usageStdout === undefined
           ? `if [ "$3" = "usage" ]; then echo 'Error: unexpected argument "usage".' >&2; exit 1; fi`
-          : `if [ "$3" = "usage" ]; then printf '%s\\n' ${shellQuote(usageStdout)}; exit 0; fi`,
+          : [
+              'if [ "$3" = "usage" ]; then',
+              '  echo "applyAuthResult: email=person@example.com, authMethod=consumer" > "$2"',
+              `  printf '%s\\n' ${shellQuote(usageStdout)}`,
+              "  exit 0",
+              "fi",
+            ].join("\n"),
         ...(options.loginRequired
           ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
           : []),
@@ -222,9 +226,11 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const controls: {
     selected: AntigravityInstallation.AntigravityExecutable;
     failResolution: boolean;
+    spawnErrorCode: string | undefined;
   } = {
     selected: first,
     failResolution: false,
+    spawnErrorCode: undefined,
   };
   if (options.usageVersion !== undefined) {
     controls.selected = { ...controls.selected, version: options.usageVersion };
@@ -297,6 +303,16 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     Effect.gen(function* () {
       if (command._tag !== "StandardCommand")
         return yield* Effect.die("Unexpected process pipeline.");
+      if (controls.spawnErrorCode !== undefined) {
+        return yield* PlatformError.systemError({
+          _tag: "Unknown",
+          module: "ChildProcess",
+          method: "spawn",
+          cause: Object.assign(new Error(`spawn node ${controls.spawnErrorCode}`), {
+            code: controls.spawnErrorCode,
+          }),
+        });
+      }
       const handle = yield* spawner.spawn(command);
       const environment = command.options.env ?? {};
       const env = (name: string) => {
@@ -320,18 +336,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       return handle;
     }),
   );
-  if (options.signedIn) {
-    const tokenPath = path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token");
-    yield* fs.makeDirectory(path.dirname(tokenPath), { recursive: true });
-    yield* fs.writeFileString(
-      tokenPath,
-      JSON.stringify({
-        token: { access_token: "fixture-token", refresh_token: "fixture-refresh" },
-        auth_method: "oauth-personal",
-        id_token_email: "person@example.com",
-      }),
-    );
-  }
   const instance = yield* AntigravityDriver.create({
     instanceId,
     displayName: "Google test account",
@@ -705,6 +709,32 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           T3_ACP_MCP_ENTRYPOINT: "/ambient/entrypoint.mjs",
         });
         yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "says system resources are unavailable when the OS refuses to launch the browser helper",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        h.controls.spawnErrorCode = "EAGAIN";
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        const error = yield* h.instance.orchestrationAdapter
+          .openSession({
+            threadId: ThreadId.make("thread-antigravity-no-resources"),
+            providerSessionId: ProviderSessionId.make("provider-session-antigravity-no-resources"),
+            modelSelection,
+            runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: h.profileDirectory,
+            }),
+          })
+          .pipe(Effect.scoped, Effect.flip);
+        expect(knownProviderFailureMessage(error)).toBe(
+          "Antigravity's helper process could not start because system resources are temporarily unavailable. Try again shortly.",
+        );
+        expect(Cause.pretty(Cause.fail(error))).toContain("spawn node EAGAIN");
       }),
   );
 
@@ -1492,7 +1522,6 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
     Effect.gen(function* () {
       const h = yield* makeHarness({
         usageAccess: Effect.succeed(false),
-        signedIn: true,
         usageVersion: "1.5.22",
       });
       const snapshot = yield* usageLimitsMatching(h);
@@ -1508,7 +1537,6 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       const h = yield* makeHarness({
         config: { authMethod: "gemini-api-key", apiKey: "test-key" },
         usageAccess: Effect.succeed(false),
-        signedIn: true,
         usageVersion: "1.5.22",
       });
       const snapshot = yield* usageLimitsMatching(h);
@@ -1525,7 +1553,6 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       let allowed = true;
       const h = yield* makeHarness({
         usageAccess: Effect.sync(() => allowed),
-        signedIn: true,
         usageVersion: "1.5.22",
         usageStdout: JSON.stringify({
           status: "SUCCESS",

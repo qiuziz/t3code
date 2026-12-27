@@ -1,17 +1,17 @@
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
-import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
-  isManagedDriverAllowed,
-  isProviderDriverKind,
-  resolveReportedProviderEnabled,
-  type ModelCapabilities,
-  type ModelSelection,
-  type ProjectId,
-  type ProviderIconBrand,
-  type ProviderOptionSelection,
-  type RuntimeMode,
-  type ServerConfig,
-} from "@t3tools/contracts";
+  normalizeProviderAccentColor,
+  resolveProviderInstanceDisplayName,
+  shouldShowInstanceBadge,
+} from "@t3tools/client-runtime/state/provider-instance-display";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { isManagedDriverAllowed } from "@t3tools/contracts/managedPolicy";
+import type { ModelCapabilities, ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ProviderIconBrand, ServerConfig } from "@t3tools/contracts/server";
+import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 
 export type ModelOption = {
@@ -20,10 +20,14 @@ export type ModelOption = {
   readonly shortName: string;
   readonly providerKey: string;
   readonly providerLabel: string;
+  readonly providerIconUrl: string | null;
   readonly driver: string;
   readonly iconBrand?: ProviderIconBrand | undefined;
+  readonly accentColor?: string | undefined;
+  readonly showBadge: boolean;
   readonly isDefault: boolean;
   readonly isLegacy: boolean;
+  readonly notice?: string;
   readonly supportsAudioInput?: boolean;
   readonly capabilities: ModelCapabilities | null;
   readonly supportedRuntimeModes: ReadonlyArray<RuntimeMode> | undefined;
@@ -33,12 +37,32 @@ export type ModelOption = {
 export type ProviderGroup = {
   readonly providerKey: string;
   readonly providerLabel: string;
+  readonly providerIconUrl: string | null;
   readonly driver: string;
   readonly iconBrand?: ProviderIconBrand | undefined;
+  readonly accentColor?: string | undefined;
+  readonly showBadge: boolean;
   readonly models: ReadonlyArray<ModelOption>;
 };
 
 type Provider = ServerConfig["providers"][number];
+
+export function normalizeServerProviders(config: ServerConfig | null | undefined) {
+  return (config?.providers ?? []).map((candidate) => {
+    const rawConfig = config?.settings?.providerInstances?.[candidate.instanceId]?.config;
+    const instanceConfig =
+      rawConfig !== null && typeof rawConfig === "object"
+        ? (rawConfig as Readonly<Record<string, unknown>>)
+        : null;
+    const agentId = instanceConfig?.source === "local" ? undefined : instanceConfig?.agentId;
+    return {
+      ...candidate,
+      driverKind: candidate.driver,
+      accentColor: normalizeProviderAccentColor(candidate.accentColor),
+      acpRegistryAgentId: typeof agentId === "string" ? agentId.trim() || undefined : undefined,
+    };
+  });
+}
 
 /** A saved selection can name a model by an alias, such as Antigravity's default. */
 function findSelectedModel(provider: Provider | undefined, model: string) {
@@ -86,7 +110,7 @@ export function buildModelOptions(
     byArguments = new Map();
     modelOptionsCache.set(config, byArguments);
   }
-  const key = JSON.stringify([current?.instanceId ?? null, current?.model ?? null, projectId]);
+  const key = JSON.stringify([hiddenSelection(config, current), projectId]);
   let options = byArguments.get(key);
   if (!options) {
     options = computeModelOptions(config, current, projectId);
@@ -99,6 +123,21 @@ export function buildModelOptions(
 // the picker each rebuild options on every render for every model offered, hundreds with some
 // providers.
 const modelOptionsCache = new WeakMap<ServerConfig, Map<string, ReadonlyArray<ModelOption>>>();
+
+/** The selection changes the list only when it keeps a hidden model listed. */
+function hiddenSelection(config: ServerConfig, current: ModelSelection | null) {
+  const hidden = current
+    ? config.settings?.providerModelPreferences?.[current.instanceId]?.hiddenModels
+    : undefined;
+  if (!current || !hidden?.length) return null;
+  const provider = config.providers.find(
+    (candidate) => candidate.instanceId === current.instanceId,
+  );
+  const model = findSelectedModel(provider, current.model);
+  return model && !model.isCustom && hidden.includes(model.slug)
+    ? [current.instanceId, model.slug]
+    : null;
+}
 
 function computeModelOptions(
   config: ServerConfig | null,
@@ -116,13 +155,10 @@ function computeModelOptions(
     provider.auth.status !== "unauthenticated" &&
     !(provider.driver === "antigravity" && provider.availability === "unavailable");
 
-  for (const provider of config?.providers ?? []) {
-    if (!usable(provider)) continue;
-    const providerLabel = resolveProviderInstanceDisplayName({
-      instanceId: provider.instanceId,
-      driver: provider.driver,
-      displayName: provider.displayName,
-    });
+  const providers = normalizeServerProviders(config).filter(usable);
+  for (const provider of providers) {
+    const showBadge = shouldShowInstanceBadge(provider, providers);
+    const providerLabel = resolveProviderInstanceDisplayName(provider);
     const preferences = config?.settings?.providerModelPreferences?.[provider.instanceId];
     const hidden = new Set(preferences?.hiddenModels ?? []);
     const order = new Map((preferences?.modelOrder ?? []).map((slug, index) => [slug, index]));
@@ -148,10 +184,14 @@ function computeModelOptions(
           ) ?? model.name,
         providerKey: provider.instanceId,
         providerLabel,
+        providerIconUrl: provider.iconUrl ?? null,
         driver: provider.driver,
+        accentColor: provider.accentColor,
+        showBadge,
         ...(provider.iconBrand ? { iconBrand: provider.iconBrand } : {}),
         isDefault: model.isDefault === true,
         isLegacy: model.isLegacy === true,
+        ...(model.notice ? { notice: model.notice } : {}),
         supportsAudioInput: model.supportsAudioInput === true,
         capabilities: model.capabilities,
         supportedRuntimeModes: provider.supportedRuntimeModes,
@@ -171,7 +211,10 @@ export function groupByProvider(options: ReadonlyArray<ModelOption>): ReadonlyAr
       groups.set(option.providerKey, {
         providerKey: option.providerKey,
         providerLabel: option.providerLabel,
+        providerIconUrl: option.providerIconUrl,
         driver: option.driver,
+        accentColor: option.accentColor,
+        showBadge: option.showBadge,
         ...(option.iconBrand ? { iconBrand: option.iconBrand } : {}),
         models: [option],
       });

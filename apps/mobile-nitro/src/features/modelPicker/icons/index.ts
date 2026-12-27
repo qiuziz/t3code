@@ -11,6 +11,8 @@ import cursorLight from "./cursor-light.svg";
 import cursorDark from "./cursor-dark.svg";
 import fxLight from "./fx-light.svg";
 import fxDark from "./fx-dark.svg";
+import githubCopilotLight from "./githubCopilot-light.svg";
+import githubCopilotDark from "./githubCopilot-dark.svg";
 import grokLight from "./grok-light.svg";
 import grokDark from "./grok-dark.svg";
 import kiroLight from "./kiro-light.svg";
@@ -26,6 +28,7 @@ import piDark from "./pi-dark.svg";
 import antigravity from "./antigravity.png";
 import codebuddyBrandIcon from "./provider-brand-codebuddy.png";
 import doubaoBrandIcon from "./provider-brand-doubao.png";
+import geminiBrandIcon from "./provider-brand-gemini.png";
 import grokBotBrandIcon from "./provider-brand-grok-bot.png";
 
 export const providerIcons: Record<string, { light: ImageLoader; dark: ImageLoader }> = {
@@ -34,6 +37,7 @@ export const providerIcons: Record<string, { light: ImageLoader; dark: ImageLoad
   codex: { light: codexLight, dark: codexDark },
   cursor: { light: cursorLight, dark: cursorDark },
   fx: { light: fxLight, dark: fxDark },
+  githubCopilot: { light: githubCopilotLight, dark: githubCopilotDark },
   grok: { light: grokLight, dark: grokDark },
   kiro: { light: kiroLight, dark: kiroDark },
   muse: { light: museLight, dark: museDark },
@@ -46,5 +50,6 @@ export const providerIcons: Record<string, { light: ImageLoader; dark: ImageLoad
 export const providerIconBrands: Record<string, ImageLoader> = {
   codebuddy: codebuddyBrandIcon,
   doubao: doubaoBrandIcon,
+  gemini: geminiBrandIcon,
   grokBot: grokBotBrandIcon,
 };

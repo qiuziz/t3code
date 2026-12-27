@@ -1,15 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  AntigravitySettings,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderSetupError,
-  type RuntimeMode,
-  type ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { AntigravitySettings } from "@t3tools/contracts/settings";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -27,8 +25,8 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { UserRequestedRefresh } from "@t3tools/provider-core/server/snapshot";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import type { ServerProvider } from "@t3tools/contracts";
 import {
   buildAntigravityModelsFromSession,
   makeAntigravityProvider,
@@ -153,16 +151,12 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
   options: {
     readonly auth?: { readonly type: string; readonly label: string };
     readonly enabled?: boolean;
-    readonly safe?: boolean;
     readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
-    readonly clearUsageHold?: Effect.Effect<void>;
+    readonly clearUsageHold?: Effect.Effect<boolean>;
     readonly readAccountEmail?: Effect.Effect<string | undefined>;
     readonly usageAccess?: Effect.Effect<boolean>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
-    readonly accountIdentity?: {
-      readonly expectedEmail: Effect.Effect<string | undefined>;
-      readonly observedEmail: Effect.Effect<string | undefined>;
-    };
+    readonly readSessionEmail?: Effect.Effect<string | undefined>;
   } = {},
 ) {
   const savedRuntimeModes = yield* Ref.make<ReadonlyArray<ReadonlyArray<RuntimeMode>>>([]);
@@ -172,7 +166,6 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
   const probe = yield* Ref.make<Effect.Effect<EffectAcpSchema.InitializeResponse, ProbeError>>(
     Deferred.await(initialProbe),
   );
-  const safety = yield* Ref.make<Effect.Effect<boolean>>(Effect.succeed(options.safe ?? true));
   const provider = yield* makeAntigravityProvider(
     decodeSettings({ enabled: options.enabled ?? true, customModels: ["do-not-seed-me"] }),
     {
@@ -185,16 +178,13 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
-      ...(options.accountIdentity ? { accountIdentity: options.accountIdentity } : {}),
+      ...(options.readSessionEmail ? { readSessionEmail: options.readSessionEmail } : {}),
       rememberRuntimeModes: (modes) => Ref.update(savedRuntimeModes, (saved) => [...saved, modes]),
       probe: Ref.update(probeCalls, (count) => count + 1).pipe(
         Effect.andThen(Ref.get(probe)),
         Effect.flatten,
       ),
-      supportsTextGeneration: Ref.update(safetyCalls, (count) => count + 1).pipe(
-        Effect.andThen(Ref.get(safety)),
-        Effect.flatten,
-      ),
+      supportsTextGeneration: Ref.update(safetyCalls, (count) => count + 1).pipe(Effect.as(true)),
     },
   );
   const initialUpdate = yield* Stream.toPull(
@@ -215,10 +205,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     provider,
     probe,
     probeCalls,
-    safety,
     safetyCalls,
-    initialProbe,
-    initialUpdate,
     initialize,
     nextPublish,
     savedRuntimeModes,
@@ -435,35 +422,56 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
-  it.effect("flags a session that signed in as another account", () =>
+  it.effect("withholds limits if the CLI and ACP session use different accounts", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
-        accountIdentity: {
-          expectedEmail: Effect.succeed("profile@example.com"),
-          observedEmail: Effect.succeed("other@example.com"),
-        },
+        readSessionEmail: Effect.succeed("session@example.com"),
+        probeUsage: Effect.succeed({
+          cliEmail: "other@example.com",
+          checkedAt: "2026-10-09T12:00:00.000Z",
+          windows: [{ id: "5h", kind: "session", label: "Session", usedPercent: 70 }],
+        } as const),
       });
       yield* harness.initialize;
-      yield* harness.provider.onSessionStarted(started);
-      const snapshot = yield* harness.provider.snapshot.getSnapshot;
-      expect(snapshot.status).toBe("warning");
-      expect(snapshot.message).toContain("different Google account");
+      const mismatch = yield* harness.nextPublish(
+        (s) => s.usageLimits?.unavailable?.reason === "unsupported",
+      );
+      yield* harness.provider.onSessionStarted(started, "/workspace");
+      const snapshot = yield* mismatch;
+      expect(snapshot?.auth.email).toBe("session@example.com");
+      expect(snapshot?.usageLimits?.windows).toEqual([]);
+      expect(snapshot?.usageLimits?.unavailable?.message).toContain("different Google account");
     }),
   );
 
-  it.effect("keeps a session ready when the signed-in account matches", () =>
+  it.effect("does not carry an earlier ACP identity into a session without an account log", () =>
     Effect.gen(function* () {
+      let observed: string | undefined = "first@example.com";
       const harness = yield* makeHarness({
-        accountIdentity: {
-          expectedEmail: Effect.succeed("profile@example.com"),
-          observedEmail: Effect.succeed("profile@example.com"),
-        },
+        readSessionEmail: Effect.sync(() => observed),
+        probeUsage: Effect.never,
       });
       yield* harness.initialize;
       yield* harness.provider.onSessionStarted(started);
-      const snapshot = yield* harness.provider.snapshot.getSnapshot;
-      expect(snapshot.status).toBe("ready");
-      expect(snapshot.message).toBeUndefined();
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBe(observed);
+      observed = undefined;
+      yield* harness.provider.onSessionStarted(started);
+      expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBeUndefined();
+    }),
+  );
+
+  it.effect("does not inspect the session account without usage access", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        usageAccess: Effect.succeed(false),
+        readSessionEmail: Effect.die("unexpected account read"),
+        probeUsage: Effect.die("unexpected CLI run"),
+      });
+      yield* harness.initialize;
+      yield* harness.provider.onSessionStarted(started, "/workspace");
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits?.needsUsageAccess).toBe(
+        true,
+      );
     }),
   );
 
@@ -934,6 +942,12 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
         // Subscribers see the old account's limits removed too, not only getSnapshot.
         expect((yield* cleared)?.usageLimits).toBeUndefined();
+        // The terminal CLI may still be signed in. Never restore its limits after T3 sign-out.
+        yield* TestClock.adjust("5 minutes");
+        yield* harness.provider.snapshot.refresh;
+        yield* TestClock.adjust(0);
+        expect(yield* Ref.get(reads)).toBe(2);
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
         yield* Ref.set(usage, {
           checkedAt: "2026-10-09T12:02:00.000Z",
           windows: [],
@@ -942,7 +956,8 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         const unsupported = yield* harness.nextPublish(
           (snapshot) => snapshot.usageLimits?.unavailable?.reason === "unsupported",
         );
-        yield* harness.provider.snapshot.refresh;
+        yield* harness.provider.onSignedIn;
+        yield* harness.provider.onSessionStarted(started);
         expect((yield* unsupported)?.usageLimits?.windows).toEqual([]);
       }),
   );
@@ -1015,7 +1030,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
-  it.effect("only a user's limits refresh starts a quota read inside the interval", () =>
+  it.effect("refreshes at session start and turn end while coalescing overlapping reads", () =>
     Effect.gen(function* () {
       const limits = (usedPercent: number) =>
         ({
@@ -1044,11 +1059,12 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           Effect.map((actual) => expect(actual).toBe(count)),
         );
 
-      // Each failed turn over quota asks again. After a completed read, none launches agy.
       yield* refreshUsage();
       yield* expectReads(1);
-      yield* refreshUsage();
-      yield* expectReads(1);
+      yield* harness.provider.onSessionStarted(started, "/workspace");
+      yield* expectReads(2);
+      yield* refreshUsage({ turnEnded: true });
+      yield* expectReads(3);
 
       const readStarted = yield* Deferred.make<void>();
       const readResult = yield* Deferred.make<ServerProviderUsageLimits>();
@@ -1064,14 +1080,14 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         concurrency: "unbounded",
       });
       yield* Deferred.await(readStarted);
-      yield* refreshUsage({ fresh: true });
-      yield* expectReads(2);
+      yield* refreshUsage({ turnEnded: true });
+      yield* expectReads(4);
       yield* Deferred.succeed(readResult, limits(100));
       expect((yield* refreshed)?.usageLimits).toEqual(limits(100));
-      // Failed turns and health checks keep the interval after the user's read.
+      // Background checks still respect the interval.
       yield* refreshUsage();
       yield* harness.provider.snapshot.refresh;
-      yield* expectReads(2);
+      yield* expectReads(4);
     }),
   );
 
@@ -1104,27 +1120,38 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
-  it.effect("explicit refresh clears the usage hold, a turn refresh does not", () =>
-    Effect.gen(function* () {
-      const cleared = yield* Ref.make(0);
-      const harness = yield* makeHarness({
-        probeUsage: Effect.succeed({
-          checkedAt: "2026-10-09T12:00:00.000Z",
-          windows: [],
-        } satisfies ServerProviderUsageLimits),
-        clearUsageHold: Ref.update(cleared, (count) => count + 1),
-      });
-      yield* harness.initialize;
+  it.effect(
+    "explicit status refresh clears the usage hold, background and turn refreshes do not",
+    () =>
+      Effect.gen(function* () {
+        const cleared = yield* Ref.make(0);
+        const harness = yield* makeHarness({
+          probeUsage: Effect.succeed({
+            checkedAt: "2026-10-09T12:00:00.000Z",
+            windows: [],
+          } satisfies ServerProviderUsageLimits),
+          clearUsageHold: Ref.update(cleared, (count) => count + 1).pipe(Effect.as(true)),
+        });
+        yield* harness.initialize;
 
-      // The explicit refresh path (Usage/Provider refresh, provider retry after a broken runtime)
-      // must retry a held probe so an out-of-band sign-in is picked up without a restart.
-      yield* harness.provider.snapshot.refresh;
-      expect(yield* Ref.get(cleared)).toBe(1);
+        // Background health checks (timer, full/instance/model/PATH refresh) keep the hold.
+        yield* harness.provider.snapshot.refresh;
+        expect(yield* Ref.get(cleared)).toBe(0);
 
-      // Turn-end usage refreshes only invalidate the cache; they must not relaunch a held probe.
-      yield* harness.provider.snapshot.refreshUsage?.() ?? Effect.void;
-      expect(yield* Ref.get(cleared)).toBe(1);
-    }),
+        // A user-initiated status refresh (reloadSecretsAndRefresh) resumes a held probe.
+        yield* harness.provider.snapshot.refresh.pipe(
+          Effect.provideService(UserRequestedRefresh, true),
+        );
+        expect(yield* Ref.get(cleared)).toBe(1);
+
+        yield* harness.provider.snapshot.refreshUsage!({ turnEnded: true });
+        yield* TestClock.adjust(0);
+        expect(yield* Ref.get(cleared)).toBe(1);
+        yield* harness.provider.snapshot.refreshUsage!({ fresh: true });
+        expect(yield* Ref.get(cleared)).toBe(2);
+        yield* harness.provider.onSignedIn;
+        expect(yield* Ref.get(cleared)).toBe(3);
+      }),
   );
 
   it.effect("a quota read finishing after sign-out cannot restore account limits", () =>
