@@ -1,24 +1,20 @@
-import {
-  ProviderDriverKind,
-  type AntigravitySettings,
-  type ServerProviderUsageLimits,
-  type ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type {
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
+} from "@t3tools/contracts/providerUsageLimits";
+import type { AntigravitySettings } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { sortUsageWindows } from "@t3tools/shared/usageLimits";
-import * as Clock from "effect/Clock";
-import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
-import * as Semaphore from "effect/Semaphore";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -28,6 +24,7 @@ import {
   makeUnavailableUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 
+import { parseAntigravityAuthEmail } from "./antigravityAccountIdentity.ts";
 import {
   antigravityUsageEnvironment,
   resolveAntigravityCaBundle,
@@ -46,14 +43,6 @@ const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} o
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
 const FAILED_MESSAGE = "Could not read Antigravity limits. Refresh provider status to retry.";
 
-// A fresh read is reused so a turn-end refresh and a health check share one CLI run.
-const CACHE_TTL_MS = 60_000;
-// Each read launches agy, which refreshes the signed-in token, so a settled turn cannot relaunch
-// the CLI every minute without racing the session's own refresh.
-const MIN_CLI_INTERVAL_MS = 10 * 60_000;
-// Back off after a failed read instead of relaunching the CLI on every health check.
-const FAIL_COOLDOWN_MS = 5 * 60_000;
-
 const UsageBucket = Schema.Struct({
   id: Schema.String,
   name: Schema.optional(Schema.String),
@@ -70,6 +59,7 @@ const UsageOutput = Schema.Struct({
       groups: Schema.Array(
         Schema.Struct({
           name: Schema.optional(Schema.String),
+          description: Schema.optional(Schema.Unknown),
           buckets: Schema.optional(Schema.Array(UsageBucket)),
         }),
       ),
@@ -77,9 +67,6 @@ const UsageOutput = Schema.Struct({
   }),
 });
 const decodeUsageOutput = Schema.decodeUnknownOption(Schema.fromJsonString(UsageOutput));
-const decodeTokenEmail = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ id_token_email: Schema.optional(Schema.String) })),
-);
 
 const WINDOWS: Record<
   string,
@@ -102,8 +89,32 @@ function antigravityUsageOutputToLimits(
       message: FAILED_MESSAGE,
     });
   }
+  const { groups } = decoded.value.command.data;
+  // Managed accounts can return SUCCESS with instructions instead of quota readings.
+  // An unexplained empty result is still a failed probe, so it preserves the last good limits.
+  if (
+    groups.every((group) => group.buckets?.length === 0) &&
+    groups.some(
+      ({ description }) =>
+        typeof description === "string" &&
+        /contact your administrator for usage details/i.test(description),
+    )
+  ) {
+    return {
+      ...makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message:
+          "Google does not report remaining quota for this account. Ask your administrator for usage details.",
+      }),
+      externalUsage: {
+        label: "Antigravity quota",
+        url: "https://docs.cloud.google.com/gemini-enterprise/client/team/admin/manage-antigravity",
+      },
+    };
+  }
   const windows: ServerProviderUsageWindow[] = [];
-  for (const group of decoded.value.command.data.groups) {
+  for (const group of groups) {
     const name = group.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
     for (const bucket of group.buckets ?? []) {
       const fraction = bucket.remaining_fraction;
@@ -145,7 +156,6 @@ function antigravityUsageOutputToLimits(
 }
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
-  readonly profileDirectory: string;
   readonly authMethod: AntigravitySettings["authMethod"];
   readonly environment: NodeJS.ProcessEnv;
   /** The executable sessions use, held for the duration of the read. */
@@ -157,115 +167,26 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
 }) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fs = yield* FileSystem.FileSystem;
-  const digest = yield* Digest.Digest;
   const path = yield* Path.Path;
-  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
   const platform = yield* HostProcess.Platform;
   const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.environment);
-  const profile = path.join(input.profileDirectory, "antigravity-acp");
-  const legacy = "antigravity-oauth-token";
-  const unified = `${legacy}-unified`;
-  const marker = `${unified}-session`;
-  const allowUnified = ["", "1", "true", "on"].includes(
-    (input.environment.AGY_UNIFIED_LOGIN ?? "").trim().toLowerCase(),
-  );
-  // agy 1.5.30 can keep both accounts. Only the session marker selects the unified one.
-  const activeToken = Effect.gen(function* () {
-    if (allowUnified && (yield* fs.exists(path.join(profile, marker)))) return unified;
-    return (yield* fs.exists(path.join(profile, legacy))) ? legacy : undefined;
-  });
-  const tokenIdentity = Effect.fn("AntigravityUsage.tokenIdentity")(function* (file: string) {
-    const text = yield* fs.readFileString(file);
-    // The CLI can report an address absent from the file. Keep it only for these exact contents.
-    const fingerprint = Hex.encode(
-      yield* digest.digest(Digest.sha256, new TextEncoder().encode(text)),
-    );
-    const email =
-      Option.getOrUndefined(decodeTokenEmail(text))?.id_token_email?.trim() || undefined;
-    return { email, fingerprint };
-  });
-  let lastRead:
-    | {
-        token: string | undefined;
-        fingerprint: string | undefined;
-        email: string | undefined;
-      }
-    | undefined;
-
-  // Older builds left a copy in the persistent usage home.
-  const removeOldCopy = fs
-    .remove(path.join(input.profileDirectory, "usage-home", ".gemini", "antigravity-cli", legacy), {
-      force: true,
-    })
-    .pipe(Effect.ignore);
-
-  // One read at a time: a run refreshes the signed-in token, so two overlapping runs would race.
-  const gate = yield* Semaphore.make(1);
-  // The last successful read, kept so a failed read still shows the last known limits.
-  let cached: { readonly limits: ServerProviderUsageLimits; readonly cachedAt: number } | undefined;
-  let lastAttemptAtMs = 0;
-  let lastCliRunAtMs = 0;
-  // Set when agy asks for a sign-in, so the probe waits for an explicit refresh.
+  let lastEmail: string | undefined;
   let signedOutHold = false;
 
   const read = Effect.gen(function* () {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
-    const requestedAt = yield* Clock.currentTimeMillis;
 
     // API-key and Agent Platform sign-ins have no account quota.
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
-    yield* removeOldCopy;
-    const token = yield* activeToken;
-    const hasToken = yield* fs.exists(tokenPath);
-    if (!hasToken && input.authMethod !== "oauth-personal") {
-      // Personal sign-ins can read the Keychain without a token file; Gemini Enterprise cannot.
-      lastRead = undefined;
+    // agy asked for a sign-in: hold the probe until a user refresh clears the wait.
+    if (signedOutHold) {
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
         message: SIGN_IN_MESSAGE,
       });
-    }
-
-    // A fresh read is reused, so a settled turn and a health check share one CLI run.
-    if (cached !== undefined && requestedAt - cached.cachedAt < CACHE_TTL_MS) {
-      return cached.limits;
-    }
-
-    // A recent failed read backs off instead of relaunching the CLI on every health check.
-    if (lastAttemptAtMs > 0 && requestedAt - lastAttemptAtMs < FAIL_COOLDOWN_MS) {
-      return (
-        cached?.limits ??
-        makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "probeFailed",
-          message: FAILED_MESSAGE,
-        })
-      );
-    }
-
-    // One CLI run per interval: each run refreshes the signed-in token, so polling faster would
-    // race the session's own refresh.
-    if (
-      cached !== undefined &&
-      lastCliRunAtMs > 0 &&
-      requestedAt - lastCliRunAtMs < MIN_CLI_INTERVAL_MS
-    ) {
-      return cached.limits;
-    }
-
-    // agy asked for a sign-in: hold the probe until an explicit refresh instead of relaunching it.
-    if (signedOutHold) {
-      return (
-        cached?.limits ??
-        makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "probeFailed",
-          message: FAILED_MESSAGE,
-        })
-      );
     }
 
     const executable = yield* input.executable;
@@ -279,21 +200,13 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: UPDATE_MESSAGE,
       });
     }
-    // The probe always runs with the account's real HOME so the CLI reads its own keychain
-    // sign-in; the fork never copies the profile token into a private home.
-    const tokenFile = token === undefined ? undefined : path.join(profile, token);
-    const stored =
-      tokenFile !== undefined && (yield* fs.exists(tokenFile))
-        ? yield* tokenIdentity(tokenFile)
-        : undefined;
     const env = antigravityUsageEnvironment(
       platform,
       input.environment,
-      input.environment.HOME ?? "",
+      input.environment.HOME ?? input.environment.USERPROFILE ?? "",
       caBundlePath,
     );
-    // The CLI writes its auth log to this file; use a scoped temp path so the account's real HOME
-    // is never touched while the fork keeps its real-HOME, no-token-copy probe policy.
+    // Only the working directory and log are temporary. The CLI resolves its own sign-in.
     const usageHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-usage-" });
     const logFile = path.join(usageHome, "usage.log");
     const args = ["--log-file", logFile, "usage", "--json"];
@@ -318,50 +231,26 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ],
       { concurrency: "unbounded" },
     );
-    // A session may have replaced the credential while the CLI ran, even when neither
-    // credential carries an email.
-    if (
-      token !== undefined &&
-      stored !== undefined &&
-      ((yield* activeToken) !== token ||
-        (yield* tokenIdentity(path.join(profile, token))).fingerprint !== stored.fingerprint)
-    ) {
-      lastRead = undefined;
-      return yield* Effect.fail("credentialChanged" as const);
-    }
     if (Number(exitCode) === 0) {
       const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
-      if (limits.unavailable === undefined) {
-        cached = { limits, cachedAt: requestedAt };
-        lastCliRunAtMs = requestedAt;
-        lastAttemptAtMs = 0;
-        signedOutHold = false;
-        // The JSON omits identity; prefer this invocation's auth log over a token file without an email.
-        const log = yield* collectUint8StreamText({
-          stream: fs.stream(logFile, { bytesToRead: 256 * 1024 }),
-        }).pipe(Effect.orElseSucceed(() => undefined));
-        const email =
-          log?.text.match(
-            /server_oauth\.go:\d+\] applyAuthResult: email=([^,\s@]+@[^\s@]+), authMethod=/u,
-          )?.[1] ?? stored?.email;
-        // Personal sign-ins can live in the Keychain with no token file: remember the CLI's own
-        // account so the next health check does not read the missing token as an account change.
-        lastRead = { token, fingerprint: stored?.fingerprint, email };
-        return email === undefined ? limits : { ...limits, cliEmail: email };
-      }
-      // The CLI ran but returned nothing usable: back off and keep the last known limits.
-      lastAttemptAtMs = requestedAt;
-      return cached?.limits ?? limits;
+      if (!limits.windows.length) return limits;
+      const log = yield* collectUint8StreamText({
+        stream: fs.stream(logFile, { bytesToRead: 256 * 1024 }),
+      }).pipe(Effect.orElseSucceed(() => undefined));
+      lastEmail = parseAntigravityAuthEmail(log?.text ?? "");
+      return { ...limits, cliEmail: lastEmail };
     }
-    lastAttemptAtMs = requestedAt;
     if (/please sign in/i.test(stderr.text)) {
-      lastRead = undefined;
+      lastEmail = undefined;
       signedOutHold = true;
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: SIGN_IN_MESSAGE,
-      });
+      return {
+        ...makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "unsupported",
+          message: SIGN_IN_MESSAGE,
+        }),
+        cliEmail: undefined,
+      };
     }
     // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
     if (/unexpected argument "usage"/.test(stderr.text)) {
@@ -371,68 +260,36 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: UPDATE_MESSAGE,
       });
     }
-    // A failed read keeps the last successful limits, so the panel does not flip to empty.
-    yield* Effect.logWarning("Antigravity usage read failed.", {
-      exitCode: Number(exitCode),
+    return makeUnavailableUsageLimits({
+      checkedAt,
+      reason: "probeFailed",
+      message: FAILED_MESSAGE,
     });
-    return (
-      cached?.limits ??
-      makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message: FAILED_MESSAGE })
-    );
   });
 
-  const probe: Effect.Effect<ServerProviderUsageLimits> = gate
-    .withPermits(1)(
-      read.pipe(
-        Effect.scoped,
-        Effect.retry({ times: 1, while: (error) => error === "credentialChanged" }),
-        Effect.timeout(PROBE_TIMEOUT_MS),
-      ),
-    )
-    .pipe(
+  return {
+    probe: read.pipe(
+      Effect.scoped,
+      Effect.timeout(PROBE_TIMEOUT_MS),
       Effect.catch(() =>
-        Effect.gen(function* () {
-          if (cached !== undefined) return cached.limits;
-          return makeUnavailableUsageLimits({
-            checkedAt: DateTime.formatIso(yield* DateTime.now),
+        Effect.map(DateTime.now, (now) =>
+          makeUnavailableUsageLimits({
+            checkedAt: DateTime.formatIso(now),
             reason: "probeFailed",
             message: FAILED_MESSAGE,
-          });
-        }),
+          }),
+        ),
       ),
-    );
-
-  return {
-    probe,
-    // A manual refresh drops the TTL and the failure cooldown. The per-interval floor still applies
-    // once a successful read is cached, so the session's own token refresh is never raced.
-    invalidateCache: Effect.sync(() => {
-      if (cached !== undefined) cached = { ...cached, cachedAt: 0 };
-      lastAttemptAtMs = 0;
-    }),
-    // Explicit refreshes can follow a sign-in that happened outside T3. Kept apart from
-    // invalidateCache so a turn-end refresh does not relaunch a held probe.
+    ),
+    accountEmail: Effect.sync(() => lastEmail),
     clearSignInHold: Effect.sync(() => {
+      const wasHeld = signedOutHold;
       signedOutHold = false;
+      return wasHeld;
     }),
-    // A health check can detect a profile switch before the next quota read.
-    accountEmail: Effect.gen(function* () {
-      if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business")
-        return undefined;
-      const token = yield* activeToken;
-      const stored = token ? yield* tokenIdentity(path.join(profile, token)) : undefined;
-      return lastRead && lastRead.token === token && lastRead.fingerprint === stored?.fingerprint
-        ? lastRead.email
-        : stored?.email;
-    }).pipe(Effect.orElseSucceed(() => undefined)),
-    // Signing out drops the retained limits and the read interval.
-    clear: Effect.gen(function* () {
-      lastRead = undefined;
-      cached = undefined;
-      lastAttemptAtMs = 0;
-      lastCliRunAtMs = 0;
-      signedOutHold = false;
-      yield* removeOldCopy;
+    clear: Effect.sync(() => {
+      // Clearing a cached account (including on access revocation) is not a new sign-in.
+      lastEmail = undefined;
     }),
   };
 });

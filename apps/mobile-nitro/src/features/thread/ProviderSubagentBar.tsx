@@ -2,12 +2,9 @@ import {
   formatProviderSubagentStatus,
   type ProviderSubagentStatus,
 } from "@t3tools/client-runtime/state/thread-execution";
-import {
-  isOrchestrationV2WorkActive,
-  type EnvironmentId,
-  type ProviderIconBrand,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderIconBrand } from "@t3tools/contracts/server";
 import { msg } from "gt-i18n";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { MaskedView, Text, View } from "nitro-ui-renderer";

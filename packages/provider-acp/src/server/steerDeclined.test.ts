@@ -1,7 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { ProviderDriverKind, ProviderThreadId, ProviderTurnId } from "@t3tools/contracts";
+import { ProviderThreadId, ProviderTurnId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 import { AcpSteerDeclined, acpSteerTurnError } from "./adapter.ts";
 

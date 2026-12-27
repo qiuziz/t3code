@@ -1,14 +1,11 @@
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  AntigravitySettings,
-  ProviderDriverKind,
-  type ProviderInstallState,
-  ProviderSetupError,
-  RuntimeMode,
-  type ServerProvider,
-  settingsSecretLiteral,
-} from "@t3tools/contracts";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { type ProviderInstallState, ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { AntigravitySettings } from "@t3tools/contracts/settings";
+import { settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
 import {
   createProviderVersionAdvisory,
   homebrewOwnershipFromCommandPath,
@@ -29,7 +26,7 @@ import {
 } from "@t3tools/shared/nodeRuntime";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Digest from "effect/crypto/Digest";
-import * as SecureRandom from "effect/crypto/SecureRandom";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -67,6 +64,8 @@ import { isLauncherExecutable } from "../localBinaryProbe.ts";
 import { brokenRuntimeError } from "../providerCompatibility.ts";
 import * as AntigravityUsage from "./AntigravityUsage.ts";
 import {
+  ANTIGRAVITY_HELPER_RESOURCE_MESSAGE,
+  AntigravityHelperResourceError,
   antigravityAuthConfigIssue,
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
@@ -91,10 +90,7 @@ import {
   AntigravityProbeIncompatibility,
   makeAntigravityProvider,
 } from "../AntigravityProvider.ts";
-import {
-  antigravityTokenEmail,
-  readAntigravityAcpLogEmail,
-} from "../antigravityAccountIdentity.ts";
+import { readAntigravityAcpLogEmail } from "../antigravityAccountIdentity.ts";
 import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
@@ -115,6 +111,7 @@ import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./Antigra
 const DRIVER = ProviderDriverKind.make("antigravity");
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
 const isNodeRuntimeUnavailableError = Schema.is(NodeRuntimeUnavailableError);
+const isAntigravityHelperResourceError = Schema.is(AntigravityHelperResourceError);
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 const isProviderSetupError = Schema.is(ProviderSetupError);
 const isAcpErrorDetails = Schema.is(Schema.Struct({ details: Schema.String }));
@@ -409,7 +406,6 @@ export const AntigravityDriver: ProviderDriver<
     config,
   }) {
     const digest = yield* Digest.Digest;
-    const random = yield* SecureRandom.SecureRandom;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -456,26 +452,6 @@ export const AntigravityDriver: ProviderDriver<
       ),
     );
     const profileDirectory = directories.profile;
-    const acpDirectory = path.join(profileDirectory, "antigravity-acp");
-    const profileTokenPath = path.join(acpDirectory, "antigravity-oauth-token");
-    // Personal Google sign-ins live in the profile token file. Compare the account agy logs with
-    // that file so a session that fell back to the shared keyring cannot pass as this provider's.
-    const accountIdentity =
-      auth.authMethod === "oauth-personal"
-        ? {
-            expectedEmail: fileSystem.readFileString(profileTokenPath).pipe(
-              Effect.map((raw) => antigravityTokenEmail(raw)),
-              Effect.orElseSucceed(() => undefined),
-            ),
-            observedEmail: readAntigravityAcpLogEmail({
-              logDirectory: path.join(acpDirectory, "log"),
-            }).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-              Effect.orElseSucceed(() => undefined),
-            ),
-          }
-        : undefined;
     // Only a session reports whether agy offers Auto, so keep the last answer across restarts.
     const runtimeModesPath = path.join(profileDirectory, "t3-runtime-modes.json");
     const rememberedRuntimeModes = yield* fileSystem.readFileString(runtimeModesPath).pipe(
@@ -695,7 +671,14 @@ export const AntigravityDriver: ProviderDriver<
                 detail: nodeRuntimeUnavailableMessage("Antigravity sign-in"),
                 cause,
               })
-            : cause,
+            : isAntigravityHelperResourceError(cause.cause)
+              ? new ProviderSetupError({
+                  instanceId,
+                  operation: "start",
+                  detail: ANTIGRAVITY_HELPER_RESOURCE_MESSAGE,
+                  cause,
+                })
+              : cause,
         ),
       );
       // Read after the profile is prepared: on Windows that copies the user's current mcp_config.json.
@@ -803,7 +786,7 @@ export const AntigravityDriver: ProviderDriver<
         childProcessSpawner: spawner,
         spawn,
         profileMcpNames,
-      }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
+      });
       const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
         // A launcher can select a different runtime based on the thread's environment.
         const observeVersion = executable.version === null && threadEnvironment === undefined;
@@ -1132,7 +1115,6 @@ export const AntigravityDriver: ProviderDriver<
     });
 
     const usage = yield* makeAntigravityUsageProbe({
-      profileDirectory,
       authMethod: auth.authMethod,
       environment: processEnvironment,
       executable: installation.acquire(settings.binaryPath, processEnvironment),
@@ -1176,9 +1158,13 @@ export const AntigravityDriver: ProviderDriver<
         ),
       ),
       probe,
-      ...(accountIdentity ? { accountIdentity } : {}),
+      readSessionEmail: readAntigravityAcpLogEmail({
+        logDirectory: path.join(profileDirectory, "antigravity-acp", "log"),
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      ),
       probeUsage: usage.probe,
-      invalidateUsageCache: usage.invalidateCache,
       clearUsageHold: usage.clearSignInHold,
       usageAccess,
       clearUsage: usage.clear,
@@ -1253,9 +1239,11 @@ export const AntigravityDriver: ProviderDriver<
         return yield* makeAntigravityAdapter({
           instanceId,
           selfInvocation,
+          environment: processEnvironment,
           makeRuntime,
           withProcess: authFlow.withProcess,
           defaultModel,
+          models: Effect.map(provider.snapshot.getSnapshot, (snapshot) => snapshot.models),
           supportsNativeGoals,
           profileDirectory,
           onSessionStarted: (started, cwd, session) =>

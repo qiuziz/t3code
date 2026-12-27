@@ -105,7 +105,7 @@ NodeFS.copyFileSync(
 imports.push('import antigravity from "./antigravity.png";');
 entries.push('  "antigravity": { light: antigravity, dark: antigravity },');
 
-const providerIconBrands = ["codebuddy", "doubao", "grokBot"] as const;
+const providerIconBrands = ["codebuddy", "doubao", "gemini", "grokBot"] as const;
 const providerIconBrandEntries = providerIconBrands.map((brand) => {
   const assetName = brand.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
   const filename = `provider-brand-${assetName}.png`;

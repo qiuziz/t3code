@@ -8,9 +8,11 @@ import {
   providerInstanceTabMetrics,
 } from "@t3tools/client-runtime/state/provider-instance-display";
 
-import { ProviderDriverKind, type ProviderIconBrand } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ProviderIconBrand } from "@t3tools/contracts/server";
 import codeBuddyIcon from "../../assets/provider-icons/codebuddy.png";
 import doubaoIcon from "../../assets/provider-icons/doubao.png";
+import geminiIcon from "../../assets/provider-icons/gemini.png";
 import grokBotIcon from "../../assets/provider-icons/grok-bot.png";
 import {
   AnthropicIcon,
@@ -45,6 +47,7 @@ const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>> = {
 const LOCAL_ACP_ICON_BY_BRAND: Record<ProviderIconBrand, string> = {
   codebuddy: codeBuddyIcon,
   doubao: doubaoIcon,
+  gemini: geminiIcon,
   grokBot: grokBotIcon,
 };
 

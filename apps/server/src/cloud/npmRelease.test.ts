@@ -1,10 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ServerNpmReleaseError } from "@t3tools/contracts";
+import { ServerNpmReleaseError } from "@t3tools/contracts/server";
 import { cliReleaseIndexPageUrl, cliReleaseMetadataAssetUrl } from "@t3tools/shared/cliRelease";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as Headers from "effect/http/Headers";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as NpmRelease from "./npmRelease.ts";
 
@@ -77,6 +81,30 @@ it.effect("finds the newest Fork nightly and reads its migration metadata", () =
   }),
 );
 
+it.effect("asks the release index and the metadata asset for their own media types", () =>
+  Effect.gen(function* () {
+    const accepts: string[] = [];
+    const service = yield* makeService(
+      HttpClient.make((request) => {
+        accepts.push(Option.getOrUndefined(Headers.get(request.headers, "accept")) ?? "");
+        if (request.url === cliReleaseIndexPageUrl(1)) {
+          return jsonResponse(request, [{ tag_name: `v${version}` }]);
+        }
+        return jsonResponse(request, {
+          version,
+          t3code: { databaseMigration: 42 },
+        });
+      }),
+    );
+
+    expect(yield* service.get({ spec: "nightly" })).toEqual({
+      version,
+      databaseMigration: 42,
+    });
+    expect(accepts).toEqual(["application/vnd.github+json", "application/octet-stream"]);
+  }),
+);
+
 it.effect("returns no release when the Fork has no matching asset", () =>
   Effect.gen(function* () {
     const service = yield* makeService(
@@ -127,5 +155,30 @@ it.effect("preserves the requested version when an older nightly has no metadata
       }),
     );
     expect(yield* service.get({ spec: "nightly" })).toEqual({ version });
+  }),
+);
+
+it.effect("retries a failed lookup instead of caching the failure", () =>
+  Effect.gen(function* () {
+    let requests = 0;
+    const service = yield* makeService(
+      HttpClient.make((request) => {
+        requests += 1;
+        return requests === 1
+          ? Effect.succeed(HttpClientResponse.fromWeb(request, new Response("", { status: 500 })))
+          : jsonResponse(request, {
+              version: "0.1.15-6",
+              t3code: { databaseMigration: 135 },
+            });
+      }),
+    );
+
+    const first = yield* service.get({ spec: "latest" }).pipe(Effect.result);
+    expect(Result.isFailure(first)).toBe(true);
+    expect(yield* service.get({ spec: "latest" })).toEqual({
+      version: "0.1.15-6",
+      databaseMigration: 135,
+    });
+    expect(requests).toBe(2);
   }),
 );

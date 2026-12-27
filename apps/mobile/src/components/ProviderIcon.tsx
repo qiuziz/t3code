@@ -10,7 +10,8 @@ import {
 import { useId, useState } from "react";
 
 export { providerInstanceNameLabel } from "@t3tools/client-runtime/state/thread-provider-instance";
-import { resolveOfficialAcpRegistryIconUrl, type ProviderIconBrand } from "@t3tools/contracts";
+import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts/acpRegistry";
+import type { ProviderIconBrand } from "@t3tools/contracts/server";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { AppText as Text } from "./ui/AppText";
 import {
@@ -23,6 +24,7 @@ import {
 const LOCAL_ACP_ICON_BY_BRAND = {
   codebuddy: require("../../assets/provider-icons/codebuddy.png"),
   doubao: require("../../assets/provider-icons/doubao.png"),
+  gemini: require("../../assets/provider-icons/gemini.png"),
   grokBot: require("../../assets/provider-icons/grok-bot.png"),
 } satisfies Record<ProviderIconBrand, number>;
 

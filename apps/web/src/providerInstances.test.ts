@@ -1,4 +1,5 @@
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { describe, expect, it } from "vite-plus/test";
 import {
   applyProviderInstanceSettings,
@@ -8,6 +9,7 @@ import {
   resolveDefaultProviderModelSelection,
   resolveProviderInstanceInitials,
   resolveSelectableProviderInstance,
+  shouldShowInstanceBadge,
 } from "./providerInstances";
 
 function provider(input: {
@@ -347,6 +349,27 @@ describe("resolveDefaultProviderModelSelection", () => {
 describe("resolveProviderInstanceInitials", () => {
   const acpInstance = (instanceId: string, displayName: string) =>
     provider({ provider: ProviderDriverKind.make("acpRegistry"), instanceId, displayName });
+
+  it("uses badges only for accounts sharing a logo, even when an accent is set", () => {
+    const codeBuddy = {
+      ...acpInstance("acpRegistry_cbc", "CodeBuddy"),
+      iconBrand: "codebuddy" as const,
+      accentColor: "#5598df",
+    };
+    const doubao = { ...acpInstance("doubao", "Doubao"), iconBrand: "doubao" as const };
+    const single = deriveProviderInstanceEntries([codeBuddy, doubao]);
+    expect(single.map((entry) => shouldShowInstanceBadge(entry, single))).toEqual([false, false]);
+    const multiple = deriveProviderInstanceEntries([
+      codeBuddy,
+      { ...codeBuddy, instanceId: ProviderInstanceId.make("cbc_work") },
+      doubao,
+    ]);
+    expect(multiple.map((entry) => shouldShowInstanceBadge(entry, multiple))).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
 
   it("tells same-logo siblings apart by the words that differ", () => {
     const entries = deriveProviderInstanceEntries([

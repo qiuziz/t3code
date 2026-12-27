@@ -5,24 +5,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import {
-  antigravityTokenEmail,
   parseAntigravityAuthEmail,
   readAntigravityAcpLogEmail,
 } from "./antigravityAccountIdentity.ts";
-
-describe("antigravityTokenEmail", () => {
-  it("reads the account recorded in a profile token file", () => {
-    expect(antigravityTokenEmail(JSON.stringify({ id_token_email: "user@example.com" }))).toBe(
-      "user@example.com",
-    );
-  });
-
-  it("ignores malformed tokens", () => {
-    expect(antigravityTokenEmail(undefined)).toBeUndefined();
-    expect(antigravityTokenEmail("not json")).toBeUndefined();
-    expect(antigravityTokenEmail(JSON.stringify({ token: {} }))).toBeUndefined();
-  });
-});
 
 describe("parseAntigravityAuthEmail", () => {
   it("reads the last account agy authenticated as", () => {
@@ -31,6 +16,12 @@ describe("parseAntigravityAuthEmail", () => {
         "applyAuthResult: email=first@example.com, authMethod=consumer\napplyAuthResult: email=second@example.com, authMethod=consumer\n",
       ),
     ).toBe("second@example.com");
+  });
+
+  it("ignores an authentication line without a valid email", () => {
+    expect(
+      parseAntigravityAuthEmail("applyAuthResult: email=not-an-email, authMethod=consumer"),
+    ).toBeUndefined();
   });
 
   it("ignores output without an authentication line", () => {

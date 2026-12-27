@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { makeActivityReplica, type ActivityReplicaFrame } from "./AgentAwarenessReplica.ts";
 
 const published = {

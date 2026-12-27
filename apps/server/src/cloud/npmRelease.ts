@@ -2,7 +2,7 @@ import {
   ServerNpmReleaseError,
   ServerNpmReleaseInput,
   type ServerNpmRelease,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import {
   cliReleaseChannelOf,
   cliReleaseIndexPageUrl,
@@ -14,10 +14,12 @@ import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import * as Semaphore from "effect/Semaphore";
+import * as HttpClient from "effect/http/HttpClient";
 
 const Version = Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/));
 const Manifest = Schema.Struct({ version: Version, t3code: Schema.optionalKey(Schema.Unknown) });
@@ -42,8 +44,7 @@ export class NpmRelease extends Context.Service<
 export const make = Effect.fn("NpmRelease.make")(function* () {
   const http = yield* HttpClient.HttpClient;
   const requestText = Effect.fn("NpmRelease.requestText")(function* (url: string, accept: string) {
-    const request = HttpClientRequest.get(url).pipe(HttpClientRequest.setHeader("Accept", accept));
-    const response = yield* http.execute(request).pipe(
+    const response = yield* http.get(url, { accept }).pipe(
       Effect.timeout(RELEASE_LOOKUP_TIMEOUT),
       Effect.mapError(
         () =>
@@ -115,35 +116,46 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
     }
     return null;
   });
-  const cache = yield* Cache.make({
-    capacity: 32,
-    timeToLive: Duration.minutes(1),
-    lookup: Effect.fn("NpmRelease.lookup")(function* (spec: string) {
-      if (spec === "latest") {
-        return yield* releaseFromMetadata({
-          url: cliReleaseMetadataAssetUrl("latest"),
-          expectedChannel: "stable",
-        });
-      }
-      if (spec === "nightly") {
-        const version = yield* newestNightlyVersion();
-        return version === null
-          ? null
-          : yield* releaseFromMetadata({
-              url: cliReleaseMetadataAssetUrl(version),
-              expectedVersion: version,
-              expectedChannel: "nightly",
-              // Older releases may predate this metadata asset; channel switching remains blocked
-              // until a release publishes its migration head.
-              missingVersion: version,
+  // One nightly lookup pages through the whole GitHub release index, so a burst of specs
+  // must not fan out into many index requests against the API rate limit.
+  const releasePermits = yield* Semaphore.make(2);
+  const cache = yield* Cache.makeWith(
+    Effect.fn("NpmRelease.lookup")(function* (spec: string) {
+      return yield* releasePermits.withPermits(1)(
+        Effect.gen(function* () {
+          if (spec === "latest") {
+            return yield* releaseFromMetadata({
+              url: cliReleaseMetadataAssetUrl("latest"),
+              expectedChannel: "stable",
             });
-      }
-      return yield* releaseFromMetadata({
-        url: cliReleaseMetadataAssetUrl(spec),
-        expectedVersion: spec,
-      });
+          }
+          if (spec === "nightly") {
+            const version = yield* newestNightlyVersion();
+            return version === null
+              ? null
+              : yield* releaseFromMetadata({
+                  url: cliReleaseMetadataAssetUrl(version),
+                  expectedVersion: version,
+                  expectedChannel: "nightly",
+                  // Older releases may predate this metadata asset; channel switching remains blocked
+                  // until a release publishes its migration head.
+                  missingVersion: version,
+                });
+          }
+          return yield* releaseFromMetadata({
+            url: cliReleaseMetadataAssetUrl(spec),
+            expectedVersion: spec,
+          });
+        }),
+      );
     }),
-  });
+    {
+      capacity: 32,
+      // A failed lookup must not be cached, or a transient GitHub outage would keep
+      // answering with the failure until the entry expires.
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(1) : Duration.zero),
+    },
+  );
   return NpmRelease.of({
     get: Effect.fn("NpmRelease.get")(function* (input) {
       const { spec } = yield* decodeInput(input).pipe(
