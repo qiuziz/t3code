@@ -1,0 +1,46 @@
+name: Fork Feature Map Check
+
+# Ensures docs/fork-feature-map.md stays in sync with every fork delta
+# relative to the recorded upstreamTag without modifying upstream ci.yml.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-feature-map-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check-feature-map:
+    name: Check fork feature map
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Ensure upstream tag exists
+        run: |
+          set -euo pipefail
+          tag="$(node -e '
+            const fs = require("node:fs");
+            const m = /```json\s+fork-feature-map\s*\n([\s\S]*?)\n```/.exec(fs.readFileSync("docs/fork-feature-map.md", "utf8"));
+            if (!m) process.exit(1);
+            console.log(JSON.parse(m[1]).upstreamTag);
+          ')"
+          if ! git rev-parse --verify "${tag}^{commit}" >/dev/null 2>&1; then
+            git fetch --no-tags --depth=1 https://github.com/pingdotgg/t3code.git "refs/tags/${tag}:refs/tags/${tag}"
+          fi
+
+      - name: Verify fork feature map coverage
+        run: node scripts/check-fork-feature-map.mjs
