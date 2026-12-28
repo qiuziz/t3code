@@ -1,3 +1,4 @@
+import { isSidebarBrowserThreadId } from "~/sidebarBrowserStore";
 import type { AssetCreateUrlResult, AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -110,7 +111,9 @@ export async function openUrlInPreview<E>(input: {
       return;
     }
     applyPreviewServerSnapshot(threadRef, snapshot);
-    openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, snapshot.tabId));
+    if (!isSidebarBrowserThreadId(threadRef.threadId)) {
+      openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, snapshot.tabId));
+    }
   });
 }
 
