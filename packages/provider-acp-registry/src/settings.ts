@@ -54,6 +54,17 @@ export const AcpRegistrySettings = makeProviderSettingsSchema(
         providerSettingsForm: { signIn: true, placeholder: "Automatic", clearWhenEmpty: "omit" },
       }),
     ),
+    iconUrl: TrimmedString.pipe(
+      Schema.withDecodingDefault(Effect.succeed("")),
+      Schema.annotateKey({
+        title: "Icon URL",
+        description: "Optional HTTPS URL or small raster data:image icon for this agent instance.",
+        providerSettingsForm: {
+          placeholder: "https://example.com/icon.png",
+          clearWhenEmpty: "omit",
+        },
+      }),
+    ),
     distribution: AcpRegistryDistributionPreference.pipe(
       Schema.withDecodingDefault(Effect.succeed("auto")),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
@@ -64,7 +75,7 @@ export const AcpRegistrySettings = makeProviderSettingsSchema(
     ),
   },
   {
-    order: ["source", "agentId", "commandPath", "authMethodId"],
+    order: ["source", "agentId", "commandPath", "authMethodId", "iconUrl"],
   },
 );
 export type AcpRegistrySettings = typeof AcpRegistrySettings.Type;

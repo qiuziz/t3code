@@ -98,9 +98,10 @@ export function ProviderTitleIcon({
         local ? undefined : (readProviderConfigText(instance.config, "agentId") ?? undefined)
       }
       acpRegistryIconUrl={
-        local
+        readProviderConfigText(instance.config, "iconUrl") ??
+        (local
           ? undefined
-          : (readProviderConfigText(instance.config, "registryIconUrl") ?? undefined)
+          : (readProviderConfigText(instance.config, "registryIconUrl") ?? undefined))
       }
       showBadge={Boolean(showBadge)}
       className="h-5 min-w-5"

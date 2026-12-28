@@ -1,5 +1,6 @@
 import {
   officialAcpRegistryIconUrlForAgentId,
+  resolveAcpProviderIconUrl,
   resolveOfficialAcpRegistryIconUrl,
   AcpRegistryOperationError,
   type AcpRegistryProbeModel,
@@ -368,10 +369,11 @@ function baseSnapshot(
   },
 ): ServerProvider {
   const iconUrl =
-    input.settings.source === "local"
-      ? null
+    resolveAcpProviderIconUrl(input.settings.iconUrl) ??
+    (input.settings.source === "local"
+      ? resolveAcpProviderIconUrl(input.probe?.probe.icon)
       : (resolveOfficialAcpRegistryIconUrl(input.probe?.probe.icon) ??
-        officialAcpRegistryIconUrlForAgentId(input.settings.agentId));
+        officialAcpRegistryIconUrlForAgentId(input.settings.agentId)));
   const iconBrand = localProviderIconBrand(input.instanceId, input.settings);
   return {
     instanceId: input.instanceId,

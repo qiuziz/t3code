@@ -10,7 +10,10 @@ import {
 import { useId, useState } from "react";
 
 export { providerInstanceNameLabel } from "@t3tools/client-runtime/state/thread-provider-instance";
-import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts/acpRegistry";
+import {
+  resolveAcpProviderIconUrl,
+  resolveOfficialAcpRegistryIconUrl,
+} from "@t3tools/contracts/acpRegistry";
 import type { ProviderIconBrand } from "@t3tools/contracts/server";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { AppText as Text } from "./ui/AppText";
@@ -51,7 +54,8 @@ function AcpRegistryProviderIcon(props: {
   readonly iconUrl: string | null | undefined;
   readonly size: number;
 }) {
-  const iconUrl = resolveOfficialAcpRegistryIconUrl(props.iconUrl);
+  const iconUrl = resolveAcpProviderIconUrl(props.iconUrl);
+  const isOfficialRegistryIcon = resolveOfficialAcpRegistryIconUrl(iconUrl) !== null;
   const [image, setImage] = useState<{
     readonly iconUrl: string;
     readonly status: "loaded" | "failed";
@@ -74,7 +78,7 @@ function AcpRegistryProviderIcon(props: {
             width: props.size,
             height: props.size,
             opacity: loaded ? 1 : 0,
-            tintColor: props.color,
+            ...(isOfficialRegistryIcon ? { tintColor: props.color } : {}),
           }}
           onError={() => setImage({ iconUrl, status: "failed" })}
           onLoad={() => setImage({ iconUrl, status: "loaded" })}
@@ -101,6 +105,10 @@ export function ProviderIcon(props: ProviderIconProps) {
     );
   }
   if (props.provider === "acpRegistry") {
+    const customIconUrl = resolveAcpProviderIconUrl(props.iconUrl);
+    if (customIconUrl !== null) {
+      return <AcpRegistryProviderIcon color={mono} iconUrl={customIconUrl} size={size} />;
+    }
     if (props.iconBrand) {
       return (
         <Image
@@ -110,7 +118,7 @@ export function ProviderIcon(props: ProviderIconProps) {
         />
       );
     }
-    return <AcpRegistryProviderIcon color={mono} iconUrl={props.iconUrl} size={size} />;
+    return <AcpRegistryProviderIcon color={mono} iconUrl={null} size={size} />;
   }
 
   if (props.provider === "claudeAgent") {

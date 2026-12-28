@@ -4,6 +4,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useId, useState } from "react";
 import {
+  resolveAcpProviderIconUrl,
   resolveOfficialAcpRegistryIconUrl,
   officialAcpRegistryIconUrlForAgentId,
 } from "@t3tools/contracts/acpRegistry";
@@ -15,7 +16,11 @@ const ACP_REGISTRY_ICON_CACHE = "t3-acp-registry-icons-v1";
 const MAX_ICON_BYTES = 512 * 1_024;
 const inFlightIcons = new Map<string, Promise<Blob>>();
 
-export { officialAcpRegistryIconUrlForAgentId, resolveOfficialAcpRegistryIconUrl };
+export {
+  officialAcpRegistryIconUrlForAgentId,
+  resolveAcpProviderIconUrl,
+  resolveOfficialAcpRegistryIconUrl,
+};
 
 async function checkedIconBlob(response: Response): Promise<Blob> {
   if (!response.ok || response.redirected) throw new Error("ACP registry icon request failed.");
@@ -107,13 +112,17 @@ export function AcpRegistryAgentIcon({
   readonly fallbackClassName?: string;
 }) {
   const colorFilterId = useId();
-  const iconUrl = resolveOfficialAcpRegistryIconUrl(icon);
-  // Render only after the load pipeline resolves, so the fallback icon does
-  // not flash a broken image.
-  const source = AsyncResult.getOrElse(
-    useAtomValue(iconUrl === null ? NO_ICON_SOURCE_ATOM : acpRegistryIconSourceAtom(iconUrl)),
+  const iconUrl = resolveAcpProviderIconUrl(icon);
+  const officialIconUrl = resolveOfficialAcpRegistryIconUrl(iconUrl);
+  // Only fetch/cache official registry CDN icons in JS; custom icons load directly in <img>
+  // without CORS fetch or monochrome tinting.
+  const cachedSource = AsyncResult.getOrElse(
+    useAtomValue(
+      officialIconUrl === null ? NO_ICON_SOURCE_ATOM : acpRegistryIconSourceAtom(officialIconUrl),
+    ),
     () => null,
   );
+  const source = officialIconUrl !== null ? cachedSource : iconUrl;
   const [image, setImage] = useState<{
     readonly source: string;
     readonly status: "loaded" | "failed";
@@ -128,16 +137,18 @@ export function AcpRegistryAgentIcon({
         className,
       )}
     >
-      {/* Recolor alpha because external images cannot inherit currentColor; local SVG filters work despite
+      {/* Recolor alpha only for monochrome official registry SVGs; local SVG filters work despite
        * CDN mask CORS restrictions. */}
-      <svg aria-hidden className="pointer-events-none absolute size-0" focusable="false">
-        <defs>
-          <filter id={colorFilterId} colorInterpolationFilters="sRGB">
-            <feFlood floodColor="currentColor" />
-            <feComposite in2="SourceAlpha" operator="in" />
-          </filter>
-        </defs>
-      </svg>
+      {officialIconUrl !== null ? (
+        <svg aria-hidden className="pointer-events-none absolute size-0" focusable="false">
+          <defs>
+            <filter id={colorFilterId} colorInterpolationFilters="sRGB">
+              <feFlood floodColor="currentColor" />
+              <feComposite in2="SourceAlpha" operator="in" />
+            </filter>
+          </defs>
+        </svg>
+      ) : null}
       {status !== "loaded" ? (
         <ACPRegistryIcon
           className={cn("size-4", fallbackClassName)}
@@ -151,7 +162,7 @@ export function AcpRegistryAgentIcon({
             "size-full object-contain",
             status !== "loaded" && "invisible absolute inset-0",
           )}
-          style={{ filter: `url(#${colorFilterId})` }}
+          style={officialIconUrl !== null ? { filter: `url(#${colorFilterId})` } : undefined}
           decoding="async"
           referrerPolicy="no-referrer"
           src={source}

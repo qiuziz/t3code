@@ -1321,3 +1321,94 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
       }),
   );
 });
+
+describe("dynamic ACP provider icon URLs", () => {
+  it("uses explicit settings.iconUrl ahead of local probe.icon and keeps registry CDN checks strict", () => {
+    const localWithProbe = buildCheckedAcpRegistrySnapshot({
+      ...identity,
+      settings: decodeSettings({ source: "local", commandPath: "/usr/bin/deveco" }),
+      checkedAt: "2026-12-28T03:00:00.000Z",
+      inspection: {
+        status: "ready",
+        agentId: "",
+        version: "1.0.0",
+        distribution: "binary",
+      },
+      probe: {
+        probe: {
+          instanceId: identity.instanceId,
+          ready: true,
+          icon: "https://example.com/deveco-probe.png",
+          authMethods: [],
+          models: [],
+          currentModelId: null,
+          configOptions: [],
+          sessionManagement: noSessionManagement,
+        },
+        slashCommands: [],
+        skills: [],
+      },
+    });
+    expect(localWithProbe.iconUrl).toBe("https://example.com/deveco-probe.png");
+
+    const localWithExplicit = buildCheckedAcpRegistrySnapshot({
+      ...identity,
+      settings: decodeSettings({
+        source: "local",
+        commandPath: "/usr/bin/deveco",
+        iconUrl: "https://example.com/deveco-custom.png",
+      }),
+      checkedAt: "2026-12-28T03:00:00.000Z",
+      inspection: {
+        status: "ready",
+        agentId: "",
+        version: "1.0.0",
+        distribution: "binary",
+      },
+      probe: {
+        probe: {
+          instanceId: identity.instanceId,
+          ready: true,
+          icon: "https://example.com/deveco-probe.png",
+          authMethods: [],
+          models: [],
+          currentModelId: null,
+          configOptions: [],
+          sessionManagement: noSessionManagement,
+        },
+        slashCommands: [],
+        skills: [],
+      },
+    });
+    expect(localWithExplicit.iconUrl).toBe("https://example.com/deveco-custom.png");
+
+    const registryUntrustedProbe = buildCheckedAcpRegistrySnapshot({
+      ...identity,
+      settings: decodeSettings({ source: "registry", agentId: "test-agent" }),
+      checkedAt: "2026-12-28T03:00:00.000Z",
+      inspection: {
+        status: "ready",
+        agentId: "test-agent",
+        version: "1.0.0",
+        distribution: "npx",
+      },
+      probe: {
+        probe: {
+          instanceId: identity.instanceId,
+          ready: true,
+          icon: "https://evil.example/icon.png",
+          authMethods: [],
+          models: [],
+          currentModelId: null,
+          configOptions: [],
+          sessionManagement: noSessionManagement,
+        },
+        slashCommands: [],
+        skills: [],
+      },
+    });
+    expect(registryUntrustedProbe.iconUrl).toBe(
+      "https://cdn.agentclientprotocol.com/registry/v1/latest/test-agent.svg",
+    );
+  });
+});

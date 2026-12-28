@@ -5,6 +5,7 @@ import {
   AcpRegistryManagedBinaryUninstallInput,
   AcpRegistryManagedBinaryUninstallResult,
   officialAcpRegistryIconUrlForAgentId,
+  resolveAcpProviderIconUrl,
   resolveOfficialAcpRegistryIconUrl,
 } from "./acpRegistry.ts";
 
@@ -32,6 +33,20 @@ describe("ACP Registry contracts", () => {
         "https://user@cdn.agentclientprotocol.com/registry/v1/latest/pi-acp.svg",
       ),
     ).toBeNull();
+  });
+
+  it("accepts HTTPS URLs and small raster data URIs for dynamic ACP provider icons", () => {
+    expect(resolveAcpProviderIconUrl("https://example.com/icons/deveco.png")).toBe(
+      "https://example.com/icons/deveco.png",
+    );
+    expect(resolveAcpProviderIconUrl("data:image/png;base64,iVBORw0KGgo=")).toBe(
+      "data:image/png;base64,iVBORw0KGgo=",
+    );
+    expect(resolveAcpProviderIconUrl("http://example.com/icon.png")).toBeNull();
+    expect(resolveAcpProviderIconUrl("https://user@example.com/icon.png")).toBeNull();
+    expect(resolveAcpProviderIconUrl("data:image/svg+xml;base64,PHN2Zz4=")).toBeNull();
+    expect(resolveAcpProviderIconUrl("javascript:alert(1)")).toBeNull();
+    expect(resolveAcpProviderIconUrl(`https://example.com/${"a".repeat(2_048)}.png`)).toBeNull();
   });
 
   it("decodes managed binary uninstall payloads and rejects unsafe agent IDs", () => {

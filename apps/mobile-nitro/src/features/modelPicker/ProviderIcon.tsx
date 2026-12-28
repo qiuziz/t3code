@@ -4,7 +4,10 @@ import {
   providerInstanceInitials,
   providerInstanceTabMetrics,
 } from "@t3tools/client-runtime/state/provider-instance-display";
-import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts/acpRegistry";
+import {
+  resolveAcpProviderIconUrl,
+  resolveOfficialAcpRegistryIconUrl,
+} from "@t3tools/contracts/acpRegistry";
 import type { ProviderIconBrand } from "@t3tools/contracts/server";
 import { memo } from "react";
 import { Image, type ImageStyleProps, Text, View } from "nitro-ui-renderer";
@@ -69,8 +72,9 @@ export const ProviderIcon = memo(function ProviderIcon(props: {
           ? OPACITY_STYLE_03
           : { opacity: props.opacity };
   const acpIconUrl =
-    props.driver === "acpRegistry" ? resolveOfficialAcpRegistryIconUrl(props.iconUrl) : null;
+    props.driver === "acpRegistry" ? resolveAcpProviderIconUrl(props.iconUrl) : null;
   if (acpIconUrl !== null) {
+    const isOfficialRegistryIcon = resolveOfficialAcpRegistryIconUrl(acpIconUrl) !== null;
     // Official ACP registry icons are SVGs; Android BitmapFactory and UIImage cannot decode raw SVG.
     const loader = isSvgIconUrl(acpIconUrl)
       ? svgImageLoaderFor(acpIconUrl, Math.max(48, Math.round(props.size * 3)))
@@ -80,7 +84,11 @@ export const ProviderIcon = memo(function ProviderIcon(props: {
         image={loader}
         resizeMode="contain"
         layout={sizeLayout}
-        style={acpImageStyle(theme.foreground, props.opacity)}
+        {...(isOfficialRegistryIcon
+          ? { style: acpImageStyle(theme.foreground, props.opacity) }
+          : opacityStyle === undefined
+            ? {}
+            : { style: opacityStyle })}
       />
     );
   }

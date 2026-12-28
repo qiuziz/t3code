@@ -162,11 +162,19 @@ function applyProviderInstanceBranding(
     explicitInstance.config !== null && typeof explicitInstance.config === "object"
       ? (explicitInstance.config as Readonly<Record<string, unknown>>)
       : null;
+  const explicitIconUrl =
+    typeof config?.iconUrl === "string" && config.iconUrl.trim()
+      ? config.iconUrl.trim()
+      : undefined;
   if (config?.source === "local") {
-    return { ...entry, acpRegistryAgentId: undefined, acpRegistryIconUrl: undefined };
+    return {
+      ...entry,
+      acpRegistryAgentId: undefined,
+      ...(explicitIconUrl !== undefined ? { acpRegistryIconUrl: explicitIconUrl } : {}),
+    };
   }
   const agentId = config?.agentId;
-  const iconUrl = config?.registryIconUrl;
+  const iconUrl = explicitIconUrl ?? config?.registryIconUrl;
   return {
     ...entry,
     ...(typeof agentId === "string" && agentId.trim()

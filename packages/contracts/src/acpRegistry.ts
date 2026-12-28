@@ -19,6 +19,10 @@ const AcpRegistryAgentId = TrimmedNonEmptyString.check(
 const ACP_REGISTRY_CDN_HOSTNAME = "cdn.agentclientprotocol.com";
 const ACP_REGISTRY_AGENT_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 
+const ACP_PROVIDER_ICON_MAX_LENGTH = 2_048;
+const RASTER_IMAGE_DATA_URL_PATTERN =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=]+$/i;
+
 export function officialAcpRegistryIconUrlForAgentId(
   agentId: string | null | undefined,
 ): string | null {
@@ -42,6 +46,31 @@ export function resolveOfficialAcpRegistryIconUrl(icon: string | null | undefine
       return null;
     }
     return url.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Validates a user- or local-agent-supplied ACP provider icon URL without restricting it to the
+ * official registry CDN. Permits credential-free HTTPS URLs and small raster data URIs.
+ */
+export function resolveAcpProviderIconUrl(icon: string | null | undefined): string | null {
+  if (!icon) return null;
+  const trimmed = icon.trim();
+  if (!trimmed || trimmed.length > ACP_PROVIDER_ICON_MAX_LENGTH) return null;
+  if (RASTER_IMAGE_DATA_URL_PATTERN.test(trimmed)) return trimmed;
+  try {
+    const url = new URL(trimmed);
+    if (
+      url.protocol !== "https:" ||
+      url.hostname === "" ||
+      url.username !== "" ||
+      url.password !== ""
+    ) {
+      return null;
+    }
+    return url.href.length <= ACP_PROVIDER_ICON_MAX_LENGTH ? url.href : null;
   } catch {
     return null;
   }
