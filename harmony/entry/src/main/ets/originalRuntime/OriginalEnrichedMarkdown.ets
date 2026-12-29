@@ -48,6 +48,10 @@ interface MdInlineRun {
 
 interface LinkPressPayload { url: string; }
 
+interface MdTableLayoutCache {
+  widths: number[];
+}
+
 interface MdBlock {
   kind: 'paragraph' | 'heading' | 'code' | 'quote' | 'list' | 'hr' | 'table' | 'image';
   level: number;
@@ -57,6 +61,7 @@ interface MdBlock {
   runs: MdInlineRun[];
   tableHeaders?: string[];
   tableRows?: string[][];
+  tableAlignments?: string[];
   imageUrl?: string;
   imageAlt?: string;
 }
@@ -246,6 +251,12 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
         return s.split('|').map((cell: string): string => cell.trim());
       };
       const headers = splitTableRow(trimmed);
+      const alignments: string[] = splitTableRow(lines[i + 1]).map((cell: string): string => {
+        if (cell.endsWith(':')) {
+          return cell.startsWith(':') ? 'center' : 'right';
+        }
+        return 'left';
+      });
       i += 2;
       const rows: string[][] = [];
       while (i < lines.length) {
@@ -267,6 +278,7 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
         runs: [],
         tableHeaders: headers,
         tableRows: rows,
+        tableAlignments: alignments,
       });
       continue;
     }
@@ -364,6 +376,9 @@ export struct OriginalEnrichedMarkdownView {
   @State private codeFontSize: number = 13;
   @State private maxLines: number = 0;
   @State private selectable: boolean = true;
+  private tableLayoutCache: MdTableLayoutCache[] = [];
+  private tableCacheMarkdown: string = '';
+  private tableCacheFontSize: number = 0;
   private lastMarkdown: string = '';
   private componentName: string = 'EnrichedMarkdownText';
   private contentHash: number = 0;
@@ -400,6 +415,7 @@ export struct OriginalEnrichedMarkdownView {
     const md: string = typeof raw.markdown === 'string' ? raw.markdown : '';
     if (md !== this.lastMarkdown || (this.blocks.length === 0 && md.length > 0)) {
       this.lastMarkdown = md;
+      this.tableLayoutCache = [];
       this.contentHash = this.computeContentHash(md);
       this.blocks = parseMarkdownBlocks(md);
     }
@@ -458,6 +474,112 @@ export struct OriginalEnrichedMarkdownView {
     return this.baseFontSize + 1;
   }
 
+  // iOS TableContainerView.m:214-240: each column takes the widest cell across all rows.
+  private tableCellWidth(text: string, header: boolean): number {
+    const horizontalPadding: number = 20;
+    const fontSize: number = Math.max(12, this.baseFontSize - 1);
+    let measured: number = 0;
+    try {
+      const ui = this.getUIContext();
+      const px: number = ui.getMeasureUtils().measureText({
+        textContent: text,
+        fontSize: fontSize,
+        fontWeight: header ? FontWeight.Medium : FontWeight.Normal,
+      });
+      measured = ui.px2vp(px);
+    } catch (_err) {
+      measured = 0;
+    }
+    if (!Number.isFinite(measured) || (measured <= 0 && text.length > 0)) {
+      measured = 0;
+      for (let i = 0; i < text.length; i++) {
+        measured += text.charCodeAt(i) > 0x7f ? fontSize : fontSize * 0.6;
+      }
+    }
+    // Add 1vp for the right-hand border so the measured text does not wrap unnecessarily.
+    const padding: number = horizontalPadding + 1;
+    return Math.min(Math.max(Math.ceil(measured) + padding, 60), 300 + padding);
+  }
+
+  private tableColumnWidths(block: MdBlock, index: number): number[] {
+    const fontSize: number = this.baseFontSize;
+    if (this.tableCacheMarkdown !== this.lastMarkdown || this.tableCacheFontSize !== fontSize) {
+      this.tableLayoutCache = [];
+      this.tableCacheMarkdown = this.lastMarkdown;
+      this.tableCacheFontSize = fontSize;
+    }
+    if (index >= 0 && index < this.tableLayoutCache.length) {
+      const cached: MdTableLayoutCache | undefined = this.tableLayoutCache[index];
+      if (cached !== undefined) return cached.widths;
+    }
+    const headers: string[] = block.tableHeaders ?? [];
+    const widths: number[] = headers.map((cell: string): number => this.tableCellWidth(cell, true));
+    for (const row of block.tableRows ?? []) {
+      for (let column = 0; column < widths.length && column < row.length; column++) {
+        widths[column] = Math.max(widths[column], this.tableCellWidth(row[column], false));
+      }
+    }
+    if (index >= 0) this.tableLayoutCache[index] = { widths: widths };
+    return widths;
+  }
+
+  private tableTextAlign(block: MdBlock, column: number): TextAlign {
+    const alignments: string[] = block.tableAlignments ?? [];
+    if (column < alignments.length) {
+      if (alignments[column] === 'center') return TextAlign.Center;
+      if (alignments[column] === 'right') return TextAlign.End;
+    }
+    return TextAlign.Start;
+  }
+
+  @Builder
+  private renderTable(block: MdBlock, widths: number[]) {
+    Scroll() {
+      Column() {
+        Row() {
+          ForEach(block.tableHeaders ?? [], (cell: string, column?: number) => {
+            Text(cell)
+              .fontSize(Math.max(12, this.baseFontSize - 1))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.textColor)
+              .width(widths[column ?? 0])
+              .flexShrink(0)
+              .textAlign(this.tableTextAlign(block, column ?? 0))
+              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+              .border({ width: { right: 1 }, color: this.codeBorder })
+          })
+        }
+        .alignItems(VerticalAlign.Top)
+        .backgroundColor(this.codeBg)
+        .border({ width: { bottom: 1 }, color: this.codeBorder })
+
+        ForEach(block.tableRows ?? [], (rowCells: string[]) => {
+          Row() {
+            ForEach(rowCells, (cell: string, column?: number) => {
+              Text(cell)
+                .fontSize(Math.max(12, this.baseFontSize - 1))
+                .fontColor(this.textColor)
+                .width(widths[column ?? 0])
+                .flexShrink(0)
+                .textAlign(this.tableTextAlign(block, column ?? 0))
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .border({ width: { right: 1 }, color: this.codeBorder })
+            })
+          }
+          .alignItems(VerticalAlign.Top)
+          .border({ width: { bottom: 1 }, color: this.codeBorder })
+        })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .border({ width: 1, color: this.codeBorder, radius: 8 })
+      .clip(true)
+    }
+    .scrollable(ScrollDirection.Horizontal)
+    .align(Alignment.TopStart)
+    .scrollBar(BarState.Off)
+    .width('100%')
+  }
+
   @Builder
   private renderRuns(runs: MdInlineRun[], fontSize: number, bold: boolean): void {
     Text() {
@@ -504,7 +626,7 @@ export struct OriginalEnrichedMarkdownView {
   build() {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
       Column({ space: 6 }) {
-        ForEach(this.blocks, (block: MdBlock) => {
+        ForEach(this.blocks, (block: MdBlock, index?: number) => {
           if (block.kind === 'code') {
             Column({ space: 4 }) {
               if (block.lang.length > 0) {
@@ -545,42 +667,7 @@ export struct OriginalEnrichedMarkdownView {
             }
             .width('100%')
           } else if (block.kind === 'table' && block.tableHeaders && block.tableHeaders.length > 0) {
-            Scroll() {
-              Column() {
-                Row() {
-                  ForEach(block.tableHeaders, (cell: string) => {
-                    Text(cell)
-                      .fontSize(Math.max(12, this.baseFontSize - 1))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.textColor)
-                      .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-                      .constraintSize({ minWidth: 88, maxWidth: 220 })
-                      .border({ width: { right: 1 }, color: this.codeBorder })
-                  })
-                }
-                .backgroundColor(this.codeBg)
-                .border({ width: { bottom: 1 }, color: this.codeBorder })
-
-                ForEach(block.tableRows ?? [], (rowCells: string[]) => {
-                  Row() {
-                    ForEach(rowCells, (cell: string) => {
-                      Text(cell)
-                        .fontSize(Math.max(12, this.baseFontSize - 1))
-                        .fontColor(this.textColor)
-                        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                        .constraintSize({ minWidth: 88, maxWidth: 220 })
-                        .border({ width: { right: 1 }, color: this.codeBorder })
-                    })
-                  }
-                  .border({ width: { bottom: 1 }, color: this.codeBorder })
-                })
-              }
-              .border({ width: 1, color: this.codeBorder, radius: 8 })
-              .clip(true)
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .width('100%')
+            this.renderTable(block, this.tableColumnWidths(block, index ?? -1))
           } else if (block.kind === 'heading') {
             this.renderRuns(block.runs, this.headingFontSize(block.level), true)
           } else if (block.kind === 'quote') {
