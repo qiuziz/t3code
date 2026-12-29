@@ -18,6 +18,43 @@ class LinkLease {
   valid(): boolean { return this.live && this.current(); }
 }
 const leases: Map<RNInstance, LinkLease> = new Map<RNInstance, LinkLease>();
+let pendingDeepLinkUrl: string | null = null;
+
+function isAllowedOriginalDeepLink(url: string): boolean {
+  if (typeof url !== 'string' || url.length === 0 || url.length > 4096) { return false; }
+  const lower: string = url.toLowerCase();
+  return lower.indexOf('t3code://pair?') === 0 || lower.indexOf('t3code://threads/') === 0;
+}
+
+/** Delivers a validated t3code:// deep link from EntryAbility to the active RN Linking bridge. */
+function normalizeOriginalDeepLink(url: string): string {
+  if (url.toLowerCase().indexOf('t3code://pair?') === 0) {
+    return 't3code://connections/new?' + url.substring('t3code://pair?'.length);
+  }
+  return url;
+}
+
+export function deliverOriginalDeepLink(rawUrl: string): boolean {
+  if (!isAllowedOriginalDeepLink(rawUrl)) { return false; }
+  const url: string = normalizeOriginalDeepLink(rawUrl);
+  let delivered: boolean = false;
+  leases.forEach((lease: LinkLease): void => {
+    if (!lease.valid()) { return; }
+    if (!lease.ready) {
+      lease.cold = url;
+      lease.last = url;
+    } else {
+      lease.last = url;
+      lease.instance.emitDeviceEvent('url', new OriginalUrlEvent(url));
+      lease.instance.emitDeviceEvent('T3OriginalExpoLinking::onURLReceived', new OriginalUrlEvent(url));
+    }
+    delivered = true;
+  });
+  if (!delivered) {
+    pendingDeepLinkUrl = url;
+  }
+  return true;
+}
 export class OriginalLinkWindow {
   private readonly lease: LinkLease;
 
@@ -57,6 +94,11 @@ export class OriginalLinkWindow {
 export function bindOriginalLinkWindow(owner: RNInstance, current: () => boolean): OriginalLinkWindow | null {
   if (leases.has(owner) || !current()) { return null; }
   const lease = new LinkLease(owner, current);
+  if (pendingDeepLinkUrl !== null) {
+    lease.cold = pendingDeepLinkUrl;
+    lease.last = pendingDeepLinkUrl;
+    pendingDeepLinkUrl = null;
+  }
   leases.set(owner, lease);
   return new OriginalLinkWindow(lease);
 }

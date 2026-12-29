@@ -1,3 +1,4 @@
+/* oxlint-disable eslint/no-unused-vars eslint/no-unused-expressions react/refs react/memo-dependencies -- Legacy Harmony CJS FlatList shim for @legendapp/list */
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const React = require("react");
@@ -33,6 +34,13 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     totalSize: 0,
     footerSize: 0,
     headerSize: 0,
+    sizes: new Map(),
+    indexByKey: function () {
+      return undefined;
+    },
+    positionAtIndex: function () {
+      return undefined;
+    },
     listen: function (cb) {
       if (typeof cb === "function") listenersRef.current.add(cb);
       return function () {
@@ -89,48 +97,61 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     return readInsetNumber(contentInsetEndAdjustment);
   });
   const [reportedTopInset, setReportedTopInset] = React.useState(0);
-  const syncEndAdjustment = React.useCallback(function () {
-    const next = readInsetNumber(contentInsetEndAdjustment);
-    if (next > 0) {
-      setReportedBottomInset(function (prev) {
-        return Math.abs(prev - next) >= 1 ? next : prev;
-      });
-    }
-  }, [contentInsetEndAdjustment]);
-  React.useEffect(function () {
-    syncEndAdjustment();
-    if (!contentInsetEndAdjustment) return undefined;
-    const t1 = setTimeout(syncEndAdjustment, 120);
-    const t2 = setTimeout(syncEndAdjustment, 400);
-    let subShow = null;
-    let subHide = null;
-    try {
-      if (Keyboard && typeof Keyboard.addListener === "function") {
-        subShow = Keyboard.addListener("keyboardDidShow", syncEndAdjustment);
-        subHide = Keyboard.addListener("keyboardDidHide", syncEndAdjustment);
+  const syncEndAdjustment = React.useCallback(
+    function () {
+      const next = readInsetNumber(contentInsetEndAdjustment);
+      if (next > 0) {
+        setReportedBottomInset(function (prev) {
+          return Math.abs(prev - next) >= 1 ? next : prev;
+        });
       }
-    } catch {}
-    return function () {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      try { subShow && subShow.remove && subShow.remove(); } catch {}
-      try { subHide && subHide.remove && subHide.remove(); } catch {}
-    };
-  }, [syncEndAdjustment, safeData.length, dataKey]);
+    },
+    [contentInsetEndAdjustment],
+  );
+  React.useEffect(
+    function () {
+      syncEndAdjustment();
+      if (!contentInsetEndAdjustment) return undefined;
+      const t1 = setTimeout(syncEndAdjustment, 120);
+      const t2 = setTimeout(syncEndAdjustment, 400);
+      let subShow = null;
+      let subHide = null;
+      try {
+        if (Keyboard && typeof Keyboard.addListener === "function") {
+          subShow = Keyboard.addListener("keyboardDidShow", syncEndAdjustment);
+          subHide = Keyboard.addListener("keyboardDidHide", syncEndAdjustment);
+        }
+      } catch {}
+      return function () {
+        clearTimeout(t1);
+        clearTimeout(t2);
+        try {
+          subShow && subShow.remove && subShow.remove();
+        } catch {}
+        try {
+          subHide && subHide.remove && subHide.remove();
+        } catch {}
+      };
+    },
+    [syncEndAdjustment, safeData.length, dataKey],
+  );
   const startReachedFiredRef = React.useRef(false);
   const prevFirstKeyRef = React.useRef(null);
   const prevDataLenRef = React.useRef(safeData.length);
   const prevContentHeightRef = React.useRef(0);
   const initialScrolledKeyRef = React.useRef(null);
 
-  const resolveKey = React.useCallback(function (item, index) {
-    if (typeof keyExtractor === "function") {
-      try {
-        return String(keyExtractor(item, index));
-      } catch {}
-    }
-    return String(index);
-  }, [keyExtractor]);
+  const resolveKey = React.useCallback(
+    function (item, index) {
+      if (typeof keyExtractor === "function") {
+        try {
+          return String(keyExtractor(item, index));
+        } catch {}
+      }
+      return String(index);
+    },
+    [keyExtractor],
+  );
 
   // Reset start-reached guard when list grows (older history page prepended)
   const firstKey = safeData.length > 0 ? resolveKey(safeData[0], 0) : null;
@@ -148,31 +169,69 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   prevFirstKeyRef.current = firstKey;
   prevDataLenRef.current = safeData.length;
 
-  React.useImperativeHandle(ref, function () {
-    return {
-      scrollToIndex: function (params) { try { innerRef.current && innerRef.current.scrollToIndex(params); } catch {} },
-      scrollToOffset: function (params) { try { innerRef.current && innerRef.current.scrollToOffset(params); } catch {} },
-      scrollToEnd: function (params) { try { innerRef.current && innerRef.current.scrollToEnd(params); } catch {} },
-      scrollToItem: function (params) { try { innerRef.current && innerRef.current.scrollToItem(params); } catch {} },
-      getNativeScrollRef: function () { return innerRef.current; },
-      getState: function () { return scrollMetricsRef.current; },
-      reportContentInset: function (inset) {
-        if (!inset || typeof inset !== "object") return;
-        if (typeof inset.bottom === "number" && Number.isFinite(inset.bottom) && inset.bottom >= 0) {
-          setReportedBottomInset(function (prev) {
-            return Math.abs(prev - inset.bottom) >= 1 ? inset.bottom : prev;
-          });
-        }
-        if (typeof inset.top === "number" && Number.isFinite(inset.top) && inset.top >= 0) {
-          setReportedTopInset(function (prev) {
-            return Math.abs(prev - inset.top) >= 1 ? inset.top : prev;
-          });
-        }
-      },
-      scrollIndexIntoView: function (params) { try { innerRef.current && innerRef.current.scrollToIndex(params); } catch {} },
-      flashScrollIndicators: function () { try { innerRef.current && innerRef.current.flashScrollIndicators && innerRef.current.flashScrollIndicators(); } catch {} },
-    };
-  }, []);
+  React.useImperativeHandle(
+    ref,
+    function () {
+      return {
+        scrollToIndex: function (params) {
+          try {
+            innerRef.current && innerRef.current.scrollToIndex(params);
+          } catch {}
+        },
+        scrollToOffset: function (params) {
+          try {
+            innerRef.current && innerRef.current.scrollToOffset(params);
+          } catch {}
+        },
+        scrollToEnd: function (params) {
+          try {
+            innerRef.current && innerRef.current.scrollToEnd(params);
+          } catch {}
+        },
+        scrollToItem: function (params) {
+          try {
+            innerRef.current && innerRef.current.scrollToItem(params);
+          } catch {}
+        },
+        getNativeScrollRef: function () {
+          return innerRef.current;
+        },
+        getState: function () {
+          return scrollMetricsRef.current;
+        },
+        reportContentInset: function (inset) {
+          if (!inset || typeof inset !== "object") return;
+          if (
+            typeof inset.bottom === "number" &&
+            Number.isFinite(inset.bottom) &&
+            inset.bottom >= 0
+          ) {
+            setReportedBottomInset(function (prev) {
+              return Math.abs(prev - inset.bottom) >= 1 ? inset.bottom : prev;
+            });
+          }
+          if (typeof inset.top === "number" && Number.isFinite(inset.top) && inset.top >= 0) {
+            setReportedTopInset(function (prev) {
+              return Math.abs(prev - inset.top) >= 1 ? inset.top : prev;
+            });
+          }
+        },
+        scrollIndexIntoView: function (params) {
+          try {
+            innerRef.current && innerRef.current.scrollToIndex(params);
+          } catch {}
+        },
+        flashScrollIndicators: function () {
+          try {
+            innerRef.current &&
+              innerRef.current.flashScrollIndicators &&
+              innerRef.current.flashScrollIndicators();
+          } catch {}
+        },
+      };
+    },
+    [],
+  );
 
   const loadedKeyRef = React.useRef(null);
   const readyKeyRef = React.useRef(null);
@@ -182,106 +241,159 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   onReadyRef.current = onReady;
   const currentKey = dataKey !== undefined && dataKey !== null ? String(dataKey) : "__default__";
   const hasData = safeData.length > 0;
-  React.useEffect(function () {
-    const token = currentKey + ":" + (hasData ? "1" : "0");
-    if (loadedKeyRef.current !== token && typeof onLoadRef.current === "function") {
-      loadedKeyRef.current = token;
-      try { onLoadRef.current({ elapsedTimeInMs: 0 }); } catch {}
-    }
-    if (readyKeyRef.current !== token && typeof onReadyRef.current === "function") {
-      readyKeyRef.current = token;
-      try { onReadyRef.current(); } catch {}
-    }
-  }, [currentKey, hasData]);
+  React.useEffect(
+    function () {
+      const token = currentKey + ":" + (hasData ? "1" : "0");
+      if (loadedKeyRef.current !== token && typeof onLoadRef.current === "function") {
+        loadedKeyRef.current = token;
+        try {
+          onLoadRef.current({ elapsedTimeInMs: 0 });
+        } catch {}
+      }
+      if (readyKeyRef.current !== token && typeof onReadyRef.current === "function") {
+        readyKeyRef.current = token;
+        try {
+          onReadyRef.current();
+        } catch {}
+      }
+    },
+    [currentKey, hasData],
+  );
 
   const notifyListeners = React.useCallback(function () {
     listenersRef.current.forEach(function (cb) {
-      try { cb(scrollMetricsRef.current); } catch {}
+      try {
+        cb(scrollMetricsRef.current);
+      } catch {}
     });
   }, []);
 
-  const wrappedRenderItem = React.useCallback(function (info) {
-    if (typeof renderItem !== "function") return null;
-    const itemType = typeof getItemType === "function" ? getItemType(info.item, info.index) : undefined;
-    return renderItem({ item: info.item, index: info.index, type: itemType, separators: info.separators });
-  }, [renderItem, getItemType]);
+  const wrappedRenderItem = React.useCallback(
+    function (info) {
+      if (typeof renderItem !== "function") return null;
+      const itemType =
+        typeof getItemType === "function" ? getItemType(info.item, info.index) : undefined;
+      return renderItem({
+        item: info.item,
+        index: info.index,
+        type: itemType,
+        separators: info.separators,
+      });
+    },
+    [renderItem, getItemType],
+  );
 
-  const wrappedOnScroll = React.useCallback(function (e) {
-    try {
-      const ne = e && e.nativeEvent;
-      if (ne && ne.contentOffset && ne.layoutMeasurement && ne.contentSize) {
-        const y = ne.contentOffset.y || 0;
-        const h = ne.layoutMeasurement.height || 0;
-        const ch = ne.contentSize.height || 0;
-        const dist = Math.max(0, ch - (y + h));
-        const endThresholdRatio = typeof maintainScrollAtEndThreshold === "number" ? maintainScrollAtEndThreshold : 0.1;
-        const endThresholdPx = Math.max(24, h * endThresholdRatio);
-        const startThresholdRatio = typeof onStartReachedThreshold === "number" ? onStartReachedThreshold : 0.2;
-        const startThresholdPx = Math.max(32, h * startThresholdRatio);
-        const isAtEnd = y + h >= ch - endThresholdPx;
-        const isAtStart = y <= 4;
+  const wrappedOnScroll = React.useCallback(
+    function (e) {
+      try {
+        const ne = e && e.nativeEvent;
+        if (ne && ne.contentOffset && ne.layoutMeasurement && ne.contentSize) {
+          const y = ne.contentOffset.y || 0;
+          const h = ne.layoutMeasurement.height || 0;
+          const ch = ne.contentSize.height || 0;
+          const dist = Math.max(0, ch - (y + h));
+          const endThresholdRatio =
+            typeof maintainScrollAtEndThreshold === "number" ? maintainScrollAtEndThreshold : 0.1;
+          const endThresholdPx = Math.max(24, h * endThresholdRatio);
+          const startThresholdRatio =
+            typeof onStartReachedThreshold === "number" ? onStartReachedThreshold : 0.2;
+          const startThresholdPx = Math.max(32, h * startThresholdRatio);
+          const isAtEnd = y + h >= ch - endThresholdPx;
+          const isAtStart = y <= 4;
 
-        scrollMetricsRef.current = {
-          ...scrollMetricsRef.current,
-          scroll: y,
-          scrollLength: h,
-          contentLength: ch,
-          distanceFromEnd: dist,
-          totalSize: ch,
-          isAtStart: isAtStart,
-          isAtEnd: isAtEnd,
-          isFollowingEnd: isAtEnd,
-        };
-        notifyListeners();
+          scrollMetricsRef.current = {
+            ...scrollMetricsRef.current,
+            scroll: y,
+            scrollLength: h,
+            contentLength: ch,
+            distanceFromEnd: dist,
+            totalSize: ch,
+            isAtStart: isAtStart,
+            isAtEnd: isAtEnd,
+            isFollowingEnd: isAtEnd,
+          };
+          notifyListeners();
 
-        if (typeof onStartReached === "function" && ch > h) {
-          if (y <= startThresholdPx) {
-            if (!startReachedFiredRef.current) {
-              startReachedFiredRef.current = true;
-              try { onStartReached({ distanceFromStart: Math.max(0, y) }); } catch {}
+          if (typeof onStartReached === "function" && ch > h) {
+            if (y <= startThresholdPx) {
+              if (!startReachedFiredRef.current) {
+                startReachedFiredRef.current = true;
+                try {
+                  onStartReached({ distanceFromStart: Math.max(0, y) });
+                } catch {}
+              }
+            } else if (y > startThresholdPx * 1.5) {
+              startReachedFiredRef.current = false;
             }
-          } else if (y > startThresholdPx * 1.5) {
-            startReachedFiredRef.current = false;
           }
         }
+      } catch {}
+      if (typeof onScroll === "function") onScroll(e);
+    },
+    [
+      onScroll,
+      onStartReached,
+      onStartReachedThreshold,
+      maintainScrollAtEndThreshold,
+      notifyListeners,
+    ],
+  );
+
+  const wrappedOnContentSizeChange = React.useCallback(
+    function (w, ch) {
+      const prevCh = prevContentHeightRef.current;
+      prevContentHeightRef.current = ch;
+      const metrics = scrollMetricsRef.current;
+      scrollMetricsRef.current = {
+        ...metrics,
+        contentLength: ch,
+        totalSize: ch,
+      };
+      notifyListeners();
+
+      if (
+        initialScrollAtEnd &&
+        safeData.length > 0 &&
+        ch > 0 &&
+        initialScrolledKeyRef.current !== currentKey
+      ) {
+        initialScrolledKeyRef.current = currentKey;
+        try {
+          innerRef.current && innerRef.current.scrollToEnd({ animated: false });
+        } catch {}
+      } else if (
+        maintainVisibleContentPosition &&
+        prependedRef.current &&
+        prevCh > 0 &&
+        ch > prevCh
+      ) {
+        prependedRef.current = false;
+        const delta = ch - prevCh;
+        const targetOffset = Math.max(0, (metrics.scroll || 0) + delta);
+        try {
+          innerRef.current &&
+            innerRef.current.scrollToOffset({ offset: targetOffset, animated: false });
+        } catch {}
+      } else if (maintainScrollAtEnd && metrics.isAtEnd && ch > prevCh) {
+        try {
+          innerRef.current && innerRef.current.scrollToEnd({ animated: false });
+        } catch {}
       }
-    } catch {}
-    if (typeof onScroll === "function") onScroll(e);
-  }, [onScroll, onStartReached, onStartReachedThreshold, maintainScrollAtEndThreshold, notifyListeners]);
 
-  const wrappedOnContentSizeChange = React.useCallback(function (w, ch) {
-    const prevCh = prevContentHeightRef.current;
-    prevContentHeightRef.current = ch;
-    const metrics = scrollMetricsRef.current;
-    scrollMetricsRef.current = {
-      ...metrics,
-      contentLength: ch,
-      totalSize: ch,
-    };
-    notifyListeners();
-
-    if (initialScrollAtEnd && safeData.length > 0 && ch > 0 && initialScrolledKeyRef.current !== currentKey) {
-      initialScrolledKeyRef.current = currentKey;
-      try {
-        innerRef.current && innerRef.current.scrollToEnd({ animated: false });
-      } catch {}
-    } else if (maintainVisibleContentPosition && prependedRef.current && prevCh > 0 && ch > prevCh) {
-      prependedRef.current = false;
-      const delta = ch - prevCh;
-      const targetOffset = Math.max(0, (metrics.scroll || 0) + delta);
-      try {
-        innerRef.current && innerRef.current.scrollToOffset({ offset: targetOffset, animated: false });
-      } catch {}
-    } else if (maintainScrollAtEnd && metrics.isAtEnd && ch > prevCh) {
-      try {
-        innerRef.current && innerRef.current.scrollToEnd({ animated: false });
-      } catch {}
-    }
-
-    if (typeof onContentSizeChange === "function") {
-      onContentSizeChange(w, ch);
-    }
-  }, [initialScrollAtEnd, safeData.length, currentKey, maintainVisibleContentPosition, maintainScrollAtEnd, onContentSizeChange, notifyListeners]);
+      if (typeof onContentSizeChange === "function") {
+        onContentSizeChange(w, ch);
+      }
+    },
+    [
+      initialScrollAtEnd,
+      safeData.length,
+      currentKey,
+      maintainVisibleContentPosition,
+      maintainScrollAtEnd,
+      onContentSizeChange,
+      notifyListeners,
+    ],
+  );
 
   const resolvedMaintainVisibleContentPosition =
     maintainVisibleContentPosition === true
@@ -290,31 +402,54 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         ? maintainVisibleContentPosition
         : undefined;
 
-  const propContentInset = rest && rest.contentInset && typeof rest.contentInset === "object"
-    ? rest.contentInset
-    : null;
+  const propContentInset =
+    rest && rest.contentInset && typeof rest.contentInset === "object" ? rest.contentInset : null;
   const endAdjNow = readInsetNumber(contentInsetEndAdjustment);
-  const propBottomInset = propContentInset && typeof propContentInset.bottom === "number" && Number.isFinite(propContentInset.bottom)
-    ? Math.max(0, propContentInset.bottom)
-    : 0;
-  const propTopInset = propContentInset && typeof propContentInset.top === "number" && Number.isFinite(propContentInset.top)
-    ? Math.max(0, propContentInset.top)
-    : 0;
-  const keyboardBottomOffset = typeof keyboardOffset === "number" && Number.isFinite(keyboardOffset) && keyboardOffset > 0 ? keyboardOffset : 0;
-  const anchoredSpace = typeof anchoredEndSpace === "number" && Number.isFinite(anchoredEndSpace) && anchoredEndSpace > 0 ? anchoredEndSpace : 0;
-  const effectiveBottomInset = Math.max(reportedBottomInset, endAdjNow, propBottomInset, keyboardBottomOffset, anchoredSpace);
+  const propBottomInset =
+    propContentInset &&
+    typeof propContentInset.bottom === "number" &&
+    Number.isFinite(propContentInset.bottom)
+      ? Math.max(0, propContentInset.bottom)
+      : 0;
+  const propTopInset =
+    propContentInset &&
+    typeof propContentInset.top === "number" &&
+    Number.isFinite(propContentInset.top)
+      ? Math.max(0, propContentInset.top)
+      : 0;
+  const keyboardBottomOffset =
+    typeof keyboardOffset === "number" && Number.isFinite(keyboardOffset) && keyboardOffset > 0
+      ? keyboardOffset
+      : 0;
+  const anchoredSpace =
+    typeof anchoredEndSpace === "number" &&
+    Number.isFinite(anchoredEndSpace) &&
+    anchoredEndSpace > 0
+      ? anchoredEndSpace
+      : 0;
+  const effectiveBottomInset = Math.max(
+    reportedBottomInset,
+    endAdjNow,
+    propBottomInset,
+    keyboardBottomOffset,
+    anchoredSpace,
+  );
   const effectiveTopInset = Math.max(reportedTopInset, propTopInset);
   const flatContentStyle = contentContainerStyle ? StyleSheet.flatten(contentContainerStyle) : null;
-  const basePaddingBottom = flatContentStyle && typeof flatContentStyle.paddingBottom === "number"
-    ? flatContentStyle.paddingBottom
-    : 0;
-  const basePaddingTop = flatContentStyle && typeof flatContentStyle.paddingTop === "number"
-    ? flatContentStyle.paddingTop
-    : 0;
+  const basePaddingBottom =
+    flatContentStyle && typeof flatContentStyle.paddingBottom === "number"
+      ? flatContentStyle.paddingBottom
+      : 0;
+  const basePaddingTop =
+    flatContentStyle && typeof flatContentStyle.paddingTop === "number"
+      ? flatContentStyle.paddingTop
+      : 0;
   const insetStyle =
     effectiveBottomInset > 0 || effectiveTopInset > 0
       ? {
-          ...(effectiveBottomInset > 0 ? { paddingBottom: basePaddingBottom + effectiveBottomInset } : null),
+          ...(effectiveBottomInset > 0
+            ? { paddingBottom: basePaddingBottom + effectiveBottomInset }
+            : null),
           ...(effectiveTopInset > 0 ? { paddingTop: basePaddingTop + effectiveTopInset } : null),
         }
       : null;
@@ -330,7 +465,11 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     ref: innerRef,
     data: safeData,
     renderItem: wrappedRenderItem,
-    keyExtractor: keyExtractor || function (_item, index) { return String(index); },
+    keyExtractor:
+      keyExtractor ||
+      function (_item, index) {
+        return String(index);
+      },
     contentContainerStyle: resolvedContentContainerStyle,
     maintainVisibleContentPosition: resolvedMaintainVisibleContentPosition,
     onScroll: wrappedOnScroll,
@@ -338,17 +477,24 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     onEndReached: onEndReached,
     scrollEventThrottle: rest.scrollEventThrottle || 16,
     removeClippedSubviews: false,
-    onScrollToIndexFailed: rest.onScrollToIndexFailed || function (info) {
-      try {
-        const est = (info && typeof info.averageItemLength === "number" ? info.averageItemLength : 72) * (info && typeof info.index === "number" ? info.index : 0);
-        innerRef.current && innerRef.current.scrollToOffset({ offset: Math.max(0, est), animated: false });
-      } catch {}
-    },
+    onScrollToIndexFailed:
+      rest.onScrollToIndexFailed ||
+      function (info) {
+        try {
+          const est =
+            (info && typeof info.averageItemLength === "number" ? info.averageItemLength : 72) *
+            (info && typeof info.index === "number" ? info.index : 0);
+          innerRef.current &&
+            innerRef.current.scrollToOffset({ offset: Math.max(0, est), animated: false });
+        } catch {}
+      },
   });
 });
 
 function useViewabilityAmount(_id, _cb) {}
-function useKeyboardScrollToEnd() { return { onScroll: undefined }; }
+function useKeyboardScrollToEnd() {
+  return { onScroll: undefined };
+}
 
 exports.LegendList = LegendList;
 exports.AnimatedLegendList = LegendList;

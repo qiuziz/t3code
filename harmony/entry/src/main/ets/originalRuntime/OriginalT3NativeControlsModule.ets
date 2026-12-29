@@ -314,6 +314,20 @@ class OriginalT3NativeControlsModule extends UITurboModule {
     }
   }
 
+  // Harmony SQLite relationalStore stores cache payloads as UTF-8 TEXT directly;
+  // mobile-database.ts accepts string | Uint8Array and reads plain strings without decompression.
+  public async compressText(text: string): Promise<string> {
+    return typeof text === "string" ? text : "";
+  }
+
+  public async decompressText(data: Object): Promise<string | null> {
+    return typeof data === "string" ? data : null;
+  }
+
+  public async isProtectedDataAvailable(): Promise<boolean> {
+    return true;
+  }
+
   public async saveImageToLibrary(uri: string, mimeType: string, name: string): Promise<void> {
     const localPath = stripFileScheme(uri);
     if (!localPath) return;

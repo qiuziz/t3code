@@ -96,6 +96,9 @@ class OriginalT3NativeControlsModule final : public rnoh::ArkTSTurboModule {
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(dismissFile, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(shareFileFromSource, 3));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(saveImageToLibrary, 3));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(compressText, 1));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(decompressText, 1));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(isProtectedDataAvailable, 0));
   }
 
   jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {
@@ -108,6 +111,17 @@ class OriginalT3NativeControlsModule final : public rnoh::ArkTSTurboModule {
       return vp;
     }
     return ArkTSTurboModule::get(rt, propName);
+  }
+};
+
+class OriginalT3WebSocketModule final : public rnoh::ArkTSTurboModule {
+ public:
+  explicit OriginalT3WebSocketModule(rnoh::ArkTSTurboModule::Context context)
+      : ArkTSTurboModule(std::move(context), "T3WebSocket") {
+    methodMap_.insert(ARK_METHOD_METADATA(connect, 2));
+    methodMap_.insert(ARK_METHOD_METADATA(sendText, 2));
+    methodMap_.insert(ARK_METHOD_METADATA(sendBinary, 2));
+    methodMap_.insert(ARK_METHOD_METADATA(close, 3));
   }
 };
 
@@ -203,6 +217,7 @@ class OriginalT3BridgeModulesFactory final : public rnoh::TurboModuleFactoryDele
     if (name == "T3ComposerEditor") return std::make_shared<OriginalT3ComposerEditorModule>(std::move(context));
     if (name == "T3ReviewDiffSurface") return std::make_shared<OriginalT3ReviewDiffSurfaceModule>(std::move(context));
     if (name == "T3NativeControls") return std::make_shared<OriginalT3NativeControlsModule>(std::move(context));
+    if (name == "T3WebSocket") return std::make_shared<OriginalT3WebSocketModule>(std::move(context));
     if (name == "ExpoPasteInput" || name == "ExpoBlur" || name == "SymbolModule") {
       return std::make_shared<OriginalEmptyExpoModule>(std::move(context), name);
     }

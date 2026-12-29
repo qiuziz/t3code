@@ -1,6 +1,7 @@
 import { systemShare } from '@kit.ShareKit';
 import { RendererBootPreference } from '../renderer/RendererBootPreference';
 import { RendererWindowScope, setRendererWindowScope } from '../renderer/RendererWindowScope';
+import { deliverOriginalDeepLink } from '../originalRuntime/OriginalExpoLinkingPackage';
 import { RendererRootRequest, reserveRendererRoot } from '../renderer/RendererRootRequest';
 import { originalRendererLaunchQualified } from '../OriginalRendererLaunchGate';
 import { IncomingShareRecord, receiveIncomingShare, SHARE_SEND_DATA } from '../model/IncomingShare';
@@ -126,10 +127,15 @@ function routeRendererWant(scope: RendererWindowScope, want: Want): void {
     want.parameters as Record<string, Object> | null | undefined;
   if (isNewTaskShortcut(uri, fields)) { scope.offerRoute('shortcut'); return; }
   if (allowsThreadPromptWantFields(fields) && decodeThreadPromptLink(uri) !== null) {
+    deliverOriginalDeepLink(uri);
     scope.offerRoute('thread-link');
     return;
   }
-  if (pairingUrlFromWant(want).length > 0) { scope.offerRoute('pairing'); return; }
+  if (pairingUrlFromWant(want).length > 0) {
+    deliverOriginalDeepLink(uri);
+    scope.offerRoute('pairing');
+    return;
+  }
   if (fields !== undefined && fields !== null) {
     const route = notificationRouteFromFields(fields);
     if (route !== null) { scope.offerRoute('notification', route.environmentId, route.threadId); }
