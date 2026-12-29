@@ -1,4 +1,5 @@
 import { systemShare } from '@kit.ShareKit';
+import { prewarmOriginalSecureStore } from '../originalRuntime/OriginalExpoSecureStoreModule';
 import { RendererBootPreference } from '../renderer/RendererBootPreference';
 import { RendererWindowScope, setRendererWindowScope } from '../renderer/RendererWindowScope';
 import { deliverOriginalDeepLink } from '../originalRuntime/OriginalExpoLinkingPackage';
@@ -432,6 +433,18 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     this.rnIssuedInThisProcess = true;
+    // NATIVE-70: HUKS has no synchronous API, so decrypt SecureStore records before JS can call
+    // getValueWithKeySync. Bounded so a stuck HUKS service cannot block launch.
+    try {
+      await Promise.race([
+        prewarmOriginalSecureStore(this.context),
+        new Promise<void>((resolve: () => void): void => {
+          setTimeout((): void => resolve(), 3000);
+        }),
+      ]);
+    } catch (_caught) {
+      hilog.warn(DOMAIN, 'testTag', 'SecureStore prewarm failed');
+    }
     const request = new RendererRootRequest(scope, this.context, win, stage);
     this.fullRendererWindow = request;
     try { win.on('windowSizeChange', this.rendererResized); } catch (_caught) {}
