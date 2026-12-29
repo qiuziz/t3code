@@ -37,11 +37,33 @@ class LegacyDestinationSlot {
   public identity: LegacyRoute;
   public content: Content;
   public isFullScreen: boolean;
-  constructor(identity: LegacyRoute, content: Content, isFullScreen: boolean = false) {
+  public sheetHeightPercent: string;
+  constructor(
+    identity: LegacyRoute,
+    content: Content,
+    isFullScreen: boolean = false,
+    sheetHeightPercent: string = '80%',
+  ) {
     this.identity = identity;
     this.content = content;
     this.isFullScreen = isFullScreen;
+    this.sheetHeightPercent = sheetHeightPercent;
   }
+}
+
+function resolveSheetDetentPercent(raw: Object | undefined): string {
+  if (!raw || typeof raw !== 'object') return '80%';
+  const rawRecord = raw as Record<string, Object>;
+  const detents = rawRecord['sheetAllowedDetents'];
+  if (Array.isArray(detents) && detents.length > 0) {
+    const first = detents[0];
+    if (typeof first === 'number' && Number.isFinite(first) && first > 0) {
+      if (first >= 0.99) return '100%';
+      const clamped = Math.max(0.45, Math.min(0.95, first));
+      return `${Math.round(clamped * 100)}%`;
+    }
+  }
+  return '80%';
 }
 
 function liveScreen(ctx: RNComponentContext, route: LegacyRoute): RNSScreenWithBody | undefined {
@@ -442,16 +464,21 @@ struct OriginalLegacyEnvelopeHost {
       if (row.owner !== this.tag || row.activity !== 2) continue;
       const pres = row.presentation ?? 'push';
       const modalScreen = row.type === 'RNSModalScreen';
-      const sheet = pres === 'formSheet' || pres === 'pageSheet' || pres === 'modal' || pres === 'fullScreenModal';
+      const isTransparent = pres === 'transparentModal' || pres === 'containedTransparentModal';
+      const sheet = pres === 'formSheet' || pres === 'pageSheet' || pres === 'modal' ||
+        pres === 'fullScreenModal' || pres === 'containedModal' || isTransparent;
       if (!modalScreen && row.type !== 'RNSScreen') continue;
       if (!sheet && !modalScreen) continue;
       if (shown.has(row.tag)) continue;
       if (!modalScreen && !row.hasRealScene) continue;
       const content = this.ctx.getContentForTag(row.tag);
       if (content === undefined) continue;
+      const screenDesc = this.ctx.descriptorRegistry.getDescriptor<RNSScreenWithBody>(row.tag);
+      const detentPercent = resolveSheetDetentPercent(screenDesc?.rawProps);
+      const isFullScreen = pres === 'fullScreenModal' || pres === 'containedModal' || isTransparent || detentPercent === '100%';
       next.push(new LegacyDestinationSlot({
-        owner: row.owner, tag: row.tag, pathName: String(row.tag), isTransparent: false,
-      }, content, pres === 'fullScreenModal'));
+        owner: row.owner, tag: row.tag, pathName: String(row.tag), isTransparent: isTransparent,
+      }, content, isFullScreen, detentPercent));
     }
     const same = next.length === this.detachedSheets.length &&
       next.every((slot: LegacyDestinationSlot, i: number): boolean => slot.identity.tag === this.detachedSheets[i].identity.tag);
@@ -504,7 +531,7 @@ struct OriginalLegacyEnvelopeHost {
           }
           .width('100%')
           .height('100%')
-          .backgroundColor('#FF0F0F10')
+          .backgroundColor(slot.identity.isTransparent ? Color.Transparent : '#FF0F0F10')
         } else {
           Column() {
             Column()
@@ -517,8 +544,8 @@ struct OriginalLegacyEnvelopeHost {
               }
             }
             .width('100%')
-            .height('80%')
-            .backgroundColor('#FFF7F7F7')
+            .height(slot.sheetHeightPercent)
+            .backgroundColor(Color.Transparent)
             .borderRadius({ topLeft: 28, topRight: 28 })
             .clip(true)
           }

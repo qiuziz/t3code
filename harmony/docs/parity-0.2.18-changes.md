@@ -33,3 +33,14 @@ Policy: Zero edits to `apps/mobile` or `packages`. Every Harmony change maps to 
   1. Added `OriginalT3TerminalSurfaceModule` in `OriginalT3BridgeModules088.cpp` exporting `outputRevision: 1`, `hardwareKeyRevision: 4`, and `ViewPrototypes.T3TerminalSurface` (`writeOutput`, `resetInput`).
   2. Fixed event names in `OriginalTerminalSurfaceView` (`OriginalPassthroughViews.ets`) from `input`/`resize` to `topInput`/`topResize` so Fabric delivers them to JS `onInput`/`onResize`.
   3. Added `writeOutput` / `resetInput` command handling, `captureRequest` -> `topCapture`, `focusRequest` / `autoFocus` focus control, `terminalKey` session reset, auto-scroll to bottom, and `fontFamily` prop registration in `PackageProvider.cpp` + `OriginalExpoCore058Owner.cpp`.
+
+## 4. Route & Presentation Static Audit (`OriginalLegacyEnvelope.ets`)
+
+- **Official iOS / RN sources**:
+  - `apps/mobile/src/Stack.tsx` (all 124 routes: 82 `card`, 31 `formSheet`, 9 `fullScreenModal`, 2 `modal`)
+  - `apps/mobile/src/features/layout/route-options.ts` (`pageRoute`, `sheetRoute`, `modalRoute`, `immersiveRoute`, `sheetAllowedDetents`)
+- **Audit report**: `harmony/docs/route-presentation-audit-0.2.18.md`
+- **Gaps fixed (3/3)**:
+  1. Added `containedModal`, `transparentModal`, and `containedTransparentModal` handling to `OriginalLegacyEnvelope.ets` `publishDetachedSheets()` (matching `LegacyEnvelopePolicy.ts`).
+  2. Honored `sheetAllowedDetents` on detached `RNSModalScreen` sheets (`detent: "full"` / `[1]` -> `100%`, numeric detents -> clamped `45%..95%`, fallback `80%`).
+  3. Replaced hardcoded light `#FFF7F7F7` sheet container background with `Color.Transparent` so dark-mode sheets do not show a light rim/flash.
