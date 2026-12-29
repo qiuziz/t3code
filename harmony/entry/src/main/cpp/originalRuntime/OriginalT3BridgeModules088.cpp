@@ -211,11 +211,88 @@ class OriginalT3ReviewDiffSurfaceModule final : public rnoh::TurboModule {
   std::shared_ptr<jsi::Object> protoCache_;
 };
 
+const char* kTerminalSurfaceViewPrototypeJs = R"JS(
+(function() {
+  function getNodeTag(self) {
+    if (!self) return null;
+    if (typeof self.nativeTag === "number") return self.nativeTag;
+    if (typeof self._nativeTag === "number") return self._nativeTag;
+    if (self.__internalInstanceHandle && typeof self.__internalInstanceHandle.stateNode === "object") {
+      var sn = self.__internalInstanceHandle.stateNode;
+      if (sn && typeof sn.canonical === "object" && typeof sn.canonical.nativeTag === "number") {
+        return sn.canonical.nativeTag;
+      }
+    }
+    return null;
+  }
+  function dispatchCmd(self, command, args) {
+    try {
+      var tag = getNodeTag(self);
+      var uiMgr = globalThis.nativeFabricUIManager;
+      if (tag !== null && uiMgr && typeof uiMgr.dispatchCommand === "function") {
+        var node = self.__internalInstanceHandle && self.__internalInstanceHandle.stateNode && self.__internalInstanceHandle.stateNode.node;
+        if (node) {
+          uiMgr.dispatchCommand(node, command, args || []);
+          return true;
+        }
+      }
+      if (tag !== null && uiMgr && typeof uiMgr.dispatchViewManagerCommand === "function") {
+        uiMgr.dispatchViewManagerCommand(tag, command, args || []);
+        return true;
+      }
+    } catch (_e) {}
+    return false;
+  }
+  return {
+    T3TerminalSurface: {
+      writeOutput: function(data, reset) {
+        dispatchCmd(this, "writeOutput", [String(data || ""), reset === true]);
+        return Promise.resolve();
+      },
+      resetInput: function() {
+        dispatchCmd(this, "resetInput", []);
+        return Promise.resolve();
+      }
+    }
+  };
+})
+)JS";
+
+class OriginalT3TerminalSurfaceModule final : public rnoh::TurboModule {
+ public:
+  explicit OriginalT3TerminalSurfaceModule(rnoh::ArkTSTurboModule::Context context)
+      : TurboModule(std::move(context), "T3TerminalSurface") {}
+
+  jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {
+    const std::string name = propName.utf8(rt);
+    if (name == "outputRevision") return jsi::Value(1);
+    if (name == "hardwareKeyRevision") return jsi::Value(4);
+    if (name == "ViewPrototypes") {
+      if (!protoCache_ || protoRt_ != &rt) {
+        auto fn = rt.evaluateJavaScript(
+                        std::make_shared<jsi::StringBuffer>(kTerminalSurfaceViewPrototypeJs),
+                        "OriginalT3TerminalSurfaceProto.js")
+                      .asObject(rt)
+                      .asFunction(rt);
+        protoCache_ = std::make_shared<jsi::Object>(fn.call(rt).asObject(rt));
+        protoRt_ = &rt;
+      }
+      return jsi::Value(rt, *protoCache_);
+    }
+    return TurboModule::get(rt, propName);
+  }
+
+ private:
+  jsi::Runtime* protoRt_ = nullptr;
+  std::shared_ptr<jsi::Object> protoCache_;
+};
+
 class OriginalT3BridgeModulesFactory final : public rnoh::TurboModuleFactoryDelegate {
  public:
   SharedTurboModule createTurboModule(Context context, const std::string& name) const override {
     if (name == "T3ComposerEditor") return std::make_shared<OriginalT3ComposerEditorModule>(std::move(context));
     if (name == "T3ReviewDiffSurface") return std::make_shared<OriginalT3ReviewDiffSurfaceModule>(std::move(context));
+    if (name == "T3TerminalSurface") return std::make_shared<OriginalT3TerminalSurfaceModule>(std::move(context));
     if (name == "T3NativeControls") return std::make_shared<OriginalT3NativeControlsModule>(std::move(context));
     if (name == "T3WebSocket") return std::make_shared<OriginalT3WebSocketModule>(std::move(context));
     if (name == "ExpoPasteInput" || name == "ExpoBlur" || name == "SymbolModule") {

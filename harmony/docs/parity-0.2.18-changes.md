@@ -14,3 +14,22 @@ Policy: Zero edits to `apps/mobile` or `packages`. Every Harmony change maps to 
   1. **Loading spinner overlapping hunk rows**: `OriginalReviewDiffView.ets` never emitted `topDebug` with `message: "rows-decoded"`, so `NativeReviewDiffContent` kept `readiness.ready = false` forever and left its centered `AppActivityIndicator` overlaid on top of the diff. Also gated `Refresh({ refreshing })` on `this.rows.length > 0` to match iOS `syncRefreshControl()`.
   2. **Only first diff line visible (viewport-tall blank area below line 1)**: `buildCodeLineRow()` used `Rect().width(3).height("100%")` inside an auto-sized `Row` inside an ArkUI `ListItem`, which stretched the first code-line `ListItem` to 100% of the `List` viewport height and pushed all subsequent diff lines off-screen. Replaced with `.border({ width: { left: 3 }, color: { left: this.rowBarColor(row) } })` on the `Row`.
   3. **`contentResetKey`, `initialFileId`, and `scrollEnabled`**: Wired `contentResetKey` reset handling, pending scroll to `initialFileId` after `setRowsJson`, and `enableScrollInteraction(this.scrollEnabled)`.
+
+## 2. Workflows Entry Visibility Audit (No Gap — Matches Official iOS)
+
+- **Official iOS / RN sources**:
+  - `apps/mobile/src/features/layout/workspace/navigation-tab-order.ts` (`NAVIGATION_TAB_ORDER = ["threads", "pullRequests", "issues", "usage"]`; `type UnlistedTab = "workflows"` with comment _"Built, but left out of the tab bar while workflows are a soft launch on web."_; `SHARED_SLOT_TABS = ["pullRequests", "issues"]`)
+  - `apps/mobile/src/features/workflows/WorkflowRunsAbout.tsx` (only renders workflow run links when `config.settings.workflowsEnabled === true` and runs exist)
+  - `apps/mobile/src/Stack.tsx` (`WorkflowRun` `pageRoute` + `WorkflowStep` `sheetRoute`, pure JS screens with no extra native module)
+- **Conclusion**: Showing only `Pull requests` / `Issues` in the shared-slot dropdown matches official iOS 1:1; Harmony is not missing any capability or native module for Workflows.
+
+## 3. Terminal Native Surface & Module Bridge (`T3TerminalSurface`)
+
+- **Official iOS / RN sources**:
+  - `apps/mobile/modules/t3-terminal/ios/T3TerminalModule.swift` (`outputRevision: 1`, `hardwareKeyRevision: 4`, `writeOutput(data, reset)`, `resetInput()`, `fontFamily` prop, events `onInput`/`onResize`/`onCapture`/`onPaste`)
+  - `apps/mobile/src/features/terminal/nativeTerminalModule.ts` (`supportsNativeTerminalOutput()`)
+  - `apps/mobile/src/features/terminal/ThreadTerminalRouteScreen.tsx` (accessory toolbar is JS-side via `KeyboardStickyView` + `ComposerToolbarRow`)
+- **Gaps fixed**:
+  1. Added `OriginalT3TerminalSurfaceModule` in `OriginalT3BridgeModules088.cpp` exporting `outputRevision: 1`, `hardwareKeyRevision: 4`, and `ViewPrototypes.T3TerminalSurface` (`writeOutput`, `resetInput`).
+  2. Fixed event names in `OriginalTerminalSurfaceView` (`OriginalPassthroughViews.ets`) from `input`/`resize` to `topInput`/`topResize` so Fabric delivers them to JS `onInput`/`onResize`.
+  3. Added `writeOutput` / `resetInput` command handling, `captureRequest` -> `topCapture`, `focusRequest` / `autoFocus` focus control, `terminalKey` session reset, auto-scroll to bottom, and `fontFamily` prop registration in `PackageProvider.cpp` + `OriginalExpoCore058Owner.cpp`.

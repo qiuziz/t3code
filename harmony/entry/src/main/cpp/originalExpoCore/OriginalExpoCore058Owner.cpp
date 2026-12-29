@@ -70,6 +70,7 @@ jsi::Value resolveNativeExpoViewConfig(
             "terminalKey",
             "initialBuffer",
             "fontSize",
+            "fontFamily",
             "focusRequest",
             "readOnly",
             "autoFocus",

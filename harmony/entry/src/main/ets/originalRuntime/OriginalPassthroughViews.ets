@@ -58,6 +58,10 @@ interface TerminalSurfaceRawProps {
   terminalKey?: string;
   initialBuffer?: string;
   fontSize?: number;
+  fontFamily?: string;
+  focusRequest?: number;
+  captureRequest?: number;
+  autoFocus?: boolean;
   readOnly?: boolean;
   backgroundColor?: string;
   foregroundColor?: string;
@@ -70,6 +74,10 @@ interface TerminalResizePayload {
 
 interface TerminalInputPayload {
   data: string;
+}
+
+interface TerminalCapturePayload {
+  text: string;
 }
 
 function stripAnsiEscapeCodes(input: string): string {
@@ -721,14 +729,42 @@ struct OriginalTerminalSurfaceView {
   @State private fgColor: string = '#E5E7EB';
   @State private isReadOnly: boolean = false;
   @State private pendingInput: string = '';
+  private terminalKey: string = '';
+  private lastFocusRequest: number = 0;
+  private lastCaptureRequest: number = 0;
   private lastCols: number = 0;
   private lastRows: number = 0;
+  private outputScroller: Scroller = new Scroller();
   private unregisterDescriptorChangesListener?: () => void = undefined;
+  private unregisterCommandListener?: () => void = undefined;
+
+  private requestInputFocus(): void {
+    if (this.isReadOnly) return;
+    try {
+      this.getUIContext().getFocusController().requestFocus(`t3-terminal-input-${this.tag}`);
+    } catch {
+      // ignore focus error before mount
+    }
+  }
+
+  private scrollOutputToEnd(): void {
+    try {
+      this.outputScroller.scrollEdge(Edge.Bottom);
+    } catch {
+      // ignore scroll error before mount
+    }
+  }
 
   private applyDescriptor(desc: Descriptor): void {
     const raw = (desc.rawProps ?? {}) as TerminalSurfaceRawProps;
-    if (typeof raw.initialBuffer === 'string' && raw.initialBuffer.length > 0) {
+    const nextKey = typeof raw.terminalKey === 'string' ? raw.terminalKey : '';
+    if (nextKey !== this.terminalKey) {
+      this.terminalKey = nextKey;
+      this.bufferText = typeof raw.initialBuffer === 'string' ? stripAnsiEscapeCodes(raw.initialBuffer) : '';
+      this.scrollOutputToEnd();
+    } else if (typeof raw.initialBuffer === 'string' && raw.initialBuffer.length > 0 && this.bufferText.length === 0) {
       this.bufferText = stripAnsiEscapeCodes(raw.initialBuffer);
+      this.scrollOutputToEnd();
     }
     if (typeof raw.fontSize === 'number' && raw.fontSize > 6 && raw.fontSize < 36) {
       this.fontSizeVp = raw.fontSize;
@@ -740,26 +776,65 @@ struct OriginalTerminalSurfaceView {
       this.fgColor = raw.foregroundColor;
     }
     this.isReadOnly = raw.readOnly === true;
+    if (typeof raw.focusRequest === 'number' && raw.focusRequest > this.lastFocusRequest) {
+      this.lastFocusRequest = raw.focusRequest;
+      this.requestInputFocus();
+    }
+    if (typeof raw.captureRequest === 'number' && raw.captureRequest > this.lastCaptureRequest) {
+      this.lastCaptureRequest = raw.captureRequest;
+      const capPayload: TerminalCapturePayload = { text: this.bufferText };
+      this.ctx.rnInstance.emitComponentEvent(this.tag, 'topCapture', capPayload);
+    }
+  }
+
+  private handleCommand(commandName: string, args: Object[]): void {
+    if (commandName === 'writeOutput') {
+      const chunk = args.length > 0 && typeof args[0] === 'string' ? stripAnsiEscapeCodes(args[0] as string) : '';
+      const reset = args.length > 1 && args[1] === true;
+      if (reset) {
+        this.bufferText = chunk;
+      } else if (chunk.length > 0) {
+        const next = this.bufferText + chunk;
+        this.bufferText = next.length > 200000 ? next.slice(next.length - 200000) : next;
+      }
+      this.scrollOutputToEnd();
+      return;
+    }
+    if (commandName === 'resetInput') {
+      this.pendingInput = '';
+    }
   }
 
   aboutToAppear(): void {
-    this.applyDescriptor(this.ctx.descriptorRegistry.getDescriptor<Descriptor>(this.tag));
+    const desc = this.ctx.descriptorRegistry.getDescriptor<Descriptor>(this.tag);
+    this.applyDescriptor(desc);
+    const raw = (desc?.rawProps ?? {}) as TerminalSurfaceRawProps;
+    if (raw.autoFocus === true && !this.isReadOnly) {
+      this.requestInputFocus();
+    }
     this.unregisterDescriptorChangesListener = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(
       this.tag,
       (newDescriptor) => {
         this.applyDescriptor(newDescriptor as Descriptor);
       }
     );
+    this.unregisterCommandListener = this.ctx.componentCommandReceiver.registerCommandCallback(
+      this.tag,
+      (commandName: string, args: Object[]) => {
+        this.handleCommand(commandName, args);
+      }
+    );
   }
 
   aboutToDisappear(): void {
     this.unregisterDescriptorChangesListener?.();
+    this.unregisterCommandListener?.();
   }
 
   build() {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
       Column() {
-        Scroll() {
+        Scroll(this.outputScroller) {
           Text(this.bufferText)
             .width('100%')
             .fontSize(this.fontSizeVp)
@@ -774,6 +849,7 @@ struct OriginalTerminalSurfaceView {
 
         if (!this.isReadOnly) {
           TextInput({ text: this.pendingInput, placeholder: '>' })
+            .id(`t3-terminal-input-${this.tag}`)
             .width('100%')
             .height(36)
             .fontSize(this.fontSizeVp)
@@ -785,7 +861,7 @@ struct OriginalTerminalSurfaceView {
             })
             .onSubmit(() => {
               const payload: TerminalInputPayload = { data: this.pendingInput + '\r' };
-              this.ctx.rnInstance.emitComponentEvent(this.tag, 'input', payload);
+              this.ctx.rnInstance.emitComponentEvent(this.tag, 'topInput', payload);
               this.pendingInput = '';
             })
         }
@@ -804,7 +880,7 @@ struct OriginalTerminalSurfaceView {
           this.lastCols = cols;
           this.lastRows = rows;
           const payload: TerminalResizePayload = { cols: cols, rows: rows };
-          this.ctx.rnInstance.emitComponentEvent(this.tag, 'resize', payload);
+          this.ctx.rnInstance.emitComponentEvent(this.tag, 'topResize', payload);
         }
       })
     }

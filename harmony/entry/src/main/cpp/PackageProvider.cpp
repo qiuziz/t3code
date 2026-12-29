@@ -743,6 +743,7 @@ class T3TerminalSurfaceJSIBinder final : public rnoh::ViewComponentJSIBinder {
              "terminalKey",
              "initialBuffer",
              "fontSize",
+             "fontFamily",
              "focusRequest",
              "readOnly",
              "autoFocus",
