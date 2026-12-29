@@ -433,17 +433,26 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     this.rnIssuedInThisProcess = true;
-    // NATIVE-70: HUKS has no synchronous API, so decrypt SecureStore records before JS can call
-    // getValueWithKeySync. Bounded so a stuck HUKS service cannot block launch.
+    // NATIVE-70: decrypt SecureStore records before JS can call getValueWithKeySync.
+    // Bounded so a stuck HUKS service cannot block launch; a synchronous read that misses the
+    // cache then decrypts through the synchronous HUKS NDK bridge.
+    let prewarmTimer: number = -1;
     try {
       await Promise.race([
         prewarmOriginalSecureStore(this.context),
         new Promise<void>((resolve: () => void): void => {
-          setTimeout((): void => resolve(), 3000);
+          prewarmTimer = setTimeout((): void => {
+            hilog.warn(DOMAIN, 'testTag', 'SecureStore prewarm timed out; continuing with on-demand decryption');
+            resolve();
+          }, 3000);
         }),
       ]);
     } catch (_caught) {
       hilog.warn(DOMAIN, 'testTag', 'SecureStore prewarm failed');
+    } finally {
+      if (prewarmTimer !== -1) {
+        clearTimeout(prewarmTimer);
+      }
     }
     const request = new RendererRootRequest(scope, this.context, win, stage);
     this.fullRendererWindow = request;

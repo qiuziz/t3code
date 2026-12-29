@@ -59,7 +59,7 @@ target_include_directories(rnoh_app PRIVATE originalSafeArea/generated)
 add_subdirectory(keyboard)
 target_link_libraries(rnoh_app PRIVATE t3_original_keyboard)
 # Public SDK providers of the exact N-API, platform capability, vsync and packaged-asset symbols.
-target_link_libraries(rnoh_app PRIVATE libace_napi.z.so libdeviceinfo_ndk.z.so libnative_vsync.so librawfile.z.so)
+target_link_libraries(rnoh_app PRIVATE libhuks_ndk.z.so libhilog_ndk.z.so libace_napi.z.so libdeviceinfo_ndk.z.so libnative_vsync.so librawfile.z.so)
 
 # isolated original-app qualified runtime inputs
 set(input "${CMAKE_CURRENT_SOURCE_DIR}/../../../libs/arm64-v8a/libt3_original_worklets014.so")

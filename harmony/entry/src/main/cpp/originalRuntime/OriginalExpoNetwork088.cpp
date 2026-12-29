@@ -16,6 +16,8 @@ class OriginalExpoNetworkModule final : public rnoh::ArkTSTurboModule {
         ARK_ASYNC_METHOD_METADATA(getNetworkStateAsync, 0),
         ARK_ASYNC_METHOD_METADATA(getIpAddressAsync, 0),
         ARK_ASYNC_METHOD_METADATA(isAirplaneModeEnabledAsync, 0),
+        ARK_METHOD_METADATA(startObservingNetworkState, 0),
+        ARK_METHOD_METADATA(stopObservingNetworkState, 0),
     };
   }
 };

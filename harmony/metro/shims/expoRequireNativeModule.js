@@ -80,8 +80,44 @@ function base64ToBytes(b64) {
   return out;
 }
 
+function createNetworkListenerAdapter(target) {
+  let count = 0;
+  const removeAll = new Set();
+  return {
+    addListener(eventName, listener) {
+      if (eventName !== "onNetworkStateChanged") return { remove: noopFn };
+      const RN = require("react-native");
+      const emitter = RN && RN.DeviceEventEmitter;
+      if (!emitter || typeof emitter.addListener !== "function") return { remove: noopFn };
+      const subscription = emitter.addListener("ExpoNetwork::onNetworkStateChanged", (state) => {
+        listener(state);
+      });
+      count++;
+      try {
+        if (count === 1) target.startObservingNetworkState();
+      } catch (error) {
+        count--;
+        subscription.remove();
+        throw error;
+      }
+      const remove = () => {
+        if (!removeAll.delete(remove)) return;
+        subscription.remove();
+        count--;
+        if (count === 0) target.stopObservingNetworkState();
+      };
+      removeAll.add(remove);
+      return { remove };
+    },
+    removeAllListeners() {
+      for (const remove of Array.from(removeAll)) remove();
+    },
+  };
+}
+
 function wrapTurboModuleConstants(tm, moduleName) {
   if (!tm || typeof tm !== "object") return tm;
+  const networkAdapter = moduleName === "ExpoNetwork" ? createNetworkListenerAdapter(tm) : null;
   return new Proxy(tm, {
     get(target, prop, receiver) {
       const direct = Reflect.get(target, prop, receiver);
@@ -92,6 +128,9 @@ function wrapTurboModuleConstants(tm, moduleName) {
         };
       }
       if (prop === "addListener") {
+        if (moduleName === "ExpoNetwork") {
+          return networkAdapter.addListener;
+        }
         if (moduleName === "T3WebSocket") {
           return function addListener(eventName, listener) {
             const RN = require("react-native");
@@ -109,6 +148,9 @@ function wrapTurboModuleConstants(tm, moduleName) {
         return function addListener() {
           return { remove: noopFn };
         };
+      }
+      if ((prop === "removeListeners" || prop === "removeAllListeners") && networkAdapter) {
+        return networkAdapter.removeAllListeners;
       }
       if (prop === "removeListeners" || prop === "removeAllListeners") return noopFn;
       if (

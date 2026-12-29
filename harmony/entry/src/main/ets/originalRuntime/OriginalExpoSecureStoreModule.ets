@@ -25,14 +25,40 @@ interface SecureStoreOptions {
 const DEFAULT_STORE_NAME: string = 't3_original_secure_store';
 const HUKS_KEY_ALIAS: string = 'com.qiuz.t3code.securestore.aes256';
 const HUKS_PREFIX: string = '__t3_huks_v1__:';
+// HUKS rejects an empty finishSession input, so empty strings are stored as an encrypted marker.
+const HUKS_EMPTY_PREFIX: string = '__t3_huks_empty_v1__:';
+const HUKS_EMPTY_MARKER: string = 't3-empty-value';
 const HUKS_AAD_BYTES: Uint8Array = new Uint8Array([0x74, 0x33, 0x73, 0x73, 0x76, 0x31]); // "t3ssv1"
 const LOG_DOMAIN: number = 0x0000;
 
 // Process-wide plaintext cache shared by the startup prewarm and every ExpoSecureStore instance.
-// HUKS sessions are Promise-only, so getValueWithKeySync can only return HUKS ciphertext that has
-// already been decrypted into this cache. iOS expo-secure-store getValueWithKeySync reads the
-// Keychain synchronously (SecureStoreModule.swift:23-25), so the cache must be warm before JS runs.
+// On a cache miss, OriginalExpoSecureStore088.cpp decrypts synchronously with the HUKS NDK API,
+// matching iOS expo-secure-store SecureStoreModule.swift:23-25.
 const sharedDecryptedCache: Map<string, string> = new Map();
+// Incremented by every write and delete. Async reads and prewarm only publish if unchanged.
+const sharedVersions: Map<string, number> = new Map();
+
+function isEncrypted(value: string): boolean {
+  return value.startsWith(HUKS_PREFIX) || value.startsWith(HUKS_EMPTY_PREFIX);
+}
+
+function versionOf(ck: string): number {
+  return sharedVersions.get(ck) ?? 0;
+}
+
+function bumpVersion(ck: string): number {
+  const next: number = versionOf(ck) + 1;
+  sharedVersions.set(ck, next);
+  return next;
+}
+
+function storedString(store: preferences.Preferences, key: string): string | null {
+  if (!store.hasSync(key)) {
+    return null;
+  }
+  const value: preferences.ValueType = store.getSync(key, '');
+  return typeof value === 'string' ? value : String(value);
+}
 
 function sharedCacheKey(serviceName: string, key: string): string {
   return serviceName + '::' + key;
@@ -104,7 +130,6 @@ class OriginalExpoSecureStoreModule extends UITurboModule {
       this.huksKeyReady = true;
       return true;
     } catch (_err) {
-      this.huksUnavailable = true;
       return false;
     }
   }
@@ -129,7 +154,8 @@ class OriginalExpoSecureStoreModule extends UITurboModule {
     }
     try {
       const iv: Uint8Array = this.generateRandomIv12();
-      const plainBytes: Uint8Array = this.textEncoder.encodeInto(plaintext);
+      const isEmpty: boolean = plaintext.length === 0;
+      const plainBytes: Uint8Array = this.textEncoder.encodeInto(isEmpty ? HUKS_EMPTY_MARKER : plaintext);
       const initOptions: huks.HuksOptions = {
         properties: [
           { tag: huks.HuksTag.HUKS_TAG_ALGORITHM, value: huks.HuksKeyAlg.HUKS_ALG_AES },
@@ -152,13 +178,18 @@ class OriginalExpoSecureStoreModule extends UITurboModule {
       }
       const ivB64: string = this.base64.encodeToStringSync(iv);
       const cipherB64: string = this.base64.encodeToStringSync(cipherBytes);
-      return `${HUKS_PREFIX}${ivB64}:${cipherB64}`;
+      return `${isEmpty ? HUKS_EMPTY_PREFIX : HUKS_PREFIX}${ivB64}:${cipherB64}`;
     } catch (_err) {
       return null;
     }
   }
 
   private async decryptValue(encoded: string): Promise<string | null> {
+    if (encoded.startsWith(HUKS_EMPTY_PREFIX)) {
+      const marker: string | null =
+        await this.decryptValue(HUKS_PREFIX + encoded.slice(HUKS_EMPTY_PREFIX.length));
+      return marker === HUKS_EMPTY_MARKER ? '' : null;
+    }
     if (!encoded.startsWith(HUKS_PREFIX)) {
       return encoded;
     }
@@ -205,21 +236,25 @@ class OriginalExpoSecureStoreModule extends UITurboModule {
     return this.decryptValue(encoded);
   }
 
-  async migrateLegacyPlaintext(serviceName: string, key: string, raw: string): Promise<void> {
+  async migrateLegacyPlaintext(store: preferences.Preferences, serviceName: string, key: string,
+    raw: string): Promise<boolean> {
     try {
+      const ck: string = sharedCacheKey(serviceName, key);
+      const version: number = versionOf(ck);
       const encrypted: string | null = await this.encryptValue(raw);
       if (encrypted === null) {
-        return;
+        hilog.warn(LOG_DOMAIN, 'T3SecureStore', 'legacy record migration failed; will retry on next start');
+        return false;
       }
-      const store: preferences.Preferences = preferences.getPreferencesSync(this.ctx.uiAbilityContext, { name: serviceName });
-      const current: preferences.ValueType = store.getSync(key, '');
-      if (current !== raw) {
-        return; // rewritten meanwhile; keep the newer value
+      if (versionOf(ck) !== version || storedString(store, key) !== raw) {
+        return true; // rewritten or deleted meanwhile; keep the newer state
       }
       store.putSync(key, encrypted);
       await store.flush();
+      return true;
     } catch (_err) {
-      // Migration is best effort; plaintext stays readable.
+      hilog.warn(LOG_DOMAIN, 'T3SecureStore', 'legacy record migration failed; will retry on next start');
+      return false;
     }
   }
 
@@ -235,53 +270,115 @@ class OriginalExpoSecureStoreModule extends UITurboModule {
     };
   }
 
+  secureStoreCheckDataBridge(): string {
+    const all: Record<string, preferences.ValueType> =
+      this.getStore().getAllSync() as Record<string, preferences.ValueType>;
+    const lines: string[] = [];
+    for (const key of Object.keys(all)) {
+      const value: preferences.ValueType = all[key];
+      if (typeof value === 'string' && isEncrypted(value)) {
+        lines.push(value);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  secureStoreCheckCompareBridge(encoded: string, plain: string): string {
+    const all: Record<string, preferences.ValueType> =
+      this.getStore().getAllSync() as Record<string, preferences.ValueType>;
+    for (const key of Object.keys(all)) {
+      if (all[key] === encoded) {
+        return sharedDecryptedCache.get(sharedCacheKey(DEFAULT_STORE_NAME, key)) === plain ? '1' : '0';
+      }
+    }
+    return '0';
+  }
+
   canUseBiometricAuthentication(): boolean {
     return false;
   }
 
-  getValueWithKeySync(key: string, options?: SecureStoreOptions): string | null {
+  // Internal bridge states: "m" = missing, "v" + plaintext = available,
+  // "p" + version + ":" + ciphertext = exists but not yet decrypted.
+  // The C++ bridge decrypts pending values before returning to JavaScript.
+  readSecureStoreSyncBridge(key: string, options?: SecureStoreOptions): string {
     if (typeof key !== 'string' || key.length === 0) {
-      return null;
+      return 'm';
     }
-    const serviceName: string = this.resolveServiceName(options);
-    const ck: string = sharedCacheKey(serviceName, key);
+    const ck: string = sharedCacheKey(this.resolveServiceName(options), key);
     const cached: string | undefined = sharedDecryptedCache.get(ck);
     if (cached !== undefined) {
-      return cached;
+      return 'v' + cached;
     }
-    try {
-      const store: preferences.Preferences = this.getStore(options);
-      if (!store.hasSync(key)) {
-        return null;
-      }
-      const value: preferences.ValueType = store.getSync(key, '');
-      const raw: string = typeof value === 'string' ? value : String(value);
-      if (raw.startsWith(HUKS_PREFIX)) {
-        // Only reachable if startup prewarm did not decrypt this record (e.g. HUKS failure).
-        // Hydrate in the background for later reads; never hand ciphertext to JS.
-        hilog.warn(LOG_DOMAIN, 'T3SecureStore', 'sync read missed prewarm cache; hydrating async');
-        void this.getValueWithKeyAsync(key, options);
-        return null;
-      }
-      sharedDecryptedCache.set(ck, raw);
-      return raw;
-    } catch (_err) {
+    const store: preferences.Preferences = this.getStore(options);
+    const raw: string | null = storedString(store, key);
+    if (raw === null) {
+      return 'm';
+    }
+    if (isEncrypted(raw)) {
+      return 'p' + versionOf(ck).toString() + ':' + raw;
+    }
+    sharedDecryptedCache.set(ck, raw);
+    void this.migrateLegacyPlaintext(store, this.resolveServiceName(options), key, raw);
+    return 'v' + raw;
+  }
+
+  completeSecureStoreSyncReadBridge(key: string, options: SecureStoreOptions | undefined,
+    version: string, encoded: string, plain: string): string {
+    const ck: string = sharedCacheKey(this.resolveServiceName(options), key);
+    const store: preferences.Preferences = this.getStore(options);
+    const current: string | null = storedString(store, key);
+    if (version === versionOf(ck).toString() && current === encoded) {
+      sharedDecryptedCache.set(ck, plain);
+      return 'v' + plain;
+    }
+    const cached: string | undefined = sharedDecryptedCache.get(ck);
+    if (cached !== undefined) {
+      return 'v' + cached;
+    }
+    return current === null ? 'm' : 'c';
+  }
+
+  getValueWithKeySync(key: string, options?: SecureStoreOptions): string | null {
+    const state: string = this.readSecureStoreSyncBridge(key, options);
+    if (state === 'm') {
       return null;
     }
+    if (state.startsWith('v')) {
+      return state.slice(1);
+    }
+    throw new Error('SecureStore value exists but has not been decrypted');
+  }
+
+  writeSecureStoreSyncBridge(encrypted: string, key: string, options: SecureStoreOptions | undefined,
+    plain: string): void {
+    if (typeof key !== 'string' || key.length === 0) {
+      throw new Error('Invalid SecureStore key');
+    }
+    if (typeof encrypted !== 'string' || !isEncrypted(encrypted)) {
+      throw new Error('SecureStore refuses to persist an unencrypted value');
+    }
+    const ck: string = sharedCacheKey(this.resolveServiceName(options), key);
+    const store: preferences.Preferences = this.getStore(options);
+    store.putSync(key, encrypted);
+    bumpVersion(ck);
+    sharedDecryptedCache.set(ck, plain);
+    store.flushSync();
   }
 
   setValueWithKeySync(value: string, key: string, options?: SecureStoreOptions): void {
+    // Fallback for callers that do not pass through the C++ synchronous encryption bridge.
+    // Keep the new value in memory only until encryption completes; never write plaintext.
     if (typeof key !== 'string' || key.length === 0) {
       throw new Error('Invalid SecureStore key');
     }
     const plain: string = typeof value === 'string' ? value : String(value);
-    const serviceName: string = this.resolveServiceName(options);
-    sharedDecryptedCache.set(sharedCacheKey(serviceName, key), plain);
-    const store: preferences.Preferences = this.getStore(options);
-    store.putSync(key, plain);
-    store.flushSync();
-    // Upgrade to HUKS-encrypted storage asynchronously.
-    void this.setValueWithKeyAsync(plain, key, options);
+    const ck: string = sharedCacheKey(this.resolveServiceName(options), key);
+    const writing: Promise<void> = this.setValueWithKeyAsync(plain, key, options);
+    sharedDecryptedCache.set(ck, plain);
+    void writing.catch((): void => {
+      hilog.warn(LOG_DOMAIN, 'T3SecureStore', 'deferred synchronous write failed');
+    });
   }
 
   async getValueWithKeyAsync(key: string, options?: SecureStoreOptions): Promise<string | null> {
@@ -290,32 +387,42 @@ class OriginalExpoSecureStoreModule extends UITurboModule {
     }
     const serviceName: string = this.resolveServiceName(options);
     const ck: string = sharedCacheKey(serviceName, key);
-    try {
+    for (let attempt: number = 0; attempt < 3; attempt++) {
       const store: preferences.Preferences = this.getStore(options);
-      if (!store.hasSync(key)) {
+      const version: number = versionOf(ck);
+      const raw: string | null = storedString(store, key);
+      if (raw === null) {
         sharedDecryptedCache.delete(ck);
         return null;
       }
-      const value: preferences.ValueType = store.getSync(key, '');
-      const raw: string = typeof value === 'string' ? value : String(value);
-      if (raw.startsWith(HUKS_PREFIX)) {
-        const decrypted: string | null = await this.decryptValue(raw);
-        if (decrypted !== null) {
-          sharedDecryptedCache.set(ck, decrypted);
+      if (isEncrypted(raw)) {
+        const cached: string | undefined = sharedDecryptedCache.get(ck);
+        const decrypted: string | null = cached !== undefined ? cached : await this.decryptValue(raw);
+        if (versionOf(ck) !== version || storedString(store, key) !== raw) {
+          continue;
         }
+        if (decrypted === null) {
+          throw new Error('SecureStore value exists but could not be decrypted');
+        }
+        sharedDecryptedCache.set(ck, decrypted);
         return decrypted;
       }
-      // Legacy plaintext record (pre-0.2.19): preserve value and migrate in-place to HUKS.
+      // Legacy plaintext record: preserve the value by migrating it to HUKS ciphertext.
       sharedDecryptedCache.set(ck, raw);
-      const encrypted: string | null = await this.encryptValue(raw);
-      if (encrypted !== null) {
-        store.putSync(key, encrypted);
-        await store.flush();
+      await this.migrateLegacyPlaintext(store, serviceName, key, raw);
+      if (versionOf(ck) !== version) {
+        continue;
       }
       return raw;
-    } catch (_err) {
-      return sharedDecryptedCache.get(ck) ?? null;
     }
+    const latest: string | undefined = sharedDecryptedCache.get(ck);
+    if (latest !== undefined) {
+      return latest;
+    }
+    if (storedString(this.getStore(options), key) === null) {
+      return null;
+    }
+    throw new Error('SecureStore value changed repeatedly while reading');
   }
 
   async setValueWithKeyAsync(value: string, key: string, options?: SecureStoreOptions): Promise<void> {
@@ -323,11 +430,22 @@ class OriginalExpoSecureStoreModule extends UITurboModule {
       throw new Error('Invalid SecureStore key');
     }
     const plain: string = typeof value === 'string' ? value : String(value);
-    const serviceName: string = this.resolveServiceName(options);
-    sharedDecryptedCache.set(sharedCacheKey(serviceName, key), plain);
+    const ck: string = sharedCacheKey(this.resolveServiceName(options), key);
     const store: preferences.Preferences = this.getStore(options);
+    const version: number = bumpVersion(ck);
     const encrypted: string | null = await this.encryptValue(plain);
-    store.putSync(key, encrypted !== null ? encrypted : plain);
+    if (encrypted === null) {
+      if (versionOf(ck) === version) {
+        // Drop any in-memory pending value so later reads reflect the disk state.
+        sharedDecryptedCache.delete(ck);
+      }
+      throw new Error('SecureStore encryption failed; nothing was written');
+    }
+    if (versionOf(ck) !== version) {
+      return; // a newer write or delete superseded this one
+    }
+    store.putSync(key, encrypted);
+    sharedDecryptedCache.set(ck, plain);
     await store.flush();
   }
 
@@ -336,7 +454,9 @@ class OriginalExpoSecureStoreModule extends UITurboModule {
       return;
     }
     const serviceName: string = this.resolveServiceName(options);
-    sharedDecryptedCache.delete(sharedCacheKey(serviceName, key));
+    const ck: string = sharedCacheKey(serviceName, key);
+    bumpVersion(ck);
+    sharedDecryptedCache.delete(ck);
     const store: preferences.Preferences = this.getStore(options);
     if (store.hasSync(key)) {
       store.deleteSync(key);
@@ -346,9 +466,8 @@ class OriginalExpoSecureStoreModule extends UITurboModule {
 }
 
 /**
- * Decrypt every SecureStore record into the shared cache before the RN bundle starts, so the
- * synchronous getItem (getValueWithKeySync) returns the same plaintext iOS returns from Keychain.
- * Called from EntryAbility before the RN root page is loaded.
+ * Decrypt every SecureStore record into the shared cache before the RN bundle starts, and
+ * migrate any legacy plaintext records to ciphertext.
  */
 export async function prewarmOriginalSecureStore(context: common.UIAbilityContext): Promise<void> {
   const started: number = Date.now();
@@ -368,32 +487,50 @@ export async function prewarmOriginalSecureStore(context: common.UIAbilityContex
       }
     }
   } catch (_err) {
-    // Directory listing is best effort; the default store is always prewarmed.
+    hilog.warn(LOG_DOMAIN, 'T3SecureStore', 'could not list preference files; prewarming default store');
   }
   const helper: OriginalExpoSecureStoreModule =
     new OriginalExpoSecureStoreModule({ uiAbilityContext: context } as UITurboModuleContext);
   let total: number = 0;
   let encrypted: number = 0;
   let decrypted: number = 0;
+  let legacy: number = 0;
+  let migrated: number = 0;
+  let stale: number = 0;
   let failed: number = 0;
   for (const serviceName of names) {
     try {
       const store: preferences.Preferences = preferences.getPreferencesSync(context, { name: serviceName });
       const all: Record<string, preferences.ValueType> = store.getAllSync() as Record<string, preferences.ValueType>;
       for (const key of Object.keys(all)) {
-        const value: preferences.ValueType = all[key];
-        if (typeof value !== 'string') {
+        const value: string | null = storedString(store, key);
+        if (value === null) {
           continue;
         }
         total++;
         const ck: string = sharedCacheKey(serviceName, key);
-        if (!value.startsWith(HUKS_PREFIX)) {
-          sharedDecryptedCache.set(ck, value);
-          void helper.migrateLegacyPlaintext(serviceName, key, value);
+        const version: number = versionOf(ck);
+        if (!isEncrypted(value)) {
+          legacy++;
+          if (await helper.migrateLegacyPlaintext(store, serviceName, key, value)) {
+            if (storedString(store, key) !== value) {
+              migrated++;
+            }
+          } else {
+            failed++;
+          }
+          const after: string | null = storedString(store, key);
+          if (versionOf(ck) === version && after !== null && !sharedDecryptedCache.has(ck)) {
+            sharedDecryptedCache.set(ck, value);
+          }
           continue;
         }
         encrypted++;
         const plain: string | null = await helper.decryptForPrewarm(value);
+        if (versionOf(ck) !== version || storedString(store, key) !== value) {
+          stale++;
+          continue;
+        }
         if (plain !== null) {
           sharedDecryptedCache.set(ck, plain);
           decrypted++;
@@ -406,8 +543,8 @@ export async function prewarmOriginalSecureStore(context: common.UIAbilityContex
     }
   }
   hilog.info(LOG_DOMAIN, 'T3SecureStore',
-    'prewarm stores=%{public}d entries=%{public}d encrypted=%{public}d decrypted=%{public}d failed=%{public}d cost=%{public}d ms',
-    names.size, total, encrypted, decrypted, failed, Date.now() - started);
+    'prewarm stores=%{public}d entries=%{public}d encrypted=%{public}d decrypted=%{public}d legacy=%{public}d migrated=%{public}d stale=%{public}d failed=%{public}d cost=%{public}d ms',
+    names.size, total, encrypted, decrypted, legacy, migrated, stale, failed, Date.now() - started);
 }
 
 export function createOriginalExpoSecureStoreModule(ctx: UITurboModuleContext): UITurboModule {
