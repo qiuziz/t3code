@@ -26,6 +26,18 @@ interface DiffDebugRangePayload {
   lastRowIndex: number;
 }
 
+interface DiffRowsDecodedPayload {
+  message: string;
+  contentResetKey: string;
+  rows: number;
+  firstKind: string;
+}
+
+interface DiffRowsDecodeFailedPayload {
+  message: string;
+  error: string;
+}
+
 interface DiffFileIdPayload {
   fileId: string;
 }
@@ -285,8 +297,13 @@ export struct OriginalReviewDiffView {
   @State private collapsedCommentIds: Set<string> = new Set<string>();
   @State private tokensVersion: number = 0;
 
+  @State private scrollEnabled: boolean = true;
+
   private tokensByRowId: Map<string, DiffToken[]> = new Map<string, DiffToken[]>();
   private tokensResetKey: string = "";
+  private contentResetKey: string = "";
+  private initialFileId: string = "";
+  private pendingScrollFileId: string = "";
   private lastVisibleFileId: string = "";
   private listScroller: Scroller = new Scroller();
   private unregisterDescriptor?: () => void;
@@ -319,6 +336,18 @@ export struct OriginalReviewDiffView {
     this.contentInsetBottom = readOriginalRawNumber(raw, "contentInsetBottom", 0);
     this.refreshEnabled = readOriginalRawBool(raw, "refreshEnabled", false);
     this.refreshing = readOriginalRawBool(raw, "refreshing", false);
+    this.scrollEnabled = readOriginalRawBool(raw, "scrollEnabled", true);
+    const nextInitialFileId = readOriginalRawString(raw, "initialFileId", "");
+    if (nextInitialFileId !== this.initialFileId) {
+      this.initialFileId = nextInitialFileId;
+      if (nextInitialFileId) {
+        this.pendingScrollFileId = nextInitialFileId;
+      }
+    }
+    const nextContentResetKey = readOriginalRawString(raw, "contentResetKey", "");
+    if (nextContentResetKey && nextContentResetKey !== this.contentResetKey) {
+      this.applyContentResetKey(nextContentResetKey);
+    }
     this.collapsedFileIds = parseStringSet(readOriginalRawString(raw, "collapsedFileIdsJson", ""));
     this.viewedFileIds = parseStringSet(readOriginalRawString(raw, "viewedFileIdsJson", ""));
     this.selectedRowIds = parseStringSet(readOriginalRawString(raw, "selectedRowIdsJson", ""));
@@ -331,11 +360,70 @@ export struct OriginalReviewDiffView {
     }
   }
 
+  private applyContentResetKey(nextKey: string): void {
+    if (nextKey === this.contentResetKey) return;
+    this.contentResetKey = nextKey;
+    this.rows = [];
+    this.tokensByRowId.clear();
+    this.tokensVersion += 1;
+    this.lastVisibleFileId = "";
+    this.pendingScrollFileId = this.initialFileId;
+    try {
+      this.listScroller.scrollToIndex(0, false);
+    } catch {
+      // ignore scroll error before mount
+    }
+  }
+
+  private scrollToFileInternal(fileId: string, animated: boolean): boolean {
+    if (!fileId) return false;
+    const list = this.visibleRows();
+    for (let i = 0; i < list.length; i += 1) {
+      if (list[i].fileId === fileId) {
+        try {
+          this.listScroller.scrollToIndex(i, animated);
+        } catch {
+          // ignore scroll error
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
   private handleCommand(commandName: string, args: Object[]): void {
     if (commandName === "setRowsJson") {
       const jsonText = args.length > 0 && typeof args[0] === "string" ? (args[0] as string) : "";
+      const nextResetKey = args.length > 1 && typeof args[1] === "string" ? (args[1] as string) : "";
+      if (nextResetKey && nextResetKey !== this.contentResetKey) {
+        this.applyContentResetKey(nextResetKey);
+      }
+      if (jsonText) {
+        try {
+          const parsedCheck = JSON.parse(jsonText) as Object;
+          if (!Array.isArray(parsedCheck)) {
+            throw new Error("rowsJson is not an array");
+          }
+        } catch (err) {
+          this.rows = [];
+          const failPayload: DiffRowsDecodeFailedPayload = {
+            message: "rows-decode-failed",
+            error: err instanceof Error ? err.message : String(err),
+          };
+          emitOriginalCustomEvent(this.ctx, this.tag, "topDebug", failPayload);
+          return;
+        }
+      }
       const nextRows = parseDiffRows(jsonText);
       this.rows = nextRows;
+      this.lastVisibleFileId = "";
+      const decodedPayload: DiffRowsDecodedPayload = {
+        message: "rows-decoded",
+        contentResetKey: this.contentResetKey,
+        rows: nextRows.length,
+        firstKind: nextRows.length > 0 ? nextRows[0].kind : "none",
+      };
+      emitOriginalCustomEvent(this.ctx, this.tag, "topDebug", decodedPayload);
       const lastIdx = nextRows.length > 0 ? Math.min(nextRows.length - 1, 40) : 0;
       const p: DiffDebugRangePayload = {
         message: nextRows.length > 0 ? "visible-range" : "draw-metrics",
@@ -343,6 +431,11 @@ export struct OriginalReviewDiffView {
         lastRowIndex: lastIdx,
       };
       emitOriginalCustomEvent(this.ctx, this.tag, "topDebug", p);
+      if (this.pendingScrollFileId && nextRows.length > 0) {
+        const targetFile = this.pendingScrollFileId;
+        this.pendingScrollFileId = "";
+        this.scrollToFileInternal(targetFile, false);
+      }
       return;
     }
     if (commandName === "setTokensJson" || commandName === "setTokensPatchJson") {
@@ -354,15 +447,8 @@ export struct OriginalReviewDiffView {
       const fileId = args.length > 0 && typeof args[0] === "string" ? (args[0] as string) : "";
       const animated = args.length > 1 && typeof args[1] === "boolean" ? (args[1] as boolean) : true;
       if (!fileId) return;
-      for (let i = 0; i < this.rows.length; i += 1) {
-        if (this.rows[i].fileId === fileId) {
-          try {
-            this.listScroller.scrollToIndex(i, animated);
-          } catch {
-            // ignore scroll error
-          }
-          break;
-        }
+      if (!this.scrollToFileInternal(fileId, animated)) {
+        this.pendingScrollFileId = fileId;
       }
       return;
     }
@@ -515,10 +601,6 @@ export struct OriginalReviewDiffView {
   @Builder
   private buildCodeLineRow(row: DiffRow, tokens: DiffToken[] | undefined) {
     Row({ space: 0 }) {
-      Rect()
-        .width(3)
-        .height("100%")
-        .fill(this.rowBarColor(row))
       Text(row.oldLineNumber)
         .width(34)
         .fontSize(10)
@@ -563,6 +645,7 @@ export struct OriginalReviewDiffView {
     .width("100%")
     .constraintSize({ minHeight: 22 })
     .alignItems(VerticalAlign.Top)
+    .border({ width: { left: 3 }, color: { left: this.rowBarColor(row) } })
     .backgroundColor(this.rowBg(row))
     .onClick(() => {
       const p: DiffPressLinePayload = {
@@ -652,6 +735,7 @@ export struct OriginalReviewDiffView {
     }
     .width("100%")
     .height("100%")
+    .enableScrollInteraction(this.scrollEnabled)
     .backgroundColor(this.theme.background)
     .padding({ top: this.contentInsetTop, bottom: this.contentInsetBottom })
     .onScrollIndex((first: number, last: number) => {
@@ -672,7 +756,7 @@ export struct OriginalReviewDiffView {
   build() {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
       if (this.refreshEnabled) {
-        Refresh({ refreshing: this.refreshing }) {
+        Refresh({ refreshing: this.refreshing && this.rows.length > 0 }) {
           this.buildDiffList()
         }
         .width("100%")
