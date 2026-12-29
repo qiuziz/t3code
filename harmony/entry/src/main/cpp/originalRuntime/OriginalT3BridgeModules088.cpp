@@ -298,12 +298,67 @@ class OriginalT3TerminalSurfaceModule final : public rnoh::TurboModule {
   std::shared_ptr<jsi::Object> protoCache_;
 };
 
+const char* kPreviewTunnelViewPrototypeJs = R"JS(
+(function() {
+  function dispatchCmd(self, cmd, args) {
+    try {
+      var ref = self && typeof self.getNativeRef === "function" ? self.getNativeRef() : null;
+      var tag = self && (typeof self.nativeTag === "number" ? self.nativeTag : (ref && typeof ref._nativeTag === "number" ? ref._nativeTag : null));
+      if (typeof tag === "number" && globalThis.nativeFabricUIManager && typeof globalThis.nativeFabricUIManager.dispatchCommand === "function") {
+        var node = ref && ref.__internalInstanceHandle ? ref.__internalInstanceHandle.stateNode.node : null;
+        if (node) {
+          globalThis.nativeFabricUIManager.dispatchCommand(node, cmd, args || []);
+        }
+      }
+    } catch (_e) {}
+    return Promise.resolve();
+  }
+  return {
+    T3PreviewTunnel: {
+      loadUrl: function(url) { return dispatchCmd(this, "loadUrl", [String(url || "")]); },
+      goBack: function() { return dispatchCmd(this, "goBack", []); },
+      goForward: function() { return dispatchCmd(this, "goForward", []); },
+      reload: function() { return dispatchCmd(this, "reload", []); }
+    }
+  };
+})
+)JS";
+
+class OriginalT3PreviewTunnelModule final : public rnoh::ArkTSTurboModule {
+ public:
+  explicit OriginalT3PreviewTunnelModule(rnoh::ArkTSTurboModule::Context context)
+      : ArkTSTurboModule(std::move(context), "T3PreviewTunnel") {
+    methodMap_.insert(ARK_METHOD_METADATA(resolveAccess, 2));
+  }
+
+  jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {
+    if (propName.utf8(rt) == "ViewPrototypes") {
+      if (!protoCache_ || protoRt_ != &rt) {
+        auto fn = rt.evaluateJavaScript(
+                        std::make_shared<jsi::StringBuffer>(kPreviewTunnelViewPrototypeJs),
+                        "OriginalT3PreviewTunnelProto.js")
+                      .asObject(rt)
+                      .asFunction(rt);
+        protoCache_ = std::make_shared<jsi::Object>(fn.call(rt).asObject(rt));
+        protoRt_ = &rt;
+      }
+      return jsi::Value(rt, *protoCache_);
+    }
+    return ArkTSTurboModule::get(rt, propName);
+  }
+
+ private:
+  jsi::Runtime* protoRt_ = nullptr;
+  std::shared_ptr<jsi::Object> protoCache_;
+};
+
 class OriginalT3BridgeModulesFactory final : public rnoh::TurboModuleFactoryDelegate {
  public:
   SharedTurboModule createTurboModule(Context context, const std::string& name) const override {
     if (name == "T3ComposerEditor") return std::make_shared<OriginalT3ComposerEditorModule>(std::move(context));
     if (name == "T3ReviewDiffSurface") return std::make_shared<OriginalT3ReviewDiffSurfaceModule>(std::move(context));
     if (name == "T3TerminalSurface") return std::make_shared<OriginalT3TerminalSurfaceModule>(std::move(context));
+    if (name == "T3PreviewTunnel") return std::make_shared<OriginalT3PreviewTunnelModule>(std::move(context));
     if (name == "T3NativeControls") return std::make_shared<OriginalT3NativeControlsModule>(std::move(context));
     if (name == "T3WebSocket") return std::make_shared<OriginalT3WebSocketModule>(std::move(context));
     if (name == "ExpoPasteInput" || name == "ExpoBlur" || name == "SymbolModule") {

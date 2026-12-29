@@ -63,6 +63,17 @@ jsi::Value resolveNativeExpoViewConfig(
             {"topPictureSaved", "onPictureSaved"},
         });
   }
+  if (moduleName == "T3PreviewTunnel") {
+    return makeExpoViewConfig(
+        rt,
+        {"environmentId", "url", "topInset"},
+        {
+            {"topAccessRequest", "onAccessRequest"},
+            {"topNavigationChange", "onNavigationChange"},
+            {"topLoadError", "onLoadError"},
+            {"topPageScroll", "onPageScroll"},
+        });
+  }
   if (moduleName == "T3TerminalSurface") {
     return makeExpoViewConfig(
         rt,

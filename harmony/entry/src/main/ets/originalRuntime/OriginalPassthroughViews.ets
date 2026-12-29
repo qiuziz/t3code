@@ -1,4 +1,5 @@
 import { OriginalWebView } from './OriginalWebView';
+import { OriginalTunnelWebView, T3_PREVIEW_TUNNEL_NAME } from './OriginalTunnelWebView';
 import { OriginalReviewDiffView } from './OriginalReviewDiffView';
 import { ENRICHED_MARKDOWN_NAME, ENRICHED_MARKDOWN_TEXT_NAME, buildOriginalEnrichedMarkdownView } from './OriginalEnrichedMarkdown';
 import { OriginalSvgView, OriginalSvgChildNoop, RNSVG_SVG_VIEW_NAME, RNSVG_SVG_VIEW_ANDROID_NAME, RNSVG_CHILD_VIEW_NAMES } from './OriginalSvgView';
@@ -1414,6 +1415,8 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
     OriginalPassthroughView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === HARMONY_WEB_VIEW_NAME) {
     OriginalWebView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === T3_PREVIEW_TUNNEL_NAME) {
+    OriginalTunnelWebView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === FROSTED_CUTOUT_NAME) {
     OriginalFrostedCutoutView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
@@ -1450,6 +1453,7 @@ export class OriginalPassthroughViewsPackage extends RNOHPackage {
     map.set(T3_SEGMENTED_CONTROL_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(T3_PRESENTATION_SOURCE_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(HARMONY_WEB_VIEW_NAME, wrapBuilder(buildOriginalPassthroughView));
+    map.set(T3_PREVIEW_TUNNEL_NAME, wrapBuilder(buildOriginalPassthroughView));
     map.set(FROSTED_CUTOUT_NAME, wrapBuilder(buildOriginalPassthroughView));
     return map;
   }

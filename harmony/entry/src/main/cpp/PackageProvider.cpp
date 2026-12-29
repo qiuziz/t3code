@@ -37,6 +37,7 @@ constexpr char kExpoGlassViewName[] = "ViewManagerAdapter_ExpoGlassEffect_GlassV
 constexpr char kExpoGlassContainerName[] = "ViewManagerAdapter_ExpoGlassEffect_GlassContainer";
 constexpr char kMenuViewName[] = "MenuView";
 constexpr char kT3TerminalSurfaceName[] = "ViewManagerAdapter_T3TerminalSurface";
+constexpr char kT3PreviewTunnelName[] = "ViewManagerAdapter_T3PreviewTunnel";
 constexpr char kT3ReviewDiffSurfaceName[] = "ViewManagerAdapter_T3ReviewDiffSurface";
 constexpr char kExpoCameraViewName[] = "ViewManagerAdapter_ExpoCamera";
 
@@ -176,6 +177,10 @@ using MenuViewShadowNode = facebook::react::ConcreteViewShadowNode<
 
 using T3TerminalSurfaceShadowNode = facebook::react::ConcreteViewShadowNode<
     kT3TerminalSurfaceName,
+    facebook::react::ViewProps,
+    MenuViewEventEmitter>;
+using T3PreviewTunnelShadowNode = facebook::react::ConcreteViewShadowNode<
+    kT3PreviewTunnelName,
     facebook::react::ViewProps,
     MenuViewEventEmitter>;
 
@@ -735,6 +740,26 @@ class MenuViewEvents final : public rnoh::EventEmitRequestHandler {
   }
 };
 
+class T3PreviewTunnelJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    for (const char* name : {"environmentId", "url", "topInset"}) {
+      props.setProperty(rt, name, true);
+    }
+    return props;
+  }
+
+  facebook::jsi::Object createDirectEventTypes(facebook::jsi::Runtime& rt) override {
+    auto events = ViewComponentJSIBinder::createDirectEventTypes(rt);
+    events.setProperty(rt, "topAccessRequest", createDirectEvent(rt, "onAccessRequest"));
+    events.setProperty(rt, "topNavigationChange", createDirectEvent(rt, "onNavigationChange"));
+    events.setProperty(rt, "topLoadError", createDirectEvent(rt, "onLoadError"));
+    events.setProperty(rt, "topPageScroll", createDirectEvent(rt, "onPageScroll"));
+    return events;
+  }
+};
+
 class T3TerminalSurfaceJSIBinder final : public rnoh::ViewComponentJSIBinder {
  protected:
   facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
@@ -851,7 +876,7 @@ class T3SurfaceEvents final : public rnoh::EventEmitRequestHandler {
   void handleEvent(Context const& event) override {
     if (!event.shadowViewRegistry || !event.payload) return;
     const auto name = event.shadowViewRegistry->getComponentName(event.tag);
-    if (name != kT3TerminalSurfaceName && name != kT3ReviewDiffSurfaceName && name != kExpoCameraViewName) return;
+    if (name != kT3TerminalSurfaceName && name != kT3ReviewDiffSurfaceName && name != kExpoCameraViewName && name != kT3PreviewTunnelName) return;
     const auto emitter = event.shadowViewRegistry->getEventEmitter<MenuViewEventEmitter>(event.tag);
     if (!emitter) return;
     const auto payload = ArkJS(event.env).getDynamic(event.payload);
@@ -1030,6 +1055,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoGlassContainerShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<MenuViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3TerminalSurfaceShadowNode>>(),
+        facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3PreviewTunnelShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ReviewDiffSurfaceShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<ExpoCameraViewShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ComposerEditorShadowNode>>(),
@@ -1065,6 +1091,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         {kExpoGlassContainerName, std::make_shared<ExpoGlassEffectJSIBinder>()},
         {kMenuViewName, std::make_shared<MenuViewJSIBinder>()},
         {kT3TerminalSurfaceName, std::make_shared<T3TerminalSurfaceJSIBinder>()},
+        {kT3PreviewTunnelName, std::make_shared<T3PreviewTunnelJSIBinder>()},
         {kT3ReviewDiffSurfaceName, std::make_shared<T3ReviewDiffSurfaceJSIBinder>()},
         {kExpoCameraViewName, std::make_shared<ExpoCameraViewJSIBinder>()},
         {kT3ComposerEditorName, std::make_shared<T3ComposerEditorJSIBinder>()},

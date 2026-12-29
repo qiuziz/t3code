@@ -38,6 +38,7 @@ import { createOriginalAlertManagerModule } from './originalRuntime/OriginalAler
 import { createOriginalT3NativeControlsModule } from './originalRuntime/OriginalT3NativeControlsModule';
 import { createOriginalT3WebSocketModule } from './originalRuntime/OriginalT3WebSocketModule';
 import { createOriginalT3ComposerEditorModule } from './originalRuntime/OriginalT3ComposerEditorModule';
+import { createOriginalT3PreviewTunnelModule } from './originalRuntime/OriginalTunnelWebView';
 import {
   createOriginalExpoGlassEffectModule,
   createOriginalT3VoiceTranscriptionModule,
@@ -69,6 +70,7 @@ class OriginalOwnedRuntimePackage extends RNOHPackage {
       ['T3NativeControls', createOriginalT3NativeControlsModule],
       ['T3WebSocket', createOriginalT3WebSocketModule],
       ['T3ComposerEditor', createOriginalT3ComposerEditorModule],
+      ['T3PreviewTunnel', createOriginalT3PreviewTunnelModule],
     ]);
   }
 }
