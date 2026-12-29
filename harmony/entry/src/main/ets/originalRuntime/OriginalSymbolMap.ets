@@ -88,8 +88,8 @@ export function resolveSfSymbolResource(name: string): Resource {
     case 'git.pull-request.closed': return $r('sys.symbol.xmark_circle');
     case 'git.pull-request.draft': return $r('sys.symbol.circle_dashed');
     case 'globe': return $r('sys.symbol.globe_badge_message');
-    case 'safari': return $r('sys.symbol.compass');
-    case 'safari.fill': return $r('sys.symbol.compass_circle_fill');
+    case 'safari': return $r('sys.symbol.discover');
+    case 'safari.fill': return $r('sys.symbol.discover_circle_fill');
     case 'info.circle': return $r('sys.symbol.info_circle');
     case 'info.circle.fill': return $r('sys.symbol.info_circle_fill');
     case 'iphone': return $r('sys.symbol.phone');

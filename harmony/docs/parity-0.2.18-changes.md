@@ -54,3 +54,27 @@ Policy: Zero edits to `apps/mobile` or `packages`. Every Harmony change maps to 
   2. Added `saveToMediaLibrary(url, mimeType, name)` matching iOS `T3NativeControlsModule.swift` (forwarding to existing `saveImageToLibrary`).
   3. Added `hasInstalledWidget(kind)` returning `Promise<boolean>` (`false`).
   4. Added `ViewPrototypes` entries for `SidebarTabBar`, `ScrollEdgeBleed`, `TitleMenuTapArea`, and `ContextSheetSize`.
+
+## 6. QA 0.2.17 P1/P2 Fixes & Platform Branch Audit
+
+- **P1 Missing switches on General & Source control & issues (`Switch.harmony.js` + `metro.config.cjs`)**:
+  - **Official iOS / RN sources**: `apps/mobile/src/components/ui/ThemedSwitch.tsx` (`IosSwitch` -> `react-native` `Switch`), `apps/mobile/src/components/ui/ListToggleRow.tsx`, `apps/mobile/src/components/ui/ScopedSwitchRow.tsx`.
+  - **Root cause**: On iOS, `RCTSwitchShadowNode` reports intrinsic `UISwitch` size `51x31pt`. In RNOH, `SwitchShadowNode` (`ShadowNodes.h:27`) is a plain `ConcreteViewShadowNode` with no `measureContent()`, so Yoga laid out every `<Switch>` at `0x0` (invisible on General and Source control & issues).
+  - **Fix**: Added `harmony/metro/rnoh-088/Switch.harmony.js` to `RNOH_FILE_OVERRIDES` in `harmony/metro/metro.config.cjs` applying default `{ width: 51, height: 31 }` style before caller `props.style`, and rebuilt Hermes `workspace.runtime.bundle`.
+- **P2 Settings header right icon showing gear instead of filter/plus (`OriginalV5NativeHeader.ets`)**:
+  - **Official iOS / RN sources**: `apps/mobile/src/features/settings/components/SettingsEnvironmentFilterButton.tsx`, `apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.tsx`, `apps/mobile/src/components/ui/AppBar.tsx`.
+  - **Root cause**: `headerButtonSymbol()` checked `label.includes('setting')` and `label.includes('new task')` before checking explicit SF Symbol `iconName`, hijacking `line.3.horizontal.decrease` ("Filter settings") to `gearshape` and `plus` ("New task") to `square_and_pencil`.
+  - **Fix**: Always resolve explicit `iconName` first (`line.3.horizontal.decrease` -> `sys.symbol.funnel`, `plus` -> `sys.symbol.plus`), falling back to `label` heuristics only when `iconName` is empty.
+- **P2 Legal WebView top-right icon showing pen nib instead of Safari compass (`OriginalSymbolMap.ets`, `OriginalV5NativeHeader.ets`)**:
+  - **Official iOS / RN source**: `apps/mobile/src/features/settings/components/SettingsLegalDocumentRouteScreen.tsx` (`icon: "safari"`).
+  - **Root cause**: HarmonyOS `sys.symbol.compass` is a drawing compass (圆规/pen nib), not a navigation compass.
+  - **Fix**: Mapped `safari` -> `sys.symbol.discover` and `safari.fill` -> `sys.symbol.discover_circle_fill`.
+- **P2 `parity-0.2.16-changes.md` iOS path typo**:
+  - Corrected `apps/mobile/modules/t3-review-diff-surface/ios/` to `apps/mobile/modules/t3-review-diff/ios/`.
+- **P2 About `Rate T3 Code` & Settings root `Sharing & access` / `Navigation tabs` (Confirmed Upstream Behavior — Not a Harmony Bug)**:
+  - `apps/mobile/src/features/settings/SettingsAboutRouteScreen.tsx:144-147`: `Rate T3 Code` is rendered unconditionally.
+  - `apps/mobile/src/features/settings/SettingsRouteScreen.tsx:137, 156, 275`: `Sharing & access` and `Navigation tabs` are rendered unconditionally in current upstream `apps/mobile` (newer than the iOS 2.5.0 baseline screenshots `SET-01.jpg` / `SET-26.jpg`).
+- **Platform Branch Audit (`Platform.OS` / `.ios.*` / `Platform.select`)**:
+  - `harmony/metro/metro.config.cjs:48` already sets `platforms: ["harmony", "ios", "native"]`, so all 23 `*.ios.*` files in `apps/mobile/src` resolve automatically on Harmony.
+  - `Platform.select` count in `apps/mobile/src`: **0**.
+  - `Platform.OS` stays `'harmony'` (no spoofing per `PORTING.md`); missing switches were caused by RNOH `SwitchShadowNode` lacking `51x31` intrinsic size, not a `Platform.OS` branch.

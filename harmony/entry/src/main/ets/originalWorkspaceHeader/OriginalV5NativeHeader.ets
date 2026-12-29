@@ -33,42 +33,66 @@ function extractIconName(icon: Object | undefined): string {
 }
 
 function headerButtonSymbol(iconName: string, title: string): Resource | undefined {
-  const key = iconName.toLowerCase();
+  const trimmed = iconName.trim();
+  const key = trimmed.toLowerCase();
+  // Always honor explicit SF Symbol iconName before any accessibilityLabel heuristics,
+  // so labels like "Filter settings" or "New task" never override explicit filter/plus icons.
+  if (key.length > 0) {
+    if (key.includes('gear')) return $r('sys.symbol.gearshape');
+    if (key.includes('square.and.pencil')) return $r('sys.symbol.square_and_pencil');
+    if (key === 'plus' || key.includes('plus')) return $r('sys.symbol.plus');
+    if (key.includes('magnifyingglass')) return $r('sys.symbol.magnifyingglass');
+    if (key.includes('arrow.up.left.and.arrow.down.right')) return $r('sys.symbol.arrow_up_left_and_arrow_down_right');
+    if (key.includes('arrow.down.right.and.arrow.up.left')) return $r('sys.symbol.arrow_down_right_and_arrow_up_left');
+    if (key.includes('sidebar.left') || key.includes('sidebar.leading') || key.includes('sidebar.right')) return $r('sys.symbol.open_sidebar');
+    if (key.includes('ellipsis')) return $r('sys.symbol.dot_grid_1x2');
+    if (key.includes('xmark')) return $r('sys.symbol.xmark');
+    if (key.includes('arrow.clockwise')) return $r('sys.symbol.arrow_clockwise');
+    if (key.includes('checkmark')) return $r('sys.symbol.checkmark');
+    if (key.includes('arrow.triangle.branch') || key.includes('arrow.branch') || key.includes('point.3')) return $r('sys.symbol.arrow_triangle_merge');
+    if (key.includes('terminal')) return $r('sys.symbol.chevron_right');
+    if (key.includes('line.3.horizontal.decrease')) return $r('sys.symbol.funnel');
+    if (key.includes('slider.horizontal')) return $r('sys.symbol.slider_horizontal_2');
+    if (key.includes('line.3.horizontal')) return $r('sys.symbol.line_3_horizontal');
+    if (key.includes('keyboard') || key.includes('chevron.down')) return $r('sys.symbol.chevron_down');
+    if (key.includes('chevron.left')) return $r('sys.symbol.chevron_left');
+    if (key.includes('chevron.right')) return $r('sys.symbol.chevron_right');
+    if (key.includes('square.and.arrow.up')) return $r('sys.symbol.share');
+    if (key.includes('pin')) return $r('sys.symbol.pin');
+    if (key.includes('archive')) return $r('sys.symbol.archivebox');
+    if (key.includes('bell')) return $r('sys.symbol.bell');
+    if (key.includes('link')) return $r('sys.symbol.link');
+    if (key.includes('doc.on.doc')) return $r('sys.symbol.doc_filled_on_doc');
+    if (key.includes('folder')) return $r('sys.symbol.folder');
+    if (key.includes('clock')) return $r('sys.symbol.clock');
+    if (key.includes('info')) return $r('sys.symbol.info_circle');
+    if (key.includes('trash')) return $r('sys.symbol.trash');
+    if (key.includes('star')) return $r('sys.symbol.star');
+    if (key.includes('eye')) return $r('sys.symbol.eye');
+    if (key.includes('safari') || key.includes('compass')) return $r('sys.symbol.discover');
+    if (key.includes('doc')) return $r('sys.symbol.doc_text');
+    return resolveSfSymbolResource(trimmed);
+  }
   const label = title.toLowerCase();
-  if (key.includes('gear') || label.includes('setting') || label.includes('设置')) return $r('sys.symbol.gearshape');
-  if (key.includes('square.and.pencil') || label.includes('new task') || label.includes('new thread') || label.includes('new chat') || label.includes('compose')) return $r('sys.symbol.square_and_pencil');
-  if (key === 'plus' || key.includes('plus') || label.includes('add')) return $r('sys.symbol.plus');
-  if (key.includes('magnifyingglass') || label.includes('search') || label.includes('搜索')) return $r('sys.symbol.magnifyingglass');
-  if (key.includes('arrow.up.left.and.arrow.down.right') || label.includes('maximize')) return $r('sys.symbol.arrow_up_left_and_arrow_down_right');
-  if (key.includes('arrow.down.right.and.arrow.up.left') || label.includes('minimize')) return $r('sys.symbol.arrow_down_right_and_arrow_up_left');
-  if (key.includes('sidebar.left') || key.includes('sidebar.leading') || label.includes('sidebar') || label.includes('侧边')) return $r('sys.symbol.open_sidebar');
-  if (key.includes('sidebar.right') || label.includes('inspector')) return $r('sys.symbol.open_sidebar');
-  if (key.includes('ellipsis') || label.includes('more')) return $r('sys.symbol.dot_grid_1x2');
-  if (key.includes('xmark') || label.includes('close') || label.includes('关闭')) return $r('sys.symbol.xmark');
-  if (key.includes('arrow.clockwise') || label.includes('refresh')) return $r('sys.symbol.arrow_clockwise');
-  if (key.includes('checkmark') || label.includes('done')) return $r('sys.symbol.checkmark');
-  if (key.includes('arrow.triangle.branch') || key.includes('arrow.branch') || key.includes('point.3') || label.includes('git') || label.includes('branch')) return $r('sys.symbol.arrow_triangle_merge');
-  if (key.includes('terminal') || label.includes('terminal')) return $r('sys.symbol.chevron_right');
-  if (key.includes('slider.horizontal') || key.includes('line.3.horizontal.decrease') || label.includes('filter')) return $r('sys.symbol.slider_horizontal_2');
-  if (key.includes('line.3.horizontal')) return $r('sys.symbol.line_3_horizontal');
-  if (key.includes('keyboard') || key.includes('chevron.down')) return $r('sys.symbol.chevron_down');
-  if (key.includes('chevron.left') || label.includes('back')) return $r('sys.symbol.chevron_left');
-  if (key.includes('chevron.right')) return $r('sys.symbol.chevron_right');
-  if (key.includes('square.and.arrow.up') || label.includes('share')) return $r('sys.symbol.share');
-  if (key.includes('pin')) return $r('sys.symbol.pin');
-  if (key.includes('archive')) return $r('sys.symbol.archivebox');
-  if (key.includes('bell')) return $r('sys.symbol.bell');
-  if (key.includes('link')) return $r('sys.symbol.link');
-  if (key.includes('doc.on.doc') || label.includes('copy')) return $r('sys.symbol.doc_filled_on_doc');
-  if (key.includes('folder')) return $r('sys.symbol.folder');
-  if (key.includes('clock')) return $r('sys.symbol.clock');
-  if (key.includes('info')) return $r('sys.symbol.info_circle');
-  if (key.includes('trash') || label.includes('delete')) return $r('sys.symbol.trash');
-  if (key.includes('star')) return $r('sys.symbol.star');
-  if (key.includes('eye')) return $r('sys.symbol.eye');
-  if (key.includes('safari') || key.includes('compass')) return $r('sys.symbol.compass');
-  if (key.includes('doc') || label.includes('file')) return $r('sys.symbol.doc_text');
-  if (iconName.trim().length > 0) return resolveSfSymbolResource(iconName.trim());
+  if (label.includes('filter')) return $r('sys.symbol.funnel');
+  if (label.includes('setting') || label.includes('设置')) return $r('sys.symbol.gearshape');
+  if (label.includes('new task') || label.includes('new thread') || label.includes('new chat') || label.includes('compose')) return $r('sys.symbol.square_and_pencil');
+  if (label.includes('add')) return $r('sys.symbol.plus');
+  if (label.includes('search') || label.includes('搜索')) return $r('sys.symbol.magnifyingglass');
+  if (label.includes('maximize')) return $r('sys.symbol.arrow_up_left_and_arrow_down_right');
+  if (label.includes('minimize')) return $r('sys.symbol.arrow_down_right_and_arrow_up_left');
+  if (label.includes('sidebar') || label.includes('侧边') || label.includes('inspector')) return $r('sys.symbol.open_sidebar');
+  if (label.includes('more')) return $r('sys.symbol.dot_grid_1x2');
+  if (label.includes('close') || label.includes('关闭')) return $r('sys.symbol.xmark');
+  if (label.includes('refresh')) return $r('sys.symbol.arrow_clockwise');
+  if (label.includes('done')) return $r('sys.symbol.checkmark');
+  if (label.includes('git') || label.includes('branch')) return $r('sys.symbol.arrow_triangle_merge');
+  if (label.includes('terminal')) return $r('sys.symbol.chevron_right');
+  if (label.includes('back')) return $r('sys.symbol.chevron_left');
+  if (label.includes('share')) return $r('sys.symbol.share');
+  if (label.includes('copy')) return $r('sys.symbol.doc_filled_on_doc');
+  if (label.includes('delete')) return $r('sys.symbol.trash');
+  if (label.includes('file')) return $r('sys.symbol.doc_text');
   return undefined;
 }
 
@@ -598,541 +622,3 @@ export struct OriginalV5NativeHeader {
   }
 
   private replan(): void {
-    const leftGap = this.header.leading.length > 1 ? (this.header.leading.length - 1) * 6 : 0;
-    const rightGap = this.header.trailing.length > 1 ? (this.header.trailing.length - 1) * 6 : 0;
-    const left = this.header.leading.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + leftGap;
-    let right = this.header.trailing.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + rightGap;
-    if (this.showCompactSearchButton()) right += CONTROL_VP + (this.header.trailing.length > 0 ? 6 : 0);
-    const hasCenter = this.header.title !== '' || this.header.subtitle !== '' ||
-      this.header.customTitle !== undefined || this.header.customSubtitle !== undefined;
-    const plan = layoutHeaderRow(this.localWidth, left, right, this.header.showBack, hasCenter);
-    if (plan !== null) this.layout = plan;
-  }
-
-  private reportReservation(): void {
-    // The native V5 header is always an overlay above the RN body (Stack TopStart), transparent or
-    // not, so the body must always be inset by the measured header height. Returning 0 for
-    // transparent bars let list content start at y=0 under the status bar / Code BETA row.
-    const height = this.header.visible ? this.nativeHeight : 0;
-    if (height === this.lastReportedHeight) return;
-    this.lastReportedHeight = height;
-    this.reserveBodyTop(height);
-  }
-
-  private press(tag: number): void {
-    if (!this.isCurrent()) return;
-    const screen = this.screen();
-    const config = screen === undefined ? undefined : this.config(screen);
-    const reg = this.ctx.descriptorRegistry;
-    if (config === undefined || config.rawProps.hidden === true || config.childrenTags.indexOf(tag) < 0 ||
-      (reg.getDescriptor(tag) === undefined)) return;
-    const d = reg.getDescriptor<RNSStackHeaderItemIOS.Descriptor>(tag);
-    const input = itemInput(d);
-    if (input.searches && this.header.searchBarTag > 0) {
-      this.openSearch();
-      return;
-    }
-    if (!headerPressAllowed(input, config.tag, this.isCurrent())) return;
-    new RNSStackHeaderItemIOS.EventEmitter(this.ctx.rnInstance, tag).emit('headerItemPress', new EmptyHeaderEvent());
-  }
-
-  private triggerMenuAction(menuItemId: string): void {
-    if (!this.isCurrent() || this.header.configTag <= 0 || menuItemId.length === 0) return;
-    new RNSStackHeaderConfigIOS.EventEmitter(this.ctx.rnInstance, this.header.configTag)
-      .emit('menuItemPress', { menuItemId: menuItemId });
-  }
-
-  private menuItemTitleColor(entry: HeaderMenuEntry): string {
-    if (entry.destructive) {
-      return entry.disabled ? '#66FF3B30' : '#FFFF3B30';
-    }
-    if (entry.disabled) {
-      return this.isDarkHeader() ? '#66FFFFFF' : '#66171717';
-    }
-    return this.isDarkHeader() ? '#FFFFFFFF' : '#FF171717';
-  }
-
-  private menuItemSubtitleColor(entry: HeaderMenuEntry): string {
-    if (entry.disabled) {
-      return this.isDarkHeader() ? '#4DFFFFFF' : '#4D171717';
-    }
-    return this.isDarkHeader() ? '#99FFFFFF' : '#99171717';
-  }
-
-  @Builder
-  private headerMenuItemContent(entry: HeaderMenuEntry): void {
-    Row({ space: 10 }) {
-      if (entry.checked) {
-        SymbolGlyph($r('sys.symbol.checkmark'))
-          .fontSize(15)
-          .fontColor([this.menuItemTitleColor(entry)])
-      }
-      Column({ space: 2 }) {
-        Text(entry.title)
-          .width('100%')
-          .fontSize(15)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.menuItemTitleColor(entry))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (entry.subtitle.length > 0) {
-          Text(entry.subtitle)
-            .width('100%')
-            .fontSize(12)
-            .lineHeight(16)
-            .fontColor(this.menuItemSubtitleColor(entry))
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
-
-      if (entry.iconName.length > 0) {
-        SymbolGlyph(resolveSfSymbolResource(entry.iconName))
-          .fontSize(17)
-          .fontColor([this.menuItemTitleColor(entry)])
-      }
-    }
-    .width('100%')
-    .constraintSize({ minHeight: 44 })
-    .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-    .alignItems(VerticalAlign.Center)
-  }
-
-  @Builder
-  private headerMenuBuilder(slot: HeaderSlot): void {
-    Menu() {
-      ForEach(slot.menuEntries, (entry: HeaderMenuEntry): void => {
-        MenuItem(this.headerMenuItemContent(entry))
-          .width('100%')
-          .enabled(!entry.disabled)
-          .onClick((): void => {
-            if (!entry.disabled) {
-              this.triggerMenuAction(entry.id);
-            }
-          })
-      }, (entry: HeaderMenuEntry): string => entry.id)
-    }
-    // Render iOS UIMenu-style stacked title + subtitle rows via CustomBuilder
-    // instead of MenuItem.labelInfo (which lays out horizontally and crushes
-    // long titles into vertical characters), and lock popup width >= 268vp.
-    .width(HEADER_MENU_WIDTH_VP)
-  }
-
-  private back(): void {
-    if (!this.isCurrent()) return;
-    const screen = this.screen();
-    const config = screen === undefined ? undefined : this.config(screen);
-    if (config !== undefined && headerBackAvailable(config.rawProps.hidden === true,
-      config.rawProps.backButtonHidden === true, this.nativeDepth(), this.isCurrent())) {
-      this.requestBack();
-      return;
-    }
-    if (this.header.showBack && this.nativeDepth() > 1) {
-      this.requestBack();
-    }
-  }
-
-  @Builder
-  private reactContent(slot: HeaderSlot, cap: number, heightCap: number): void {
-    if (slot.content !== undefined && cap > 0) {
-      Stack({ alignContent: Alignment.Start }) {
-        RNViewBase({ ctx: this.ctx, tag: slot.tag }) {
-          ContentSlot(slot.content)
-        }
-      }
-      .width(cap).height(Math.min(slot.height, heightCap))
-      .offset({ x: slot.originX < 0 ? -slot.originX : 0, y: 0 })
-    }
-  }
-
-  private isDarkHeader(): boolean {
-    const hex = this.header.tint;
-    if (hex.length !== 9 || !hex.startsWith('#')) return false;
-    const r = Number.parseInt(hex.slice(3, 5), 16);
-    const g = Number.parseInt(hex.slice(5, 7), 16);
-    const b = Number.parseInt(hex.slice(7, 9), 16);
-    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return false;
-    return (r * 299 + g * 587 + b * 114) / 1000 > 140;
-  }
-
-  private headerPillBg(): string {
-    return this.isDarkHeader() ? '#88222428' : '#A6FFFFFF';
-  }
-
-  private headerPillBorder(): string {
-    return this.isDarkHeader() ? '#40FFFFFF' : '#E6FFFFFF';
-  }
-
-  private headerPillShadow(): string {
-    return this.isDarkHeader() ? '#52000000' : '#22000000';
-  }
-
-  @Builder
-  private side(slots: HeaderSlot[], width: number, align: Alignment): void {
-    if (width > 0) {
-      Scroll() {
-        Row({ space: 6 }) {
-          ForEach(slots, (slot: HeaderSlot): void => {
-            if (slot.mode === 'react') {
-              this.reactContent(slot, slot.width, TOP_ROW_VP)
-            } else if (slot.mode === 'fixed') {
-              Blank().width(slot.width).height(1)
-            } else if (slot.mode === 'button') {
-              if (headerButtonSymbol(slot.iconName, slot.title) !== undefined) {
-                Stack({ alignContent: Alignment.Center }) {
-                  Button({ type: ButtonType.Circle, stateEffect: true }) {
-                    SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
-                      .fontSize(20).fontColor([this.header.tint])
-                  }
-                  .width(38).height(38)
-                  .backgroundColor(this.headerPillBg())
-                  .backgroundBlurStyle(BlurStyle.Thin)
-                  .border({ width: 1, color: this.headerPillBorder() })
-                  .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
-                  .enabled(!slot.disabled).accessibilityText(slot.title)
-                  .onClick((): void => { this.press(slot.tag); })
-                }.width(slot.width).height(CONTROL_VP)
-              } else {
-                Button({ type: ButtonType.Capsule, stateEffect: true }) {
-                  Text(slot.title)
-                    .fontSize(15).fontWeight(FontWeight.Medium)
-                    .fontColor(this.header.tint)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                  .height(36)
-                  .constraintSize({ minWidth: slot.width })
-                  .padding({ left: 14, right: 14 })
-                  .backgroundColor(this.headerPillBg())
-                  .backgroundBlurStyle(BlurStyle.Thin)
-                  .border({ width: 1, color: this.headerPillBorder() })
-                  .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
-                  .enabled(!slot.disabled).accessibilityText(slot.title)
-                  .onClick((): void => { this.press(slot.tag); })
-              }
-            } else if (slot.mode === 'menu') {
-              if (headerButtonSymbol(slot.iconName, slot.title) !== undefined) {
-                Stack({ alignContent: Alignment.Center }) {
-                  Button({ type: ButtonType.Circle, stateEffect: true }) {
-                    SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
-                      .fontSize(20).fontColor([this.header.tint])
-                  }
-                  .width(38).height(38)
-                  .backgroundColor(this.headerPillBg())
-                  .backgroundBlurStyle(BlurStyle.Thin)
-                  .border({ width: 1, color: this.headerPillBorder() })
-                  .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
-                  .enabled(!slot.disabled && slot.menuEntries.length > 0).accessibilityText(slot.title)
-                  .bindMenu(this.headerMenuBuilder(slot))
-                }.width(slot.width).height(CONTROL_VP)
-              } else {
-                Button({ type: ButtonType.Capsule, stateEffect: true }) {
-                  Text(slot.title)
-                    .fontSize(15).fontWeight(FontWeight.Medium)
-                    .fontColor(this.header.tint)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                  .height(36)
-                  .constraintSize({ minWidth: slot.width })
-                  .padding({ left: 14, right: 14 })
-                  .backgroundColor(this.headerPillBg())
-                  .backgroundBlurStyle(BlurStyle.Thin)
-                  .border({ width: 1, color: this.headerPillBorder() })
-                  .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
-                  .enabled(!slot.disabled && slot.menuEntries.length > 0).accessibilityText(slot.title)
-                  .bindMenu(this.headerMenuBuilder(slot))
-              }
-            }
-            // A flexible spacer is zero in a tight strip; it cannot hide a React item to create a fake slot.
-          }, (slot: HeaderSlot): string => String(slot.tag))
-        }.height('100%').alignItems(VerticalAlign.Center)
-      }
-      .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
-      .width(width).height('100%').align(align).clip(true)
-    }
-  }
-
-  private showPersistentSearchRow(): boolean {
-    // Persistent stacked Search capsule belongs to the wide split sidebar / detail only.
-    // Compact single-screen home keeps the trailing Search button and must not grow a second row.
-    return this.wideSplitActive && this.header.visible && this.localWidth > 0 &&
-      this.header.searchBarTag > 0 && this.header.searchPersistent && !this.searchActive &&
-      !this.suppressDuplicateEmptyDetailBrand();
-  }
-
-  private showCompactSearchButton(): boolean {
-    // Compact home (Liquid Glass) declares its search as an integratedButton search bar and no
-    // trailing magnifier item, so iOS draws a round Search button at the top-right of the header.
-    // Render that button here; tapping it opens the header search field.
-    const hasSearchItem = this.header.trailing.concat(this.header.leading)
-      .some((s: HeaderSlot): boolean => s.searches || s.iconName.toLowerCase().includes('magnifyingglass'));
-    return !this.wideSplitActive && this.header.visible && this.localWidth > 0 &&
-      this.header.searchBarTag > 0 && this.header.searchPlacement === 'integratedButton' &&
-      !this.searchActive && !hasSearchItem;
-  }
-
-  private suppressDuplicateEmptyDetailBrand(): boolean {
-    // Wide split detail column (x > 150vp) that still carries the persistent stacked search bar
-    // while showing the empty "Select a thread" state. Device logs: empty detail reports
-    // title="Chats", leading=0 (compose is drawn by the RN slot), so the old shape test never
-    // matched. An opened thread reports searchBarTag 0 and keeps its own header.
-    return this.wideSplitActive && this.headerGlobalX >= 150 &&
-      this.header.searchBarTag > 0 && this.header.searchPersistent &&
-      this.header.trailing.length === 0;
-  }
-
-  build() {
-    Column() {
-      Row() {
-      if (this.header.visible && this.localWidth > 0 && this.searchActive && this.header.searchBarTag > 0) {
-        Row({ space: 8 }) {
-          Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.magnifyingglass'))
-              .fontSize(16)
-              .fontColor([this.header.subtitleColor])
-            TextInput({ text: this.searchQuery, placeholder: this.header.searchPlaceholder })
-              .layoutWeight(1)
-              .height(34)
-              .fontSize(15)
-              .fontColor(this.header.titleColor)
-              .placeholderColor(this.header.subtitleColor)
-              .backgroundColor(Color.Transparent)
-              .padding({ left: 0, right: 0 })
-              .enterKeyType(EnterKeyType.Search)
-              .defaultFocus(true)
-              .onChange((val: string): void => {
-                if (val === this.searchQuery) return;
-                this.searchQuery = val;
-                this.emitSearchText('changeText', val);
-              })
-              .onSubmit((): void => {
-                this.emitSearchText('searchButtonPress', this.searchQuery);
-              })
-            if (this.searchQuery.length > 0) {
-              Button({ type: ButtonType.Circle, stateEffect: true }) {
-                SymbolGlyph($r('sys.symbol.xmark'))
-                  .fontSize(12)
-                  .fontColor([this.header.subtitleColor])
-              }
-              .width(22)
-              .height(22)
-              .backgroundColor('#1A8E8E93')
-              .onClick((): void => {
-                this.searchQuery = '';
-                this.emitSearchText('changeText', '');
-              })
-            }
-          }
-          .layoutWeight(1)
-          .height(38)
-          .padding({ left: 12, right: 10 })
-          .borderRadius(19)
-          .backgroundColor(this.headerPillBg())
-          .backgroundBlurStyle(BlurStyle.Thin)
-          .border({ width: 0.8, color: this.headerPillBorder() })
-
-          Button({ type: ButtonType.Capsule, stateEffect: true }) {
-            Text(this.header.searchCancelText)
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.header.tint)
-          }
-          .height(36)
-          .padding({ left: 12, right: 12 })
-          .backgroundColor(this.headerPillBg())
-          .backgroundBlurStyle(BlurStyle.Thin)
-          .border({ width: 0.8, color: this.headerPillBorder() })
-          .onClick((): void => {
-            this.closeSearch(true);
-          })
-        }
-        .width('100%')
-        .height(TOP_ROW_VP)
-        .alignItems(VerticalAlign.Center)
-      } else if (this.header.visible && this.localWidth > 0) {
-        if (this.header.showBack) {
-          Stack({ alignContent: Alignment.Center }) {
-            Button({ type: ButtonType.Circle, stateEffect: true }) {
-              SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(20).fontColor([this.header.tint])
-            }
-            .width(38).height(38)
-            .backgroundColor(this.headerPillBg())
-            .backgroundBlurStyle(BlurStyle.Thin)
-            .border({ width: 1, color: this.headerPillBorder() })
-            .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
-            .accessibilityText(this.header.backLabel).onClick((): void => { this.back(); })
-          }.width(this.layout.back).height(CONTROL_VP)
-        }
-        this.side(this.header.leading, this.layout.left, Alignment.Start)
-        Column() {
-          if (this.suppressDuplicateEmptyDetailBrand()) {
-            // iOS clears the empty detail column bar; draw nothing in the middle.
-          } else if (this.header.customTitle !== undefined) {
-            this.reactContent(this.header.customTitle, this.layout.middle,
-              this.header.hasDeclaredCustomSubtitle || this.header.subtitle.length > 0 ? 34 : TOP_ROW_VP)
-          } else if (!this.header.hasDeclaredCustomTitle && this.header.title.length > 0) {
-            Text(this.header.title).width('100%').textAlign(TextAlign.Center).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(this.header.titleSize)
-              .fontFamily(this.header.titleFamily).fontWeight(this.header.fontWeight).fontColor(this.header.titleColor)
-          }
-          if (this.header.customSubtitle !== undefined) {
-            this.reactContent(this.header.customSubtitle, this.layout.middle, 18)
-          } else if (!this.header.hasDeclaredCustomSubtitle && this.header.subtitle.length > 0) {
-            Text(this.header.subtitle).width('100%').textAlign(TextAlign.Center).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(this.header.subtitleSize)
-              .fontColor(this.header.subtitleColor)
-          }
-        }
-        .width(this.layout.middle).height('100%').justifyContent(FlexAlign.Center).alignItems(this.header.customTitle !== undefined ? HorizontalAlign.Start : HorizontalAlign.Center).clip(true)
-        // layout.right already reserves the compact Search button; the trailing strip must not
-        // consume that reservation too, or the button is pushed past the right edge.
-        this.side(this.header.trailing, this.showCompactSearchButton() ?
-          Math.max(0, this.layout.right - CONTROL_VP - (this.header.trailing.length > 0 ? 6 : 0)) : this.layout.right,
-          Alignment.End)
-        if (this.showCompactSearchButton()) {
-          Stack({ alignContent: Alignment.Center }) {
-            Button({ type: ButtonType.Circle, stateEffect: true }) {
-              SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(20).fontColor([this.header.tint])
-            }
-            .width(38).height(38)
-            .backgroundColor(this.headerPillBg())
-            .backgroundBlurStyle(BlurStyle.Thin)
-            .border({ width: 1, color: this.headerPillBorder() })
-            .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
-            .accessibilityText(this.header.searchPlaceholder)
-            .onClick((): void => { this.openSearch(); })
-          }.width(CONTROL_VP).height(CONTROL_VP).position({ right: 0 })
-        }
-      }
-      }
-      .width('100%')
-      .height(this.header.visible ? TOP_ROW_VP : 0)
-      .alignItems(VerticalAlign.Center)
-
-      if (this.showPersistentSearchRow()) {
-        Row({ space: 8 }) {
-          Row({ space: 6 }) {
-            SymbolGlyph($r('sys.symbol.magnifyingglass'))
-              .fontSize(15)
-              .fontColor([this.header.subtitleColor])
-            TextInput({ text: this.searchQuery, placeholder: this.header.searchPlaceholder })
-              .layoutWeight(1)
-              .height(34)
-              .fontSize(14)
-              .fontColor(this.header.titleColor)
-              .placeholderColor(this.header.subtitleColor)
-              .backgroundColor(Color.Transparent)
-              .padding({ left: 0, right: 0 })
-              .enterKeyType(EnterKeyType.Search)
-              .onFocus((): void => {
-                this.emitSearchEmpty('searchFocus');
-              })
-              .onChange((val: string): void => {
-                if (val === this.searchQuery) return;
-                this.searchQuery = val;
-                this.emitSearchText('changeText', val);
-              })
-              .onSubmit((): void => {
-                this.emitSearchText('searchButtonPress', this.searchQuery);
-              })
-            if (this.searchQuery.length > 0) {
-              Button({ type: ButtonType.Circle, stateEffect: true }) {
-                SymbolGlyph($r('sys.symbol.xmark'))
-                  .fontSize(12)
-                  .fontColor([this.header.subtitleColor])
-              }
-              .width(20)
-              .height(20)
-              .backgroundColor('#1A8E8E93')
-              .onClick((): void => {
-                this.searchQuery = '';
-                this.emitSearchText('changeText', '');
-              })
-            }
-          }
-          .layoutWeight(1)
-          .height(36)
-          .padding({ left: 12, right: 10 })
-          .borderRadius(18)
-          .backgroundColor(this.headerPillBg())
-          .backgroundBlurStyle(BlurStyle.Thin)
-          .border({ width: 0.8, color: this.headerPillBorder() })
-
-          if (this.searchQuery.length > 0) {
-            Button({ type: ButtonType.Capsule, stateEffect: true }) {
-              Text(this.header.searchCancelText)
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.header.tint)
-            }
-            .height(34)
-            .padding({ left: 10, right: 10 })
-            .backgroundColor(this.headerPillBg())
-            .backgroundBlurStyle(BlurStyle.Thin)
-            .border({ width: 0.8, color: this.headerPillBorder() })
-            .onClick((): void => {
-              this.searchQuery = '';
-              this.emitSearchText('changeText', '');
-              this.emitSearchEmpty('cancelButtonPress');
-            })
-          }
-        }
-        .width('100%')
-        .height(STACKED_SEARCH_ROW_VP)
-        .padding({ bottom: 6 })
-        .alignItems(VerticalAlign.Center)
-      }
-    }
-    .height(this.header.visible ? TOP_ROW_VP + (this.showPersistentSearchRow() ? STACKED_SEARCH_ROW_VP : 0) + this.topSafeAreaVp : 0).width('100%')
-    .padding({ top: this.header.visible ? this.topSafeAreaVp : 0, left: this.layout.margin, right: this.layout.margin })
-    .backgroundColor(this.header.background)
-    .hitTestBehavior(this.header.visible ? HitTestMode.Default : HitTestMode.None)
-    .accessibilityLevel(this.header.visible ? 'auto' : 'no-hide-descendants')
-    .onAreaChange((_old: Area, area: Area): void => {
-      this.localWidth = bounded(Number(area.width));
-      this.nativeHeight = bounded(Number(area.height));
-      const gx = Number(area.globalPosition.x ?? 0);
-      this.headerGlobalX = Number.isFinite(gx) ? Math.round(gx) : 0;
-      this.replan();
-      this.reportReservation();
-    })
-  }
-}
-
-@Component
-struct HeaderMetadataAnchor {
-  public ctx!: RNComponentContext;
-  public tag: number = 0;
-  public nativeName: string = '';
-  aboutToAppear(): void {
-    if (this.ctx.descriptorRegistry.getDescriptor(this.tag).type !== this.nativeName ||
-      this.ctx.getContentForTag(this.tag) === undefined) throw new Error('Invalid original v5 header owner');
-  }
-  build() {
-    Stack().width(0).height(0).visibility(Visibility.None).hitTestBehavior(HitTestMode.None)
-      .accessibilityLevel('no-hide-descendants')
-  }
-}
-
-@Builder function configAnchor(ctx: ComponentBuilderContext): void {
-  HeaderMetadataAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, nativeName: RNSStackHeaderConfigIOS.NAME })
-}
-@Builder function itemAnchor(ctx: ComponentBuilderContext): void {
-  HeaderMetadataAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, nativeName: RNSStackHeaderItemIOS.NAME })
-}
-@Builder function spacerAnchor(ctx: ComponentBuilderContext): void {
-  HeaderMetadataAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, nativeName: RNSStackHeaderItemSpacerIOS.NAME })
-}
-
-export class OriginalWorkspaceHeaderPackage extends RNOHPackage {
-  override createWrappedCustomRNComponentBuilderByComponentNameMap(): Map<string, WrappedBuilder<[ComponentBuilderContext]>> {
-    const builders: Map<string, WrappedBuilder<[ComponentBuilderContext]>> = new Map();
-    builders.set(RNSStackHeaderConfigIOS.NAME, wrapBuilder(configAnchor));
-    builders.set(RNSStackHeaderItemIOS.NAME, wrapBuilder(itemAnchor));
-    builders.set(RNSStackHeaderItemSpacerIOS.NAME, wrapBuilder(spacerAnchor));
-    return builders;
-  }
-}
