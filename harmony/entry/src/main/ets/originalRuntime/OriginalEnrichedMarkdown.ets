@@ -550,8 +550,8 @@ export struct OriginalEnrichedMarkdownView {
                 Row() {
                   ForEach(block.tableHeaders, (cell: string) => {
                     Text(cell)
-                      .fontSize(Math.max(12, this.fontSize - 1))
-                      .fontWeight(FontWeight.SemiBold)
+                      .fontSize(Math.max(12, this.baseFontSize - 1))
+                      .fontWeight(FontWeight.Medium)
                       .fontColor(this.textColor)
                       .padding({ left: 10, right: 10, top: 7, bottom: 7 })
                       .constraintSize({ minWidth: 88, maxWidth: 220 })
@@ -565,7 +565,7 @@ export struct OriginalEnrichedMarkdownView {
                   Row() {
                     ForEach(rowCells, (cell: string) => {
                       Text(cell)
-                        .fontSize(Math.max(12, this.fontSize - 1))
+                        .fontSize(Math.max(12, this.baseFontSize - 1))
                         .fontColor(this.textColor)
                         .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                         .constraintSize({ minWidth: 88, maxWidth: 220 })

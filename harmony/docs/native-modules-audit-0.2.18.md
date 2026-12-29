@@ -76,3 +76,22 @@ Audited all 12 modules under `apps/mobile/modules/*` against Harmony C++ (`harmo
 - **Gap (`NATIVE-18`)**: Falls back to RN `Text` / `T3ReviewDiffSurface`.
 
 ### 10–12. Android-only modules (`t3-agent-notifications`, `t3-subscription-widget`, `t3-widget-expiry`) — **N/A for iOS parity**
+
+---
+
+## 0.2.22 Honest Status Update (2026-12-30)
+
+Compared with the 0.2.18 baseline above, the following native module statuses have changed through 0.2.19–0.2.22 (all code compiled cleanly in 0.2.22 Release HAP; items marked `待上机` await Mate 60 Pro verification after QA finishes 0.2.20):
+
+| Module                   | 0.2.18 Status | 0.2.22 Real Status          | Changes Since 0.2.18                                                                                                                                                                                                 |
+| ------------------------ | ------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `t3-composer-editor`     | 部分          | **部分（主链路已通）**      | `NATIVE-01` (`readState`/`focus`/`blur`, 0.2.20 已验) + `NATIVE-03` (`enterBehavior`, 0.2.22 待上机) + `NATIVE-04` (文本 `onPaste` -> `composerPaste`, 0.2.22 待上机)。未做：`NATIVE-02` chip 点击、剪贴板图片粘贴。 |
+| `t3-review-diff`         | 部分          | **已对齐核心功能**          | `NATIVE-06/10` 横向滚动（0.2.20 已验）+ PR 行内评论 HTML/Markdown 渲染（0.2.21 待上机）。                                                                                                                            |
+| `t3-terminal`            | 部分          | **部分（主链路已通）**      | `NATIVE-12` ANSI SGR 解析（0.2.19）+ `NATIVE-15` `onPaste` -> `topPaste`（0.2.22 待上机）。未做：完整 VT100/libghostty-vt 终端仿真器。                                                                               |
+| `t3-native-controls`     | 部分          | **部分（主链路已通）**      | `NATIVE-28` 真 `safeArea` + `TYPE_CUTOUT` + `avoidAreaChange`（0.2.20/0.2.21）+ `NATIVE-33` `applyShowcaseOrientation`/`getInterfaceOrientation`（0.2.22 待上机）。未做：`NATIVE-31` DPoP P-256 raw 密钥签名。       |
+| `t3-web-socket`          | 已对齐        | **已对齐**                  | 无变更。                                                                                                                                                                                                             |
+| `t3-voice-transcription` | 部分          | **已对齐核心功能**          | `NATIVE-45` 系统/指定 locale 支持（0.2.20 hilog 已验）。                                                                                                                                                             |
+| `t3-preview-tunnel`      | 缺失          | **已桥接（0.2.22 待上机）** | `NATIVE-34~36` 四层 1:1 桥接 `OriginalTunnelWebView`（ArkWeb）+ `OriginalT3PreviewTunnelModule`（`resolveAccess`）。                                                                                                 |
+| `t3-highlights`          | 缺失          | **已桥接（0.2.20 已验）**   | `NATIVE-17` `T3Highlights` HybridObject 语法高亮（0.2.20 真机已验）。                                                                                                                                                |
+| `t3-source-text`         | 缺失          | **判定无需改动**            | 由 `OriginalReviewDiffView` 与 `OriginalEnrichedMarkdown` 承载。                                                                                                                                                     |
+| Android-only 3 modules   | N/A           | **N/A**                     | iOS 无对应实现。                                                                                                                                                                                                     |

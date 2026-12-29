@@ -285,9 +285,14 @@ interface ComposerSizePayload {
 }
 
 interface ComposerSubmitPayload {
-interface ComposerPastePayload { pasteEventCount: number; text: string; }
-interface TerminalPastePayload { text: string; }
   alternate: boolean;
+}
+interface ComposerPastePayload {
+  pasteEventCount: number;
+  text: string;
+}
+interface TerminalPastePayload {
+  text: string;
 }
 
 @Component
