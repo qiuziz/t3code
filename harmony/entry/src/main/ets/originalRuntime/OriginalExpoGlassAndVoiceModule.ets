@@ -8,6 +8,16 @@ interface ExpoGlassConstants {
   isGlassEffectAPIAvailable: boolean;
 }
 
+interface ResolvedSpeechLocale {
+  language: string;
+  locate: string;
+}
+
+interface CreatedSpeechEngine {
+  engine: speechRecognizer.SpeechRecognitionEngine;
+  resolvedLanguage: string;
+}
+
 const SAMPLE_RATE: number = 16000;
 const FRAME_BYTES: number = 1280; // 40ms @ 16kHz mono S16LE
 const MAX_TRANSCRIBE_BYTES: number = SAMPLE_RATE * 2 * 59; // CoreSpeechKit <60s limit
@@ -93,7 +103,7 @@ class OriginalT3VoiceTranscriptionModule extends UITurboModule {
     }
   }
 
-  private resolveSpeechLocale(requestedLocale: string): { language: string; locate: string } {
+  private resolveSpeechLocale(requestedLocale: string): ResolvedSpeechLocale {
     let raw = typeof requestedLocale === "string" ? requestedLocale.trim() : "";
     if (!raw) {
       try {
@@ -110,10 +120,7 @@ class OriginalT3VoiceTranscriptionModule extends UITurboModule {
     return { language, locate: region };
   }
 
-  private async createSpeechEngineForLocale(requestedLocale: string): Promise<{
-    engine: speechRecognizer.SpeechRecognitionEngine;
-    resolvedLanguage: string;
-  }> {
+  private async createSpeechEngineForLocale(requestedLocale: string): Promise<CreatedSpeechEngine> {
     const resolved = this.resolveSpeechLocale(requestedLocale);
     try {
       const extraParams: Record<string, Object> = {
@@ -130,10 +137,14 @@ class OriginalT3VoiceTranscriptionModule extends UITurboModule {
       if (resolved.language === "zh-CN") {
         throw primaryErr as Error;
       }
+      const fallbackExtra: Record<string, Object> = {
+        "locate": "CN",
+        "recognizerMode": "long",
+      };
       const fallbackEngine = await speechRecognizer.createEngine({
         language: "zh-CN",
         online: 1,
-        extraParams: { "locate": "CN", "recognizerMode": "long" },
+        extraParams: fallbackExtra,
       });
       return { engine: fallbackEngine, resolvedLanguage: "zh-CN" };
     }
