@@ -394,13 +394,59 @@ static facebook::react::Size measureEnrichedMarkdown(
   float h = std::clamp<facebook::react::Float>(totalH, constraints.minimumSize.height, constraints.maximumSize.height);
   return {w, h};
 }
+struct EnrichedMarkdownState {
+  float measuredHeight{0.0f};
+  int32_t contentHash{0};
+};
+
+static int32_t hashMarkdownContent(const std::string& md) {
+  uint32_t h = 2166136261u;
+  uint32_t newlines = 0;
+  uint32_t nonAscii = 0;
+  for (size_t i = 0; i < md.size(); ++i) {
+    unsigned char b = static_cast<unsigned char>(md[i]);
+    if (b == '\n') {
+      newlines += 1;
+    } else if (b >= 0x20 && b < 0x7F) {
+      h ^= b;
+      h *= 16777619u;
+    } else if ((b & 0xC0) != 0x80) {
+      nonAscii += 1;
+    }
+  }
+  h ^= (newlines * 2654435761u) ^ (nonAscii * 2246822519u);
+  return static_cast<int32_t>(h & 0x7FFFFFFFu);
+}
+
+class EnrichedMarkdownNapiBinder final : public rnoh::ComponentNapiBinder {
+ public:
+  void updateState(StateUpdateContext const& ctx) override {
+    auto state = std::dynamic_pointer_cast<
+        const facebook::react::ConcreteState<EnrichedMarkdownState>>(ctx.state);
+    if (!state) return;
+    ArkJS arkJs(ctx.env);
+    auto hVal = arkJs.getObjectProperty(ctx.newState, "measuredHeight");
+    auto hashVal = arkJs.getObjectProperty(ctx.newState, "contentHash");
+    float measured = static_cast<float>(arkJs.getDouble(hVal));
+    int32_t hash = static_cast<int32_t>(arkJs.getDouble(hashVal));
+    if (std::isfinite(measured) && measured > 0.5f) {
+      state->updateState(EnrichedMarkdownState{measured, hash});
+    }
+  }
+};
+
 template <const char* Name>
 class EnrichedMarkdownShadowNodeBase final : public facebook::react::ConcreteViewShadowNode<
     Name,
     EnrichedMarkdownProps,
-    T3ComposerEditorEventEmitter> {
+    T3ComposerEditorEventEmitter,
+    EnrichedMarkdownState> {
  public:
-  using Base = facebook::react::ConcreteViewShadowNode<Name, EnrichedMarkdownProps, T3ComposerEditorEventEmitter>;
+  using Base = facebook::react::ConcreteViewShadowNode<
+      Name,
+      EnrichedMarkdownProps,
+      T3ComposerEditorEventEmitter,
+      EnrichedMarkdownState>;
   using Base::Base;
   static facebook::react::ShadowNodeTraits BaseTraits() {
     auto traits = Base::BaseTraits();
@@ -412,6 +458,17 @@ class EnrichedMarkdownShadowNodeBase final : public facebook::react::ConcreteVie
       const facebook::react::LayoutContext&,
       const facebook::react::LayoutConstraints& layoutConstraints) const override {
     const auto& p = static_cast<const EnrichedMarkdownProps&>(*this->props_);
+    const auto& st = this->getStateData();
+    const int32_t curHash = hashMarkdownContent(p.markdown);
+    if (st.measuredHeight > 0.5f && st.contentHash == curHash) {
+      float maxW = layoutConstraints.maximumSize.width;
+      if (!std::isfinite(maxW) || maxW <= 0.0f) maxW = 320.0f;
+      float w = std::clamp<facebook::react::Float>(
+          maxW, layoutConstraints.minimumSize.width, layoutConstraints.maximumSize.width);
+      float h = std::clamp<facebook::react::Float>(
+          st.measuredHeight, layoutConstraints.minimumSize.height, layoutConstraints.maximumSize.height);
+      return {w, h};
+    }
     return measureEnrichedMarkdown(p, layoutConstraints);
   }
 };
@@ -977,6 +1034,14 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<T3ComposerEditorShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<EnrichedMarkdownShadowNode>>(),
         facebook::react::concreteComponentDescriptorProvider<facebook::react::ConcreteComponentDescriptor<EnrichedMarkdownTextShadowNode>>(),
+    };
+  }
+
+  rnoh::ComponentNapiBinderByString createComponentNapiBinderByName() override {
+    auto mdBinder = std::make_shared<EnrichedMarkdownNapiBinder>();
+    return {
+        {kEnrichedMarkdownName, mdBinder},
+        {kEnrichedMarkdownTextName, mdBinder},
     };
   }
 

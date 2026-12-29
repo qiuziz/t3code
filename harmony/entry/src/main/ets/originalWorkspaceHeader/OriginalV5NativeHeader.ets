@@ -66,7 +66,9 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
   if (key.includes('trash') || label.includes('delete')) return $r('sys.symbol.trash');
   if (key.includes('star')) return $r('sys.symbol.star');
   if (key.includes('eye')) return $r('sys.symbol.eye');
+  if (key.includes('safari') || key.includes('compass')) return $r('sys.symbol.compass');
   if (key.includes('doc') || label.includes('file')) return $r('sys.symbol.doc_text');
+  if (iconName.trim().length > 0) return resolveSfSymbolResource(iconName.trim());
   return undefined;
 }
 
@@ -543,12 +545,14 @@ export struct OriginalV5NativeHeader {
         } else if (commandName === 'blur' || commandName === 'cancelSearch') {
           this.closeSearch(commandName === 'cancelSearch');
         } else if (commandName === 'clearText') {
-          this.searchQuery = '';
-          this.emitSearchText('changeText', '');
+          if (this.searchQuery.length > 0) {
+            this.searchQuery = '';
+          }
         } else if (commandName === 'setText') {
           const next = args.length > 0 && typeof args[0] === 'string' ? args[0] as string : '';
-          this.searchQuery = next;
-          this.emitSearchText('changeText', next);
+          if (next !== this.searchQuery) {
+            this.searchQuery = next;
+          }
         } else if (commandName === 'setActive') {
           const active = args.length > 0 && args[0] === true;
           if (active) this.openSearch();
@@ -900,6 +904,7 @@ export struct OriginalV5NativeHeader {
               .enterKeyType(EnterKeyType.Search)
               .defaultFocus(true)
               .onChange((val: string): void => {
+                if (val === this.searchQuery) return;
                 this.searchQuery = val;
                 this.emitSearchText('changeText', val);
               })
@@ -1026,6 +1031,7 @@ export struct OriginalV5NativeHeader {
                 this.emitSearchEmpty('searchFocus');
               })
               .onChange((val: string): void => {
+                if (val === this.searchQuery) return;
                 this.searchQuery = val;
                 this.emitSearchText('changeText', val);
               })

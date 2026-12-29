@@ -304,16 +304,42 @@ export struct OriginalEnrichedMarkdownView {
   @State private maxLines: number = 0;
   @State private selectable: boolean = true;
   private lastMarkdown: string = '';
+  private componentName: string = 'EnrichedMarkdownText';
+  private contentHash: number = 0;
+  private lastReportedHash: number = -1;
+  private lastReportedHeight: number = 0;
   private unregisterDescriptor?: () => void;
+
+  private computeContentHash(md: string): number {
+    let h: number = 2166136261;
+    let newlines: number = 0;
+    let nonAscii: number = 0;
+    for (let i = 0; i < md.length; i += 1) {
+      const c = md.charCodeAt(i);
+      if (c === 10) {
+        newlines += 1;
+      } else if (c >= 0x20 && c < 0x7F) {
+        h = Math.imul((h ^ c) >>> 0, 16777619) >>> 0;
+      } else if (c < 0xD800 || c > 0xDFFF || c <= 0xDBFF) {
+        nonAscii += 1;
+      }
+    }
+    const mixed = ((h ^ Math.imul(newlines, 2654435761) ^ Math.imul(nonAscii, 2246822519)) >>> 0) & 0x7FFFFFFF;
+    return mixed;
+  }
 
   private applyDescriptor(desc: Descriptor | undefined): void {
     if (!desc || !desc.rawProps) {
       return;
     }
+    if (typeof desc.type === 'string' && desc.type.length > 0) {
+      this.componentName = desc.type;
+    }
     const raw: EnrichedMarkdownRawProps = desc.rawProps as EnrichedMarkdownRawProps;
     const md: string = typeof raw.markdown === 'string' ? raw.markdown : '';
     if (md !== this.lastMarkdown || (this.blocks.length === 0 && md.length > 0)) {
       this.lastMarkdown = md;
+      this.contentHash = this.computeContentHash(md);
       this.blocks = parseMarkdownBlocks(md);
     }
     this.selectable = raw.selectable !== false;
@@ -480,6 +506,20 @@ export struct OriginalEnrichedMarkdownView {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
+      .onAreaChange((_old: Area, next: Area): void => {
+        const h = Math.ceil(Number(next.height));
+        if (!Number.isFinite(h) || h <= 0) return;
+        if (this.contentHash === this.lastReportedHash && Math.abs(h - this.lastReportedHeight) < 2) {
+          return;
+        }
+        this.lastReportedHash = this.contentHash;
+        this.lastReportedHeight = h;
+        const payload: Record<string, number> = {
+          'measuredHeight': h,
+          'contentHash': this.contentHash,
+        };
+        this.ctx.rnInstance.updateState(this.componentName, this.tag, payload);
+      })
     }
   }
 }
