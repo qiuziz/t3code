@@ -37,99 +37,116 @@ try {
   if (NativeComponentRegistry && typeof NativeComponentRegistry.get === "function") {
     NativeHarmonyWebView = NativeComponentRegistry.get(
       HARMONY_WEB_VIEW_NAME,
-      getHarmonyWebViewConfig
+      getHarmonyWebViewConfig,
     );
   } else if (typeof requireNativeComponent === "function") {
     NativeHarmonyWebView = requireNativeComponent(HARMONY_WEB_VIEW_NAME);
   }
-} catch (_) {
+} catch {
   NativeHarmonyWebView = null;
 }
 
+function dispatchNativeCommand(nodeRef, command, args) {
+  try {
+    const node = findNodeHandle(nodeRef.current);
+    if (node != null && UIManager && typeof UIManager.dispatchViewManagerCommand === "function") {
+      UIManager.dispatchViewManagerCommand(node, command, args || []);
+    }
+  } catch {}
+}
+
 const WebView = React.forwardRef(function HarmonyWebView(props, ref) {
+  const safeProps = props || {};
   const nativeRef = React.useRef(null);
-  const [isLoading, setIsLoading] = React.useState(Boolean(props && props.startInLoadingState));
+  const [isLoading, setIsLoading] = React.useState(Boolean(safeProps.startInLoadingState));
 
-  const dispatch = React.useCallback((command, args) => {
-    try {
-      const node = findNodeHandle(nativeRef.current);
-      if (node != null && UIManager && typeof UIManager.dispatchViewManagerCommand === "function") {
-        UIManager.dispatchViewManagerCommand(node, command, args || []);
-      }
-    } catch (_) {}
-  }, []);
+  React.useImperativeHandle(
+    ref,
+    () => ({
+      goBack() {
+        dispatchNativeCommand(nativeRef, "goBack", []);
+      },
+      goForward() {
+        dispatchNativeCommand(nativeRef, "goForward", []);
+      },
+      reload() {
+        dispatchNativeCommand(nativeRef, "reload", []);
+      },
+      stopLoading() {
+        dispatchNativeCommand(nativeRef, "stopLoading", []);
+      },
+      injectJavaScript(script) {
+        if (typeof script === "string") {
+          dispatchNativeCommand(nativeRef, "injectJavaScript", [script]);
+        }
+      },
+      requestFocus() {},
+      postMessage(data) {
+        dispatchNativeCommand(nativeRef, "postMessage", [
+          typeof data === "string" ? data : String(data),
+        ]);
+      },
+      clearFormData() {},
+      clearCache() {},
+      clearHistory() {},
+    }),
+    [],
+  );
 
-  React.useImperativeHandle(ref, () => ({
-    goBack() { dispatch("goBack", []); },
-    goForward() { dispatch("goForward", []); },
-    reload() { dispatch("reload", []); },
-    stopLoading() { dispatch("stopLoading", []); },
-    injectJavaScript(script) { if (typeof script === "string") dispatch("injectJavaScript", [script]); },
-    requestFocus() {},
-    postMessage(data) { dispatch("postMessage", [typeof data === "string" ? data : String(data)]); },
-    clearFormData() {},
-    clearCache() {},
-    clearHistory() {},
-  }), [dispatch]);
-
-  const handleLoadingStart = React.useCallback((event) => {
+  function handleLoadingStart(event) {
     setIsLoading(true);
-    if (props && typeof props.onLoadStart === "function") {
-      props.onLoadStart(event);
+    if (typeof safeProps.onLoadStart === "function") {
+      safeProps.onLoadStart(event);
     }
-    if (props && typeof props.onLoadProgress === "function") {
+    if (typeof safeProps.onLoadProgress === "function") {
       const ne = (event && event.nativeEvent) || {};
-      props.onLoadProgress({ nativeEvent: { ...ne, progress: 0.15 } });
+      safeProps.onLoadProgress({ nativeEvent: { ...ne, progress: 0.15 } });
     }
-  }, [props]);
+  }
 
-  const handleLoadingFinish = React.useCallback((event) => {
+  function handleLoadingFinish(event) {
     setIsLoading(false);
-    if (props && typeof props.onLoadProgress === "function") {
+    if (typeof safeProps.onLoadProgress === "function") {
       const ne = (event && event.nativeEvent) || {};
-      props.onLoadProgress({ nativeEvent: { ...ne, progress: 1 } });
+      safeProps.onLoadProgress({ nativeEvent: { ...ne, progress: 1 } });
     }
-    if (props && typeof props.onLoadEnd === "function") {
-      props.onLoadEnd(event);
+    if (typeof safeProps.onLoadEnd === "function") {
+      safeProps.onLoadEnd(event);
     }
-  }, [props]);
+  }
 
-  const handleLoadingError = React.useCallback((event) => {
+  function handleLoadingError(event) {
     setIsLoading(false);
-    if (props && typeof props.onError === "function") {
-      props.onError(event);
+    if (typeof safeProps.onError === "function") {
+      safeProps.onError(event);
     }
-  }, [props]);
+  }
 
   if (!NativeHarmonyWebView) {
-    return React.createElement(View, { style: props && props.style });
+    return React.createElement(View, { style: safeProps.style });
   }
 
   const nativeElement = React.createElement(NativeHarmonyWebView, {
     ref: nativeRef,
-    style: props && props.style,
-    source: props && props.source,
-    injectedJavaScript: props && props.injectedJavaScript,
-    injectedJavaScriptBeforeContentLoaded: props && props.injectedJavaScriptBeforeContentLoaded,
-    javaScriptEnabled: props && props.javaScriptEnabled !== false,
-    domStorageEnabled: props && props.domStorageEnabled !== false,
+    style: safeProps.style,
+    source: safeProps.source,
+    injectedJavaScript: safeProps.injectedJavaScript,
+    injectedJavaScriptBeforeContentLoaded: safeProps.injectedJavaScriptBeforeContentLoaded,
+    javaScriptEnabled: safeProps.javaScriptEnabled !== false,
+    domStorageEnabled: safeProps.domStorageEnabled !== false,
     onLoadingStart: handleLoadingStart,
     onLoadingFinish: handleLoadingFinish,
     onLoadingError: handleLoadingError,
-    onMessage: props && props.onMessage,
-    onNavigationStateChange: props && props.onNavigationStateChange,
+    onMessage: safeProps.onMessage,
+    onNavigationStateChange: safeProps.onNavigationStateChange,
   });
 
-  if (isLoading && props && typeof props.renderLoading === "function") {
-    return React.createElement(
-      View,
-      { style: [{ flex: 1 }, props && props.style] },
-      nativeElement,
-      props.renderLoading()
-    );
-  }
-
-  return nativeElement;
+  return React.createElement(
+    View,
+    { style: [{ flex: 1 }, safeProps.style] },
+    nativeElement,
+    isLoading && typeof safeProps.renderLoading === "function" ? safeProps.renderLoading() : null,
+  );
 });
 
 exports.default = WebView;

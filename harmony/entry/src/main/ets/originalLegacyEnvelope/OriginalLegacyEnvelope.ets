@@ -36,9 +36,11 @@ type NativePathDepth = () => number;
 class LegacyDestinationSlot {
   public identity: LegacyRoute;
   public content: Content;
-  constructor(identity: LegacyRoute, content: Content) {
+  public isFullScreen: boolean;
+  constructor(identity: LegacyRoute, content: Content, isFullScreen: boolean = false) {
     this.identity = identity;
     this.content = content;
+    this.isFullScreen = isFullScreen;
   }
 }
 
@@ -449,7 +451,7 @@ struct OriginalLegacyEnvelopeHost {
       if (content === undefined) continue;
       next.push(new LegacyDestinationSlot({
         owner: row.owner, tag: row.tag, pathName: String(row.tag), isTransparent: false,
-      }, content));
+      }, content, pres === 'fullScreenModal'));
     }
     const same = next.length === this.detachedSheets.length &&
       next.every((slot: LegacyDestinationSlot, i: number): boolean => slot.identity.tag === this.detachedSheets[i].identity.tag);
@@ -494,24 +496,35 @@ struct OriginalLegacyEnvelopeHost {
         .width('100%')
         .height('100%')
       ForEach(this.detachedSheets, (slot: LegacyDestinationSlot) => {
-        Column() {
-          Column()
-            .width('100%')
-            .layoutWeight(1)
-            .backgroundColor('#66000000')
+        if (slot.isFullScreen) {
           Column() {
             RNViewBase({ ctx: this.ctx, tag: slot.identity.tag }) {
               ContentSlot(slot.content)
             }
           }
           .width('100%')
-          .height('80%')
-          .backgroundColor('#FFF7F7F7')
-          .borderRadius({ topLeft: 28, topRight: 28 })
-          .clip(true)
+          .height('100%')
+          .backgroundColor('#FF0F0F10')
+        } else {
+          Column() {
+            Column()
+              .width('100%')
+              .layoutWeight(1)
+              .backgroundColor('#66000000')
+            Column() {
+              RNViewBase({ ctx: this.ctx, tag: slot.identity.tag }) {
+                ContentSlot(slot.content)
+              }
+            }
+            .width('100%')
+            .height('80%')
+            .backgroundColor('#FFF7F7F7')
+            .borderRadius({ topLeft: 28, topRight: 28 })
+            .clip(true)
+          }
+          .width('100%')
+          .height('100%')
         }
-        .width('100%')
-        .height('100%')
       }, (slot: LegacyDestinationSlot) => String(slot.identity.tag))
     }
     .width('100%')

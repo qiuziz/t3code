@@ -246,20 +246,78 @@ class EnrichedMarkdownProps final : public facebook::react::ViewProps {
   int numberOfLines{0};
 };
 
+static bool isMarkdownTableSeparator(std::string_view line) {
+  if (line.find('|') == std::string_view::npos && line.find('-') == std::string_view::npos) return false;
+  bool hasDash = false;
+  for (char c : line) {
+    if (c == '-') {
+      hasDash = true;
+    } else if (c != '|' && c != ':' && c != ' ' && c != '\t') {
+      return false;
+    }
+  }
+  return hasDash;
+}
+
+static std::string stripMarkdownForMeasure(std::string_view line, int& inlineCodeCount) {
+  while (!line.empty() && line.front() == '#') line.remove_prefix(1);
+  if (!line.empty() && line.front() == ' ') line.remove_prefix(1);
+  while (!line.empty() && line.front() == '>') {
+    line.remove_prefix(1);
+    if (!line.empty() && line.front() == ' ') line.remove_prefix(1);
+  }
+  if (line.size() >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && line[1] == ' ') {
+    line.remove_prefix(2);
+  }
+  std::string out;
+  out.reserve(line.size());
+  bool inInlineCode = false;
+  for (size_t i = 0; i < line.size(); ) {
+    if (line[i] == '[' || (line[i] == '!' && i + 1 < line.size() && line[i + 1] == '[')) {
+      size_t startBracket = (line[i] == '!') ? i + 1 : i;
+      size_t closeBracket = line.find(']', startBracket + 1);
+      if (closeBracket != std::string_view::npos && closeBracket + 1 < line.size() && line[closeBracket + 1] == '(') {
+        size_t closeParen = line.find(')', closeBracket + 2);
+        if (closeParen != std::string_view::npos) {
+          out.append(line.data() + startBracket + 1, closeBracket - startBracket - 1);
+          i = closeParen + 1;
+          continue;
+        }
+      }
+    }
+    if (line[i] == '`') {
+      inInlineCode = !inInlineCode;
+      if (!inInlineCode) inlineCodeCount += 1;
+      i += 1;
+      continue;
+    }
+    if (i + 1 < line.size() &&
+        ((line[i] == '*' && line[i + 1] == '*') ||
+         (line[i] == '_' && line[i + 1] == '_') ||
+         (line[i] == '~' && line[i + 1] == '~'))) {
+      i += 2;
+      continue;
+    }
+    out.push_back(line[i]);
+    i += 1;
+  }
+  return out;
+}
+
 static facebook::react::Size measureEnrichedMarkdown(
     const EnrichedMarkdownProps& props,
     const facebook::react::LayoutConstraints& constraints) {
   float maxW = constraints.maximumSize.width;
   if (!std::isfinite(maxW) || maxW <= 0.0f) maxW = 320.0f;
   const float fs = props.fontSize > 8.0f ? props.fontSize : 15.0f;
-  const float lh = props.lineHeight > fs ? props.lineHeight : fs * 1.45f;
-  const float cpl = std::max(12.0f, std::floor(maxW / (fs * 0.56f)));
+  const float lh = props.lineHeight > fs ? props.lineHeight : fs * 1.48f;
   const std::string& md = props.markdown;
   if (md.empty()) {
     return {std::clamp<facebook::react::Float>(0.0f, constraints.minimumSize.width, maxW),
             std::clamp<facebook::react::Float>(0.0f, constraints.minimumSize.height, constraints.maximumSize.height)};
   }
   float totalH = 0.0f;
+  int blockCount = 0;
   bool inCode = false;
   size_t pos = 0;
   while (pos <= md.size()) {
@@ -273,38 +331,60 @@ static facebook::react::Size measureEnrichedMarkdown(
     if (line.size() >= 3 && line[0] == '`' && line[1] == '`' && line[2] == '`') {
       if (!inCode) {
         inCode = true;
-        totalH += 26.0f;
+        if (blockCount > 0) totalH += 8.0f;
+        blockCount += 1;
+        totalH += 22.0f;
       } else {
         inCode = false;
       }
       continue;
     }
     if (inCode) {
-      totalH += 19.5f;
+      totalH += 20.0f;
       continue;
     }
-    if (line.empty()) {
+    if (line.empty() || isMarkdownTableSeparator(line)) {
       continue;
     }
-    float visualChars = 0.0f;
-    for (size_t i = 0; i < line.size(); ) {
-      unsigned char c = static_cast<unsigned char>(line[i]);
+    const bool isHeading = !line.empty() && line.front() == '#';
+    const bool isBullet = (line.size() >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && line[1] == ' ');
+    const bool isTableRow = !line.empty() && line.front() == '|' && line.back() == '|';
+    int inlineCodeCount = 0;
+    std::string cleaned = stripMarkdownForMeasure(line, inlineCodeCount);
+    if (cleaned.empty()) {
+      continue;
+    }
+    float effectiveW = maxW;
+    if (isBullet) effectiveW = std::max(60.0f, maxW - 26.0f);
+    else if (isTableRow) effectiveW = std::max(60.0f, maxW - 24.0f);
+    float charScale = isHeading ? 1.22f : 1.0f;
+    float visualWidth = static_cast<float>(inlineCodeCount) * 10.0f;
+    for (size_t i = 0; i < cleaned.size(); ) {
+      unsigned char c = static_cast<unsigned char>(cleaned[i]);
       if (c < 0x80) {
-        visualChars += 1.0f;
+        visualWidth += fs * 0.60f * charScale;
         i += 1;
       } else if ((c & 0xE0) == 0xC0) {
-        visualChars += 1.2f;
+        visualWidth += fs * 0.72f * charScale;
         i += 2;
       } else if ((c & 0xF0) == 0xE0) {
-        visualChars += 1.85f;
+        visualWidth += fs * 1.14f * charScale;
         i += 3;
       } else {
-        visualChars += 2.0f;
+        visualWidth += fs * 1.25f * charScale;
         i += 4;
       }
     }
-    float wrapped = std::max(1.0f, std::ceil(visualChars / cpl));
-    totalH += wrapped * lh + 6.0f;
+    float wrapped = std::max(1.0f, std::ceil(visualWidth / effectiveW));
+    if (blockCount > 0) totalH += isHeading ? 12.0f : 7.0f;
+    blockCount += 1;
+    if (isHeading) {
+      totalH += wrapped * (lh * 1.28f) + 4.0f;
+    } else if (isTableRow) {
+      totalH += wrapped * lh + 10.0f;
+    } else {
+      totalH += wrapped * lh;
+    }
   }
   if (props.numberOfLines > 0) {
     totalH = std::min(totalH, static_cast<float>(props.numberOfLines) * lh + 4.0f);
@@ -314,7 +394,6 @@ static facebook::react::Size measureEnrichedMarkdown(
   float h = std::clamp<facebook::react::Float>(totalH, constraints.minimumSize.height, constraints.maximumSize.height);
   return {w, h};
 }
-
 template <const char* Name>
 class EnrichedMarkdownShadowNodeBase final : public facebook::react::ConcreteViewShadowNode<
     Name,
@@ -832,8 +911,7 @@ class OriginalPassthroughComponentInstanceFactoryDelegate final : public rnoh::C
         ctx.componentName == kRNCSafeAreaViewName ||
         ctx.componentName == kPresentationSourceName ||
         ctx.componentName == kExpoPasteInputName ||
-        ctx.componentName == kExpoGlassContainerName ||
-        ctx.componentName == kT3ReviewDiffSurfaceName) {
+        ctx.componentName == kExpoGlassContainerName) {
       return std::make_shared<rnoh::ViewComponentInstance>(std::move(ctx));
     }
     return nullptr;

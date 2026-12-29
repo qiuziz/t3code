@@ -1,4 +1,5 @@
 import { webview } from "@kit.ArkWeb";
+import { hilog } from "@kit.PerformanceAnalysisKit";
 import { RNComponentContext, RNViewBase, Tag } from "@rnoh/react-native-openharmony";
 
 interface WebViewDescriptorLike {
@@ -45,6 +46,10 @@ export struct OriginalWebView {
   private unsubCmd?: () => void;
   private controllerAttached: boolean = false;
   private lastSourceKey: string = "";
+  private initialSrc: string = "about:blank";
+  private initialSrcApplied: boolean = false;
+  private javaScriptEnabled: boolean = true;
+  private domStorageEnabled: boolean = true;
   private currentUrl: string = "about:blank";
   private currentTitle: string = "";
   private injectedJs: string = "";
@@ -101,6 +106,12 @@ export struct OriginalWebView {
   private readProps(loadIfChanged: boolean): void {
     const raw = this.getRawProps();
     this.injectedJs = typeof raw["injectedJavaScript"] === "string" ? (raw["injectedJavaScript"] as string) : "";
+    if (typeof raw["javaScriptEnabled"] === "boolean") {
+      this.javaScriptEnabled = raw["javaScriptEnabled"] as boolean;
+    }
+    if (typeof raw["domStorageEnabled"] === "boolean") {
+      this.domStorageEnabled = raw["domStorageEnabled"] as boolean;
+    }
     const srcObj = raw["source"] as WebViewSourceLike | undefined;
     if (!srcObj) return;
     const uri = typeof srcObj.uri === "string" ? srcObj.uri : "";
@@ -110,6 +121,10 @@ export struct OriginalWebView {
     if (key === this.lastSourceKey) return;
     this.lastSourceKey = key;
     this.pendingSource = { uri, html, baseUrl, headers: srcObj.headers };
+    if (!loadIfChanged && uri.length > 0 && !srcObj.headers) {
+      this.initialSrc = uri;
+      this.currentUrl = uri;
+    }
     if (loadIfChanged && this.controllerAttached) {
       this.applyPendingSource();
     }
@@ -118,6 +133,11 @@ export struct OriginalWebView {
   private applyPendingSource(): void {
     const src = this.pendingSource;
     if (!src || !this.controllerAttached) return;
+    if (!this.initialSrcApplied && src.uri && src.uri === this.initialSrc && !src.headers) {
+      this.initialSrcApplied = true;
+      return;
+    }
+    this.initialSrcApplied = true;
     try {
       if (src.uri && src.uri.length > 0) {
         this.currentUrl = src.uri;
@@ -168,11 +188,11 @@ export struct OriginalWebView {
 
   build() {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
-      Web({ src: "about:blank", controller: this.controller })
+      Web({ src: this.initialSrc, controller: this.controller })
         .width("100%")
         .height("100%")
-        .javaScriptAccess(true)
-        .domStorageAccess(true)
+        .javaScriptAccess(this.javaScriptEnabled)
+        .domStorageAccess(this.domStorageEnabled)
         .fileAccess(true)
         .mixedMode(MixedMode.Compatible)
         .javaScriptProxy({
@@ -193,15 +213,23 @@ export struct OriginalWebView {
           }
         })
         .onPageBegin((event): void => {
-          if (event && typeof event.url === "string") {
-            this.currentUrl = event.url;
+          const url = event && typeof event.url === "string" ? event.url : "";
+          if (url === "about:blank" && this.pendingSource?.uri && this.pendingSource.uri.length > 0) {
+            return;
+          }
+          if (url.length > 0) {
+            this.currentUrl = url;
           }
           this.emitNavEvent("loadingStart", true);
           this.emitNavEvent("navigationStateChange", true);
         })
         .onPageEnd((event): void => {
-          if (event && typeof event.url === "string") {
-            this.currentUrl = event.url;
+          const url = event && typeof event.url === "string" ? event.url : "";
+          if (url === "about:blank" && this.pendingSource?.uri && this.pendingSource.uri.length > 0) {
+            return;
+          }
+          if (url.length > 0) {
+            this.currentUrl = url;
           }
           if (this.injectedJs.length > 0 && this.controllerAttached) {
             try {
@@ -214,7 +242,16 @@ export struct OriginalWebView {
         .onErrorReceive((event): void => {
           const code = event?.error?.getErrorCode() ?? -1;
           const desc = event?.error?.getErrorInfo() ?? "WebView load error";
+          hilog.warn(0x0000, "T3WebView", "onErrorReceive code=%{public}d desc=%{public}s url=%{public}s", code, desc, this.currentUrl);
           this.emitNavEvent("loadingError", false, undefined, code, desc);
+        })
+        .onHttpErrorReceive((event): void => {
+          const code = event?.response?.getResponseCode() ?? -1;
+          const desc = event?.response?.getReasonMessage() ?? "HTTP error";
+          hilog.warn(0x0000, "T3WebView", "onHttpErrorReceive code=%{public}d desc=%{public}s url=%{public}s", code, desc, this.currentUrl);
+          if (code >= 400) {
+            this.emitNavEvent("loadingError", false, undefined, code, desc);
+          }
         })
     }
   }

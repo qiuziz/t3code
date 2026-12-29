@@ -336,11 +336,13 @@ export struct OriginalReviewDiffView {
       const jsonText = args.length > 0 && typeof args[0] === "string" ? (args[0] as string) : "";
       const nextRows = parseDiffRows(jsonText);
       this.rows = nextRows;
-      if (nextRows.length > 0) {
-        const lastIdx = Math.min(nextRows.length - 1, 40);
-        const p: DiffDebugRangePayload = { message: "visible-range", firstRowIndex: 0, lastRowIndex: lastIdx };
-        emitOriginalCustomEvent(this.ctx, this.tag, "topDebug", p);
-      }
+      const lastIdx = nextRows.length > 0 ? Math.min(nextRows.length - 1, 40) : 0;
+      const p: DiffDebugRangePayload = {
+        message: nextRows.length > 0 ? "visible-range" : "draw-metrics",
+        firstRowIndex: 0,
+        lastRowIndex: lastIdx,
+      };
+      emitOriginalCustomEvent(this.ctx, this.tag, "topDebug", p);
       return;
     }
     if (commandName === "setTokensJson" || commandName === "setTokensPatchJson") {
