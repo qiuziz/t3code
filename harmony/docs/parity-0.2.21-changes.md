@@ -18,3 +18,22 @@
 - **Official iOS / RN sources**: `react-native-screens` `RNSScreen.mm` (`sheetGrabberVisible`, `UIModalPresentationFormSheet` dimming view tap dismissal)
 - **Changes**:
   - Added native grabber pill (`36x5vp`) at top of `OriginalDetachedSheetHost` controlled by `sheetGrabberVisible` and wired backdrop scrim `.onClick()` to dismiss the sheet.
+
+## 4. P1: LayoutMetrics `safeArea` Full Consistency with `OriginalRootSafeArea`
+
+- **Official iOS / RN sources**: `apps/mobile/modules/t3-native-controls/ios/T3NativeControlsModule.swift`, `harmony/entry/src/main/ets/originalSafeArea/OriginalRootSafeArea.ets`
+- **Changes**:
+  - Updated `OriginalLayoutMetricsView` (`OriginalPassthroughViews.ets`) to query all three AvoidArea types (`TYPE_SYSTEM`, `TYPE_CUTOUT`, `TYPE_NAVIGATION_INDICATOR`) matching `OriginalRootSafeArea.ets` and subscribe to `avoidAreaChange` events (with proper `off()` cleanup in `aboutToDisappear`).
+
+## 5. P2: Support All `apps/mobile` Fonts in `OriginalExpoFontPackage.ets`
+
+- **Official iOS / RN sources**: `apps/mobile/app.config.ts` (`DMSans_400Regular`, `DMSans_500Medium`, `DMSans_700Bold`, `MesloLGS-NF-Regular`, `MesloLGS-NF-Bold`), `expo-font` `EXFontLoader.swift`
+- **Changes**:
+  - Bundled all 5 `DMSans` / `MesloLGS-NF` font files into `harmony/entry/src/main/resources/rawfile/t3-original/fonts/`.
+  - Upgraded `OriginalExpoFontPackage.ets` to register all 6 bundled font families (including `MaterialSymbols_400Regular`) and support dynamic `loadAsync(name, localUri)` / `loadFontFamilyAsync(name, faces)` instead of throwing `E_ORIGINAL_FONT_UNSUPPORTED`.
+
+## 6. PR Diff Inline Comment HTML/Markdown Rendering
+
+- **Official iOS / RN sources**: `apps/mobile/modules/t3-review-diff/ios/T3ReviewDiffView.swift` (L2305–2342)
+- **Changes**:
+  - Added `parseCommentInlineSpans()` in `OriginalReviewDiffView.ets` to strip HTML comments (`<!-- ... -->`) and raw HTML tags (`<picture>`, `<img>`, etc.), decode HTML entities, render `**bold**` and `\`code\``as styled ArkUI`Span`s, and show iOS-style `▸`/`▾`disclosure chevron with`maxLines(8)`.

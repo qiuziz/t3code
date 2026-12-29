@@ -1136,37 +1136,72 @@ struct OriginalLayoutMetricsView {
   private safeBottomVp: number = 0;
   private safeLeftVp: number = 0;
   private safeRightVp: number = 0;
+  private boundWin: window.Window | undefined = undefined;
+  private avoidAreaCallback?: () => void = undefined;
 
   aboutToAppear(): void {
-    void this.refreshSafeArea();
+    void this.bindSafeArea();
   }
 
-  private async refreshSafeArea(): Promise<void> {
+  private applyWindowAvoidAreas(win: window.Window): void {
+    const types: window.AvoidAreaType[] = [
+      window.AvoidAreaType.TYPE_SYSTEM,
+      window.AvoidAreaType.TYPE_CUTOUT,
+      window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
+    ];
+    let topPx = 0;
+    let bottomPx = 0;
+    let leftPx = 0;
+    let rightPx = 0;
+    for (let i = 0; i < types.length; i++) {
+      const area: window.AvoidArea = win.getWindowAvoidArea(types[i]);
+      if (area.topRect.height > topPx) topPx = area.topRect.height;
+      if (area.bottomRect.height > bottomPx) bottomPx = area.bottomRect.height;
+      if (area.leftRect.width > leftPx) leftPx = area.leftRect.width;
+      if (area.rightRect.width > rightPx) rightPx = area.rightRect.width;
+    }
+    const topVp = Math.round(px2vp(topPx));
+    const bottomVp = Math.round(px2vp(bottomPx));
+    const leftVp = Math.round(px2vp(leftPx));
+    const rightVp = Math.round(px2vp(rightPx));
+    if (topVp !== this.safeTopVp || bottomVp !== this.safeBottomVp ||
+      leftVp !== this.safeLeftVp || rightVp !== this.safeRightVp) {
+      this.safeTopVp = topVp;
+      this.safeBottomVp = bottomVp;
+      this.safeLeftVp = leftVp;
+      this.safeRightVp = rightVp;
+      if (this.pendingW > 0 && this.pendingH > 0) {
+        this.flushArea(this.pendingW, this.pendingH);
+      } else if (this.ownedPageWidthVp > 0 && this.ownedPageHeightVp > 0) {
+        this.flushArea(this.ownedPageWidthVp, this.ownedPageHeightVp);
+      }
+    }
+  }
+
+  private async bindSafeArea(): Promise<void> {
     try {
       const win = await window.getLastWindow(getContext(this));
-      const sysArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-      const navArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
-      const topVp = Math.round(px2vp(sysArea.topRect.height));
-      const bottomVp = Math.round(px2vp(Math.max(sysArea.bottomRect.height, navArea.bottomRect.height)));
-      const leftVp = Math.round(px2vp(sysArea.leftRect.width));
-      const rightVp = Math.round(px2vp(sysArea.rightRect.width));
-      if (topVp !== this.safeTopVp || bottomVp !== this.safeBottomVp ||
-        leftVp !== this.safeLeftVp || rightVp !== this.safeRightVp) {
-        this.safeTopVp = topVp;
-        this.safeBottomVp = bottomVp;
-        this.safeLeftVp = leftVp;
-        this.safeRightVp = rightVp;
-        if (this.pendingW > 0 && this.pendingH > 0) {
-          this.flushArea(this.pendingW, this.pendingH);
-        } else if (this.ownedPageWidthVp > 0 && this.ownedPageHeightVp > 0) {
-          this.flushArea(this.ownedPageWidthVp, this.ownedPageHeightVp);
+      this.boundWin = win;
+      this.applyWindowAvoidAreas(win);
+      this.avoidAreaCallback = (): void => {
+        if (this.boundWin) {
+          this.applyWindowAvoidAreas(this.boundWin);
         }
-      }
+      };
+      win.on('avoidAreaChange', this.avoidAreaCallback);
     } catch (_e) {
     }
   }
 
   aboutToDisappear(): void {
+    if (this.boundWin && this.avoidAreaCallback) {
+      try {
+        this.boundWin.off('avoidAreaChange', this.avoidAreaCallback);
+      } catch (_e) {
+      }
+      this.boundWin = undefined;
+      this.avoidAreaCallback = undefined;
+    }
     if (this.emitTimer !== -1) {
       clearTimeout(this.emitTimer);
       this.emitTimer = -1;

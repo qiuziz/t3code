@@ -685,28 +685,84 @@ export struct OriginalReviewDiffView {
     })
   }
 
+  private parseCommentInlineSpans(raw: string): DiffToken[] {
+    if (!raw) return [];
+    // Strip HTML comments (e.g. <!-- coderabbit-ai-generated:v1 -->) and HTML tags (<picture>, <img>, etc.)
+    const cleaned = raw
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/?(?:p|div|li|tr|h[1-6]|summary|details|blockquote)[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+
+    const spans: DiffToken[] = [];
+    let i = 0;
+    const len = cleaned.length;
+    while (i < len) {
+      if (cleaned.startsWith('**', i)) {
+        const close = cleaned.indexOf('**', i + 2);
+        if (close > i + 2) {
+          spans.push({ content: cleaned.slice(i + 2, close), color: this.theme.text, bold: true, italic: false });
+          i = close + 2;
+          continue;
+        }
+      }
+      if (cleaned.charAt(i) === '`') {
+        const close = cleaned.indexOf('`', i + 1);
+        if (close > i + 1) {
+          spans.push({ content: cleaned.slice(i + 1, close), color: this.theme.hunkText, bold: false, italic: false });
+          i = close + 1;
+          continue;
+        }
+      }
+      let next = len;
+      const nextBold = cleaned.indexOf('**', i + 1);
+      const nextCode = cleaned.indexOf('`', i + 1);
+      if (nextBold !== -1 && nextBold < next) next = nextBold;
+      if (nextCode !== -1 && nextCode < next) next = nextCode;
+      spans.push({ content: cleaned.slice(i, next), color: this.theme.text, bold: false, italic: false });
+      i = next;
+    }
+    return spans;
+  }
+
   @Builder
   private buildCommentRow(row: DiffRow) {
     Column({ space: 4 }) {
-      if (row.commentSectionTitle || row.commentRangeLabel) {
-        Row({ space: 6 }) {
-          if (row.commentSectionTitle) {
-            Text(row.commentSectionTitle)
-              .fontSize(11)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.theme.hunkText)
-          }
-          if (row.commentRangeLabel) {
-            Text(row.commentRangeLabel)
-              .fontSize(11)
-              .fontColor(this.theme.mutedText)
-          }
+      Row({ space: 6 }) {
+        Text(this.collapsedCommentIds.has(row.id) ? "▸" : "▾")
+          .fontSize(11)
+          .fontColor(this.theme.mutedText)
+        if (row.commentSectionTitle) {
+          Text(row.commentSectionTitle)
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.theme.hunkText)
+        }
+        if (row.commentRangeLabel) {
+          Text(row.commentRangeLabel)
+            .fontSize(11)
+            .fontColor(this.theme.mutedText)
         }
       }
       if (!this.collapsedCommentIds.has(row.id) && row.commentText) {
-        Text(row.commentText)
-          .fontSize(12)
-          .fontColor(this.theme.text)
+        Text() {
+          ForEach(this.parseCommentInlineSpans(row.commentText), (sp: DiffToken, idx: number) => {
+            Span(sp.content)
+              .fontColor(sp.color || this.theme.text)
+              .fontWeight(sp.bold ? FontWeight.Bold : FontWeight.Normal)
+              .fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)
+          }, (_sp: DiffToken, idx: number) => `${row.id}-cm-${idx}`)
+        }
+        .fontSize(12)
+        .maxLines(8)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
     }
     .width("100%")
