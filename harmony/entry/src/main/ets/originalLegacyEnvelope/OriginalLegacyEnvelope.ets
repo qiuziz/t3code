@@ -6,7 +6,7 @@
  */
 import { ComponentBuilderContext, Descriptor, RNOHPackage, RNComponentContext, RNViewBase } from '@rnoh/react-native-openharmony';
 import { Content } from '@ohos.arkui.node';
-import { ConfigurationConstant } from '@kit.AbilityKit';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { LegacyHeaderInput, LegacyRoute, LegacyRouteRow, legacyRoutePlan, matchedPrefix, supportedLegacyHeader, wantsLegacyHeaderBack } from './LegacyEnvelopePolicy';
 import { RNSScreen } from './generated/components/RNSScreen';
 import { RNSScreenStack } from './generated/components/RNSScreenStack';
@@ -130,11 +130,8 @@ struct OriginalDetachedSheetHost {
 
   private isDarkMode(): boolean {
     try {
-      const uiCtx = getContext(this);
-      const cfg = (uiCtx as Record<string, Object>)['config'] as Record<string, Object> | undefined;
-      if (cfg && typeof cfg['colorMode'] === 'number') {
-        return cfg['colorMode'] === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
-      }
+      const uiCtx = getContext(this) as common.UIAbilityContext;
+      return uiCtx.config?.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     } catch (_e) {
     }
     return false;
