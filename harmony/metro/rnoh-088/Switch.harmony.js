@@ -5,8 +5,8 @@ const OriginalSwitch = OriginalSwitchModule.default || OriginalSwitchModule;
 
 // iOS UISwitch has intrinsicContentSize 51x31pt via RCTSwitchShadowNode.
 // RNOH SwitchShadowNode is a plain ConcreteViewShadowNode with no measureContent(),
-// so without default dimensions Yoga lays out <Switch> at 0x0.
-const DEFAULT_SWITCH_STYLE = { width: 51, height: 31 };
+// so without explicit dimensions Yoga lays out <Switch> at 0x0.
+const DEFAULT_SWITCH_STYLE = { width: 51, height: 31, minWidth: 51, minHeight: 31 };
 
 const HarmonySwitch = React.forwardRef(function HarmonySwitch(props, ref) {
   return React.createElement(
@@ -18,7 +18,7 @@ const HarmonySwitch = React.forwardRef(function HarmonySwitch(props, ref) {
   );
 });
 
-HarmonySwitch.displayName = "Switch";
+HarmonySwitch.displayName = "T3HarmonySwitch51x31";
 
 module.exports = HarmonySwitch;
 module.exports.default = HarmonySwitch;

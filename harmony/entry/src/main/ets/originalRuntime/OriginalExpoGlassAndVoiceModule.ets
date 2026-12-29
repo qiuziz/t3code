@@ -1,6 +1,7 @@
 import { fileIo } from "@kit.CoreFileKit";
 import { speechRecognizer } from "@kit.CoreSpeechKit";
 import { i18n } from "@kit.LocalizationKit";
+import { hilog } from "@kit.PerformanceAnalysisKit";
 import { UITurboModule, UITurboModuleContext } from "@rnoh/react-native-openharmony";
 
 interface ExpoGlassConstants {
@@ -97,6 +98,8 @@ class OriginalT3VoiceTranscriptionModule extends UITurboModule {
 
   isAppleSpeechAvailable(): boolean {
     try {
+      const resolved = this.resolveSpeechLocale("");
+      hilog.info(0x0000, "T3Voice", "NATIVE-45 speech locale resolved=%{public}s locate=%{public}s", resolved.language, resolved.locate);
       return typeof speechRecognizer?.createEngine === "function";
     } catch (_) {
       return false;

@@ -142,7 +142,14 @@ module.exports = function applyHarmonyMetro(baseConfig) {
           const rnMarker = "/react-native/Libraries/";
           const idx = fp.indexOf(rnMarker);
           if (idx >= 0) {
-            const rel = stripExt("Libraries/" + fp.slice(idx + rnMarker.length));
+            const rawRel = "Libraries/" + fp.slice(idx + rnMarker.length);
+            if (rawRel === "Libraries/Components/Switch/Switch.js") {
+              return {
+                type: "sourceFile",
+                filePath: RNOH_FILE_OVERRIDES.get("Libraries/Components/Switch/Switch"),
+              };
+            }
+            const rel = stripExt(rawRel);
             if (RNOH_FILE_OVERRIDES.has(rel)) {
               return { type: "sourceFile", filePath: RNOH_FILE_OVERRIDES.get(rel) };
             }
