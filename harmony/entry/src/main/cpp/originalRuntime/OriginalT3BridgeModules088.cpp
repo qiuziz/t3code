@@ -110,10 +110,6 @@ class OriginalT3NativeControlsModule final : public rnoh::ArkTSTurboModule {
       vp.setProperty(rt, "T3NativeControls_PresentationSource", jsi::Object(rt));
       vp.setProperty(rt, "T3NativeControls_SegmentedControl", jsi::Object(rt));
       vp.setProperty(rt, "T3NativeControls_FrostedCutout", jsi::Object(rt));
-      vp.setProperty(rt, "T3NativeControls_SidebarTabBar", jsi::Object(rt));
-      vp.setProperty(rt, "T3NativeControls_ScrollEdgeBleed", jsi::Object(rt));
-      vp.setProperty(rt, "T3NativeControls_TitleMenuTapArea", jsi::Object(rt));
-      vp.setProperty(rt, "T3NativeControls_ContextSheetSize", jsi::Object(rt));
       return vp;
     }
     return ArkTSTurboModule::get(rt, propName);

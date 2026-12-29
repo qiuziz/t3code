@@ -28,6 +28,7 @@ const RNOH_FILE_OVERRIDES = new Map([
   ],
   ["Libraries/Components/SafeAreaView/SafeAreaView", path.join(rnohDir, "SafeAreaView.harmony.js")],
   ["Libraries/Settings/Settings", path.join(rnohDir, "Settings.harmony.js")],
+  ["Libraries/Components/Switch/Switch", path.join(rnohDir, "Switch.harmony.js")],
 ]);
 
 const PACKAGE_SHIMS = new Map([
