@@ -24,6 +24,7 @@ export const DEFAULT_SIDEBAR_BROWSER_ITEM: SidebarBrowserItem = Object.freeze({
 const SIDEBAR_BROWSER_THREAD_PREFIX = "__sidebar_browser__:";
 
 const STORAGE_KEY = "t3code:sidebar-browser-items:v1";
+const COLLAPSED_STORAGE_KEY = "t3code:sidebar-browser-collapsed:v1";
 
 const decodeThreadId = Schema.decodeUnknownSync(ThreadId);
 
@@ -94,12 +95,33 @@ function writeStoredPinnedItems(items: readonly SidebarBrowserItem[]): void {
   }
 }
 
+function readStoredCollapsed(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(COLLAPSED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredCollapsed(collapsed: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(COLLAPSED_STORAGE_KEY, collapsed ? "1" : "0");
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
 function initialItems(): SidebarBrowserItem[] {
   return [DEFAULT_SIDEBAR_BROWSER_ITEM, ...readStoredPinnedItems()];
 }
 
 interface SidebarBrowserStoreState {
   items: SidebarBrowserItem[];
+  collapsed: boolean;
+  setCollapsed: (collapsed: boolean) => void;
+  toggleCollapsed: () => void;
   addItem: (input: { readonly title: string; readonly url: string | null }) => SidebarBrowserItem;
   updateItem: (
     id: string,
@@ -111,6 +133,18 @@ interface SidebarBrowserStoreState {
 
 export const useSidebarBrowserStore = create<SidebarBrowserStoreState>((set) => ({
   items: initialItems(),
+  collapsed: readStoredCollapsed(),
+  setCollapsed: (collapsed) => {
+    writeStoredCollapsed(collapsed);
+    set({ collapsed });
+  },
+  toggleCollapsed: () => {
+    set((state) => {
+      const next = !state.collapsed;
+      writeStoredCollapsed(next);
+      return { collapsed: next };
+    });
+  },
   addItem: ({ title, url }) => {
     const item: SidebarBrowserItem = {
       id: randomUUID(),
@@ -153,6 +187,7 @@ export const useSidebarBrowserStore = create<SidebarBrowserStoreState>((set) => 
   resetForTest: () => {
     const next = [DEFAULT_SIDEBAR_BROWSER_ITEM];
     writeStoredPinnedItems(next);
-    set({ items: next });
+    writeStoredCollapsed(false);
+    set({ items: next, collapsed: false });
   },
 }));

@@ -1,7 +1,14 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { GlobeIcon, PencilIcon, PinIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  GlobeIcon,
+  PencilIcon,
+  PinIcon,
+  PlusIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { memo, useState } from "react";
 
 import { cn } from "~/lib/utils";
@@ -151,6 +158,9 @@ export function SidebarBrowserSection() {
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const pathname = useLocation({ select: (location) => location.pathname });
   const items = useSidebarBrowserStore((state) => state.items);
+  const collapsed = useSidebarBrowserStore((state) => state.collapsed);
+  const setCollapsed = useSidebarBrowserStore((state) => state.setCollapsed);
+  const toggleCollapsed = useSidebarBrowserStore((state) => state.toggleCollapsed);
   const removeItem = useSidebarBrowserStore((state) => state.removeItem);
 
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -175,11 +185,25 @@ export function SidebarBrowserSection() {
   };
 
   return (
-    <div className="mb-2 border-b border-sidebar-border/60 px-1 pb-2" data-sidebar-browser-section>
-      <div className="mb-1 flex items-center justify-between px-1.5">
-        <span className="text-3xs font-semibold tracking-wider text-sidebar-muted-foreground/75 uppercase">
-          <T>Browser</T>
-        </span>
+    <div
+      className={cn("mb-2 border-b border-sidebar-border/60 px-1", collapsed ? "pb-1" : "pb-2")}
+      data-sidebar-browser-section
+    >
+      <div className={cn("flex items-center justify-between px-1.5", !collapsed && "mb-1")}>
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          onClick={toggleCollapsed}
+          className="inline-flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded py-0.5 text-left text-3xs font-semibold tracking-wider text-sidebar-muted-foreground/75 uppercase transition-colors hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        >
+          <ChevronDownIcon
+            aria-hidden
+            className={cn("size-3 shrink-0 transition-transform", collapsed && "-rotate-90")}
+          />
+          <span className="truncate">
+            <T>Browser</T>
+          </span>
+        </button>
         <SharedTooltipTrigger
           label={<T>Add pinned page</T>}
           render={
@@ -198,21 +222,23 @@ export function SidebarBrowserSection() {
         </SharedTooltipTrigger>
       </div>
 
-      <div className="flex flex-col gap-0.5">
-        {items.map((item) => (
-          <SidebarBrowserRow
-            key={item.id}
-            item={item}
-            isActive={pathname === `/browser/${item.id}`}
-            onSelect={navigateToBrowser}
-            onEdit={(target) => {
-              setEditingItem(target);
-              setDialogOpen(true);
-            }}
-            onRemove={handleRemove}
-          />
-        ))}
-      </div>
+      {!collapsed ? (
+        <div className="flex flex-col gap-0.5">
+          {items.map((item) => (
+            <SidebarBrowserRow
+              key={item.id}
+              item={item}
+              isActive={pathname === `/browser/${item.id}`}
+              onSelect={navigateToBrowser}
+              onEdit={(target) => {
+                setEditingItem(target);
+                setDialogOpen(true);
+              }}
+              onRemove={handleRemove}
+            />
+          ))}
+        </div>
+      ) : null}
 
       {dialogOpen ? (
         <SidebarBrowserItemDialog
@@ -222,6 +248,7 @@ export function SidebarBrowserSection() {
           item={editingItem}
           onSaved={(saved) => {
             if (!editingItem) {
+              setCollapsed(false);
               navigateToBrowser(saved.id);
             }
           }}
