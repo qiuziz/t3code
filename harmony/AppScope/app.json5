@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.qiuz.t3code.mobile",
     "vendor": "qiuziz",
-    "versionCode": 1000116,
-    "versionName": "0.2.14",
+    "versionCode": 1000117,
+    "versionName": "0.2.15",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }
