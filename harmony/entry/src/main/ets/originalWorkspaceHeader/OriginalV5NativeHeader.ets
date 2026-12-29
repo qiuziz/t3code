@@ -69,7 +69,8 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
     if (key.includes('trash')) return $r('sys.symbol.trash');
     if (key.includes('star')) return $r('sys.symbol.star');
     if (key.includes('eye')) return $r('sys.symbol.eye');
-    if (key.includes('safari') || key.includes('compass')) return $r('sys.symbol.discover');
+    // SF Symbol safari/compass = compass; sys.symbol.discover is a planet glyph (Legal header).
+    if (key.includes('safari') || key.includes('compass')) return $r('sys.symbol.compass_circle');
     if (key.includes('doc')) return $r('sys.symbol.doc_text');
     return resolveSfSymbolResource(trimmed);
   }
