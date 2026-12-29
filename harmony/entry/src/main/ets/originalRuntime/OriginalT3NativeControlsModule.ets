@@ -1,3 +1,4 @@
+import { window } from '@kit.ArkUI';
 import { common, Want, wantConstant } from "@kit.AbilityKit";
 import { fileIo as fs, fileUri, picker } from "@kit.CoreFileKit";
 import { filePreview } from "@kit.PreviewKit";
@@ -348,6 +349,36 @@ class OriginalT3NativeControlsModule extends UITurboModule {
 
   public async hasInstalledWidget(_kind: string): Promise<boolean> {
     return false;
+  }
+
+  public async applyShowcaseOrientation(orientation: string): Promise<void> {
+    const context = this.ctx.uiAbilityContext as common.UIAbilityContext;
+    if (!context) return;
+    try {
+      const win = await window.getLastWindow(context);
+      let target = window.Orientation.AUTO_ROTATION_RESTRICTED;
+      if (orientation === "portrait") {
+        target = window.Orientation.PORTRAIT;
+      } else if (orientation === "landscape" || orientation === "landscape-left") {
+        target = window.Orientation.LANDSCAPE;
+      } else if (orientation === "landscape-right") {
+        target = window.Orientation.LANDSCAPE_INVERTED;
+      }
+      await win.setPreferredOrientation(target);
+    } catch (_) {}
+  }
+
+  public getInterfaceOrientation(): string {
+    try {
+      const win = window.findWindow("mainWindow");
+      if (win) {
+        const props = win.getWindowProperties();
+        if (props && props.windowRect) {
+          return props.windowRect.width > props.windowRect.height ? "landscape" : "portrait";
+        }
+      }
+    } catch (_) {}
+    return "portrait";
   }
 }
 

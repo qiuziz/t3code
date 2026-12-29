@@ -285,6 +285,8 @@ interface ComposerSizePayload {
 }
 
 interface ComposerSubmitPayload {
+interface ComposerPastePayload { pasteEventCount: number; text: string; }
+interface TerminalPastePayload { text: string; }
   alternate: boolean;
 }
 
@@ -312,6 +314,7 @@ struct OriginalComposerEditorView {
   @State private fontSizeVp: number = 16;
   @State private isEditable: boolean = true;
   @State private maxChars: number = 100000;
+  @State private enterBehavior: string = 'newline';
   private eventCount: number = 0;
   private pasteEventCount: number = 0;
   private selectionStart: number = 0;
@@ -357,6 +360,10 @@ struct OriginalComposerEditorView {
     const editableProp: boolean = raw.editable !== false;
     const readOnlyProp: boolean = raw.readOnly === true;
     this.isEditable = editableProp && !readOnlyProp;
+    const rawRec = desc.rawProps as Record<string, Object>;
+    if (typeof rawRec['enterBehavior'] === 'string') {
+      this.enterBehavior = rawRec['enterBehavior'] as string;
+    }
 
     if (typeof raw.themeJson === 'string' && raw.themeJson.length > 0) {
       try {
@@ -488,9 +495,21 @@ struct OriginalComposerEditorView {
         .onBlur(() => {
           this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerBlur', new Object());
         })
+        .enterKeyType(this.enterBehavior === 'submit' ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
+        .onPaste((value: string) => {
+          this.pasteEventCount += 1;
+          this.publishLiveState();
+          const payload: ComposerPastePayload = {
+            pasteEventCount: this.pasteEventCount,
+            text: value ?? '',
+          };
+          this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerPaste', payload);
+        })
         .onSubmit((_enterKey: EnterKeyType) => {
-          const payload: ComposerSubmitPayload = { alternate: false };
-          this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerSubmit', payload);
+          if (this.enterBehavior === 'submit') {
+            const payload: ComposerSubmitPayload = { alternate: false };
+            this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerSubmit', payload);
+          }
         })
         .onAreaChange((_oldArea: Area, newArea: Area) => {
           const w: number = Number(newArea.width) || 0;
@@ -1028,6 +1047,12 @@ struct OriginalTerminalSurfaceView {
             .enterKeyType(EnterKeyType.Send)
             .onChange((val: string) => {
               this.pendingInput = val;
+            })
+            .onPaste((val: string) => {
+              if (val && val.length > 0) {
+                const payload: TerminalPastePayload = { text: val };
+                this.ctx.rnInstance.emitComponentEvent(this.tag, 'topPaste', payload);
+              }
             })
             .onSubmit(() => {
               const payload: TerminalInputPayload = { data: this.pendingInput + '\r' };

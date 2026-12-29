@@ -49,12 +49,16 @@ interface MdInlineRun {
 interface LinkPressPayload { url: string; }
 
 interface MdBlock {
-  kind: 'paragraph' | 'heading' | 'code' | 'quote' | 'list' | 'hr';
+  kind: 'paragraph' | 'heading' | 'code' | 'quote' | 'list' | 'hr' | 'table' | 'image';
   level: number;
   lang: string;
   marker: string;
   rawText: string;
   runs: MdInlineRun[];
+  tableHeaders?: string[];
+  tableRows?: string[][];
+  imageUrl?: string;
+  imageAlt?: string;
 }
 
 function rnColorToHex(value: number | string | undefined, fallback: string): string {
@@ -207,6 +211,63 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
       flushPara();
       blocks.push({ kind: 'hr', level: 0, lang: '', marker: '', rawText: '', runs: [] });
       i += 1;
+      continue;
+    }
+
+    // Standalone Markdown image block: ![alt](url)
+    const imgMatch = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/.exec(trimmed);
+    if (imgMatch !== null) {
+      flushPara();
+      blocks.push({
+        kind: 'image',
+        level: 0,
+        lang: '',
+        marker: '',
+        rawText: imgMatch[1],
+        runs: [],
+        imageAlt: imgMatch[1],
+        imageUrl: imgMatch[2],
+      });
+      i += 1;
+      continue;
+    }
+
+    // GFM pipe table: header row + separator row (|---|---|) + body rows
+    if (
+      trimmed.includes('|') &&
+      i + 1 < lines.length &&
+      /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?$/.test(lines[i + 1].trim())
+    ) {
+      flushPara();
+      const splitTableRow = (rowLine: string): string[] => {
+        let s = rowLine.trim();
+        if (s.startsWith('|')) s = s.slice(1);
+        if (s.endsWith('|')) s = s.slice(0, -1);
+        return s.split('|').map((cell: string): string => cell.trim());
+      };
+      const headers = splitTableRow(trimmed);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length) {
+        const rowTrim = lines[i].trim();
+        if (rowTrim.length === 0 || !rowTrim.includes('|')) {
+          break;
+        }
+        const cells = splitTableRow(rowTrim);
+        while (cells.length < headers.length) cells.push('');
+        rows.push(cells.slice(0, headers.length));
+        i += 1;
+      }
+      blocks.push({
+        kind: 'table',
+        level: 0,
+        lang: '',
+        marker: '',
+        rawText: headers.join(' | '),
+        runs: [],
+        tableHeaders: headers,
+        tableRows: rows,
+      });
       continue;
     }
 
@@ -469,6 +530,57 @@ export struct OriginalEnrichedMarkdownView {
             .padding({ left: 10, right: 10, top: 8, bottom: 8 })
             .backgroundColor(this.codeBg)
             .border({ width: 1, color: this.codeBorder, radius: 8 })
+          } else if (block.kind === 'image' && block.imageUrl && block.imageUrl.length > 0) {
+            Column({ space: 4 }) {
+              Image(block.imageUrl)
+                .width('100%')
+                .objectFit(ImageFit.Contain)
+                .constraintSize({ maxHeight: 320 })
+                .borderRadius(8)
+              if (block.imageAlt && block.imageAlt.length > 0) {
+                Text(block.imageAlt)
+                  .fontSize(12)
+                  .fontColor(this.mutedColor)
+              }
+            }
+            .width('100%')
+          } else if (block.kind === 'table' && block.tableHeaders && block.tableHeaders.length > 0) {
+            Scroll() {
+              Column() {
+                Row() {
+                  ForEach(block.tableHeaders, (cell: string) => {
+                    Text(cell)
+                      .fontSize(Math.max(12, this.fontSize - 1))
+                      .fontWeight(FontWeight.SemiBold)
+                      .fontColor(this.textColor)
+                      .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+                      .constraintSize({ minWidth: 88, maxWidth: 220 })
+                      .border({ width: { right: 1 }, color: this.codeBorder })
+                  })
+                }
+                .backgroundColor(this.codeBg)
+                .border({ width: { bottom: 1 }, color: this.codeBorder })
+
+                ForEach(block.tableRows ?? [], (rowCells: string[]) => {
+                  Row() {
+                    ForEach(rowCells, (cell: string) => {
+                      Text(cell)
+                        .fontSize(Math.max(12, this.fontSize - 1))
+                        .fontColor(this.textColor)
+                        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                        .constraintSize({ minWidth: 88, maxWidth: 220 })
+                        .border({ width: { right: 1 }, color: this.codeBorder })
+                    })
+                  }
+                  .border({ width: { bottom: 1 }, color: this.codeBorder })
+                })
+              }
+              .border({ width: 1, color: this.codeBorder, radius: 8 })
+              .clip(true)
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%')
           } else if (block.kind === 'heading') {
             this.renderRuns(block.runs, this.headingFontSize(block.level), true)
           } else if (block.kind === 'quote') {

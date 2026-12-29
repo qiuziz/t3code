@@ -110,6 +110,8 @@ class OriginalT3NativeControlsModule final : public rnoh::ArkTSTurboModule {
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(compressText, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(decompressText, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(isProtectedDataAvailable, 0));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(applyShowcaseOrientation, 1));
+    methodMap_.insert(ARK_METHOD_METADATA(getInterfaceOrientation, 0));
   }
 
   jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {
