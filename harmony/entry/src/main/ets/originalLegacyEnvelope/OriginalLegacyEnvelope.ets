@@ -54,9 +54,10 @@ class LegacyDestinationSlot {
 function resolveSheetDetentPercent(raw: Object | undefined): string {
   if (!raw || typeof raw !== 'object') return '80%';
   const rawRecord = raw as Record<string, Object>;
-  const detents = rawRecord['sheetAllowedDetents'];
+  const detents: Object | undefined = rawRecord['sheetAllowedDetents'];
   if (Array.isArray(detents) && detents.length > 0) {
-    const first = detents[0];
+    const arr = detents as Object[];
+    const first: Object = arr[0];
     if (typeof first === 'number' && Number.isFinite(first) && first > 0) {
       if (first >= 0.99) return '100%';
       const clamped = Math.max(0.45, Math.min(0.95, first));
