@@ -202,8 +202,9 @@ export function ThreadDetailsUsage({
         {groups.map(({ key, group, limits, weeklyLimits }) => {
           const { driver, accountLabel, window: first } = group[0];
           const pool = "members" in first ? first : null;
+          const instance = driver === provider?.driver && !pool ? provider : undefined;
           const label =
-            (driver === provider?.driver && !pool && provider?.displayName?.trim()) ||
+            instance?.displayName?.trim() ||
             (driver ? (providerClients.get(driver)?.label ?? driver) : gt`Usage limits`);
           const count = pool?.columns.length ?? 1;
           const [weekly] = weeklyLimits;
@@ -223,6 +224,9 @@ export function ThreadDetailsUsage({
                   <ProviderInstanceIcon
                     driverKind={driver}
                     displayName={label}
+                    accentColor={instance?.accentColor}
+                    acpRegistryIconUrl={instance?.iconUrl}
+                    iconBrand={instance?.iconBrand}
                     iconClassName="size-4"
                   />
                 ) : null}
