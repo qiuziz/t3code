@@ -1,4 +1,5 @@
 import { dispatchActiveCompactStackBack } from './originalCompactStack/OriginalCompactStackHost';
+import { isDetachedLegacySheetVisible } from './originalLegacyEnvelope/OriginalLegacyEnvelope';
 import { materializeOriginalRnohAssets } from './originalExpoVisualAssets/OriginalRnohAssetPaths';
 import {
   RNApp, RNInstance, RNInstancesCoordinator, RNPackageContext, RNOHCoreContext,
@@ -225,6 +226,10 @@ export class OriginalWorkspaceWindow {
   onBackPress(): boolean {
     if (!this.current() || this.instance === null || this.core === null ||
       !this.ownsPublishedFrameworkContext(this.core)) { return false; }
+    if (isDetachedLegacySheetVisible()) {
+      this.core.dispatchBackPress();
+      return true;
+    }
     if (dispatchActiveCompactStackBack()) {
       return true;
     }

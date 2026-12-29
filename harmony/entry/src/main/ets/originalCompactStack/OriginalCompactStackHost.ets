@@ -1,6 +1,7 @@
 import { ComponentBuilderContext, Descriptor, RNOHPackage, RNComponentContext, RNViewBase } from '@rnoh/react-native-openharmony';
 import { Content } from '@ohos.arkui.node';
 import { OriginalV5NativeHeader } from '../originalWorkspaceHeader/OriginalV5NativeHeader';
+import { isDetachedLegacySheetVisible } from '../originalLegacyEnvelope/OriginalLegacyEnvelope';
 import { RNSStackHost } from './generated/components/RNSStackHost';
 import { RNSStackScreen } from './generated/components/RNSStackScreen';
 import { commonPrefix, compactRoutes, observedPathEquals, sameRoute, StackRouteIdentity, StackRouteProps } from './CompactStackPolicy';
@@ -219,6 +220,10 @@ struct CompactStackDestination {
         this.getEmitter()?.emit('didDisappear', new CompactLifecyclePayload());
       })
       .onBackPressed((): boolean => {
+        if (isDetachedLegacySheetVisible()) {
+          this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', new CompactLifecyclePayload());
+          return true;
+        }
         if (this.routeDepth() <= 1 && dispatchActiveCompactStackBack()) {
           return true;
         }

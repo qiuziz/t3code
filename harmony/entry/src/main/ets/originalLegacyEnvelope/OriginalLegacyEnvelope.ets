@@ -297,6 +297,12 @@ function publishLegacyStackTopRevision(): void {
   AppStorage.setOrCreate<number>('t3OriginalLegacyStackTopRevision', rev + 1);
 }
 
+const detachedSheetHosts: Set<number> = new Set();
+
+export function isDetachedLegacySheetVisible(): boolean {
+  return detachedSheetHosts.size > 0;
+}
+
 @Component
 struct OriginalLegacyEnvelopeHost {
   public ctx!: RNComponentContext;
@@ -307,6 +313,9 @@ struct OriginalLegacyEnvelopeHost {
   private syncTimer: number = -1;
   private retry: boolean = false;
   private visible: boolean = false;
+  // Active presented screens that never entered the native path stay in the
+  // invisible mount anchor. Show their real content as a bottom sheet.
+  @State private detachedSheets: LegacyDestinationSlot[] = [];
 
   aboutToAppear(): void {
     this.visible = true;
@@ -316,6 +325,7 @@ struct OriginalLegacyEnvelopeHost {
 
   aboutToDisappear(): void {
     this.visible = false;
+    detachedSheetHosts.delete(this.tag);
     if (this.syncTimer !== -1) clearTimeout(this.syncTimer);
     this.syncTimer = -1;
     for (const unsubscribe of this.subscriptions.values()) unsubscribe();
@@ -362,7 +372,7 @@ struct OriginalLegacyEnvelopeHost {
       const screen = reg.getDescriptor<RNSScreenWithBody>(tag);
       let scene = false;
       let headerSeen = false;
-      if (screen.type === RNSScreen.NAME && screen.rawProps.activityState === 2) {
+      if ((screen.type === RNSScreen.NAME || screen.type === 'RNSModalScreen') && screen.rawProps.activityState === 2) {
         for (const childTag of screen.childrenTags) {
           this.watchTag(childTag);
           used.add(childTag);
@@ -386,20 +396,30 @@ struct OriginalLegacyEnvelopeHost {
       }
     }
     const request = ready ? legacyRoutePlan(this.tag, rows) : null;
-    if (request === null) { this.waitForRealSlots(); return; }
+    if (request === null) {
+      this.publishDetachedSheets(rows, this.presented);
+      this.waitForRealSlots();
+      return;
+    }
 
     const slots: LegacyDestinationSlot[] = [];
     for (const item of request) {
       const content = this.ctx.getContentForTag(item.tag);
-      if (content === undefined) { this.waitForRealSlots(); return; }
+      if (content === undefined) { this.publishDetachedSheets(rows, this.presented); this.waitForRealSlots(); return; }
       slots.push(new LegacyDestinationSlot(item, content));
     }
 
     const prefix = matchedPrefix(this.presented, request);
-    if (prefix === this.presented.length && prefix === request.length) return;
+    if (prefix === this.presented.length && prefix === request.length) {
+      this.publishDetachedSheets(rows, this.presented);
+      return;
+    }
     // Reuse the CPF native one-to-one destination topology, but only commit
     // React-ordered suffixes. No UIKit gesture emulation or optimistic pop.
-    if (!this.observeCurrentPaths(this.presented)) return;
+    if (!this.observeCurrentPaths(this.presented)) {
+      this.publishDetachedSheets(rows, this.presented);
+      return;
+    }
     const animateTransition = this.presented.length > 0 && slots.length > 0;
     for (let i = this.presented.length; i > prefix; i--) {
       this.nav.pop(animateTransition && i === prefix + 1);
@@ -409,6 +429,36 @@ struct OriginalLegacyEnvelopeHost {
     }
     if (this.observeCurrentPaths(request)) this.presented = request;
     publishLegacyStackTopRevision();
+    this.publishDetachedSheets(rows, this.presented);
+  }
+
+  private publishDetachedSheets(rows: LegacyRouteRow[], presented: LegacyRoute[]): void {
+    const shown: Set<number> = new Set();
+    for (const route of presented) shown.add(route.tag);
+    const next: LegacyDestinationSlot[] = [];
+    for (const row of rows) {
+      if (row.owner !== this.tag || row.activity !== 2) continue;
+      const pres = row.presentation ?? 'push';
+      const modalScreen = row.type === 'RNSModalScreen';
+      const sheet = pres === 'formSheet' || pres === 'pageSheet' || pres === 'modal' || pres === 'fullScreenModal';
+      if (!modalScreen && row.type !== 'RNSScreen') continue;
+      if (!sheet && !modalScreen) continue;
+      if (shown.has(row.tag)) continue;
+      if (!modalScreen && !row.hasRealScene) continue;
+      const content = this.ctx.getContentForTag(row.tag);
+      if (content === undefined) continue;
+      next.push(new LegacyDestinationSlot({
+        owner: row.owner, tag: row.tag, pathName: String(row.tag), isTransparent: false,
+      }, content));
+    }
+    const same = next.length === this.detachedSheets.length &&
+      next.every((slot: LegacyDestinationSlot, i: number): boolean => slot.identity.tag === this.detachedSheets[i].identity.tag);
+    if (!same) this.detachedSheets = next;
+    if (this.detachedSheets.length > 0) {
+      detachedSheetHosts.add(this.tag);
+    } else {
+      detachedSheetHosts.delete(this.tag);
+    }
   }
 
   private observeCurrentPaths(expected: LegacyRoute[]): boolean {
@@ -433,15 +483,39 @@ struct OriginalLegacyEnvelopeHost {
   }
 
   build() {
-    Navigation(this.nav)
-      .backgroundColor(Color.Transparent)
-      .mode(NavigationMode.Stack)
-      .navDestination(this.destination)
-      .titleMode(NavigationTitleMode.Mini)
-      .hideNavBar(true)
-      .hideTitleBar(true)
-      .width('100%')
-      .height('100%')
+    Stack({ alignContent: Alignment.Bottom }) {
+      Navigation(this.nav)
+        .backgroundColor(Color.Transparent)
+        .mode(NavigationMode.Stack)
+        .navDestination(this.destination)
+        .titleMode(NavigationTitleMode.Mini)
+        .hideNavBar(true)
+        .hideTitleBar(true)
+        .width('100%')
+        .height('100%')
+      ForEach(this.detachedSheets, (slot: LegacyDestinationSlot) => {
+        Column() {
+          Column()
+            .width('100%')
+            .layoutWeight(1)
+            .backgroundColor('#66000000')
+          Column() {
+            RNViewBase({ ctx: this.ctx, tag: slot.identity.tag }) {
+              ContentSlot(slot.content)
+            }
+          }
+          .width('100%')
+          .height('80%')
+          .backgroundColor('#FFF7F7F7')
+          .borderRadius({ topLeft: 28, topRight: 28 })
+          .clip(true)
+        }
+        .width('100%')
+        .height('100%')
+      }, (slot: LegacyDestinationSlot) => String(slot.identity.tag))
+    }
+    .width('100%')
+    .height('100%')
   }
 }
 
@@ -473,6 +547,9 @@ struct LegacyEnvelopeMountAnchor {
 @Builder function buildLegacyScreen(ctx: ComponentBuilderContext): void {
   LegacyEnvelopeMountAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, type: RNSScreen.NAME })
 }
+@Builder function buildLegacyModalScreen(ctx: ComponentBuilderContext): void {
+  LegacyEnvelopeMountAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, type: 'RNSModalScreen' })
+}
 @Builder function buildLegacyHeader(ctx: ComponentBuilderContext): void {
   LegacyEnvelopeMountAnchor({ ctx: ctx.rnComponentContext, tag: ctx.tag, type: RNSScreenStackHeaderConfig.NAME })
 }
@@ -485,6 +562,7 @@ export class OriginalLegacyEnvelopePackage extends RNOHPackage {
     const result: Map<string, WrappedBuilder<[ComponentBuilderContext]>> = new Map();
     result.set(RNSScreenStack.NAME, wrapBuilder(buildEnvelopeHost));
     result.set(RNSScreen.NAME, wrapBuilder(buildLegacyScreen));
+    result.set('RNSModalScreen', wrapBuilder(buildLegacyModalScreen));
     result.set(RNSScreenStackHeaderConfig.NAME, wrapBuilder(buildLegacyHeader));
     result.set(RNSScreenStackHeaderSubview.NAME, wrapBuilder(buildLegacyHeaderSubview));
     return result;
