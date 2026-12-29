@@ -41,3 +41,17 @@ Policy: Zero edits to `apps/mobile` or `packages`. Every Harmony change cites of
 - **Official iOS / RN sources**: `apps/mobile/modules/t3-voice-transcription/ios/T3VoiceTranscriptionModule.swift`
 - **Changes**:
   - Updated `OriginalT3VoiceTranscriptionModule` (`OriginalExpoGlassAndVoiceModule.ets`) to resolve the requested `locale` parameter or `i18n.System.getSystemLocale()` instead of hardcoding `"zh-CN"`, falling back to `"zh-CN"` only if CoreSpeechKit lacks a model for the requested locale.
+
+## 6. THREAD-CARD-10/11 & NATIVE-17: `T3Highlights` Syntax Highlighting Bridge
+
+- **Official iOS / RN sources**: `apps/mobile/modules/t3-highlights/ios/`, `apps/mobile/src/lib/highlights.ts`, `apps/mobile/src/lib/highlights.generated.ts`
+- **Changes**:
+  - Implemented `T3Highlights` HybridObject (`tokenize(code, languageId) -> ArrayBuffer`) in `harmony/metro/shims/nitroModules.js` emitting exact `Uint32Array` `[tokenEnd, styleIndex]` + `LINE_END (0xffffffff)` records matching `HIGHLIGHTS_THEME_STYLES` (light & dark), and updated `NitroModules.hasHybridObject("T3Highlights")` to return `true`.
+  - Unlocks syntax highlighting across all thread code blocks, shell commands, and Review/PR diff code lines with zero edits to `apps/mobile`.
+
+## 7. NATIVE-70: HUKS AES-256-GCM Encrypted SecureStore with Legacy Plaintext Migration
+
+- **Official iOS / RN sources**: `expo-secure-store` iOS Keychain implementation, `apps/mobile/src/lib/secureStore.ts`
+- **Changes**:
+  - Upgraded `OriginalExpoSecureStoreModule.ets` to encrypt stored secrets using HarmonyOS Universal Keystore (`@kit.UniversalKeystoreKit` `huks` AES-256-GCM, key alias `com.qiuz.t3code.securestore.aes256`, prefix `__t3_huks_v1__:`).
+  - Added transparent legacy plaintext read + in-place migration on `getValueWithKeyAsync` so existing pairing credentials from <=0.2.18 are preserved seamlessly without re-pairing.
