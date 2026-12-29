@@ -37,3 +37,11 @@
 - **Official iOS / RN sources**: `apps/mobile/modules/t3-review-diff/ios/T3ReviewDiffView.swift` (L2305–2342)
 - **Changes**:
   - Added `parseCommentInlineSpans()` in `OriginalReviewDiffView.ets` to strip HTML comments (`<!-- ... -->`) and raw HTML tags (`<picture>`, `<img>`, etc.), decode HTML entities, render `**bold**` and `\`code\``as styled ArkUI`Span`s, and show iOS-style `▸`/`▾`disclosure chevron with`maxLines(8)`.
+
+## 7. P2: Complete SF Symbol Audit, Missing Icon Additions & Disambiguation
+
+- **Official iOS / RN sources**: `apps/mobile/src/components/ui/AppSymbol.tsx` and all `apps/mobile/src/**/*.{ts,tsx}` icon usages
+- **Changes**:
+  - Added 41 previously unmapped SF Symbol / Lucide icon names used in `apps/mobile/src` to `OriginalSymbolMap.ets` (all verified against DevEco SDK `sysResource.js`) so they no longer fall back to `sys.symbol.circle`.
+  - Disambiguated 15 colliding symbols onto distinct SDK glyphs.
+  - Documented the complete mapping inventory in `harmony/docs/sf-symbol-mapping-0.2.21.md`.
