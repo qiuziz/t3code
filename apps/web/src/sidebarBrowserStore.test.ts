@@ -77,19 +77,4 @@ describe("sidebarBrowserStore", () => {
     store.removeItem(created.id);
     expect(useSidebarBrowserStore.getState().items).toHaveLength(1);
   });
-
-  it("toggles, sets, and resets collapsed state", () => {
-    const store = useSidebarBrowserStore.getState();
-    expect(store.collapsed).toBe(false);
-
-    store.toggleCollapsed();
-    expect(useSidebarBrowserStore.getState().collapsed).toBe(true);
-
-    store.setCollapsed(false);
-    expect(useSidebarBrowserStore.getState().collapsed).toBe(false);
-
-    store.setCollapsed(true);
-    store.resetForTest();
-    expect(useSidebarBrowserStore.getState().collapsed).toBe(false);
-  });
 });
