@@ -28,7 +28,8 @@
   exports.makeOriginalWorkspaceProjection = makeOriginalWorkspaceProjection;
   var _babelRuntimeHelpersAsyncToGenerator = require("@babel/runtime/helpers/asyncToGenerator");
   var _asyncToGenerator = _interopDefault(_babelRuntimeHelpersAsyncToGenerator);
-  var _t3toolsContracts = require("@t3tools/contracts");
+  var _t3toolsContractsBase = require("@t3tools/contracts/baseSchemas");
+  var _t3toolsContracts = require("@t3tools/contracts/orchestrationV2");
   var _t3toolsClientRuntimeConnection = require("@t3tools/client-runtime/connection");
   var _t3toolsClientRuntimeStateShell = require("@t3tools/client-runtime/state/shell");
   var _t3toolsClientRuntimeStateThreads = require("@t3tools/client-runtime/state/threads");
@@ -63,7 +64,7 @@
       if ((keyCount < 5 || keyCount > 7) || typeof row.environmentId !== "string" || !/^[A-Za-z0-9_:.~-]{1,160}$/.test(row.environmentId) || row.environmentId === "." || row.environmentId === ".." || typeof row.generation !== "number" || !Number.isSafeInteger(row.generation) || row.generation <= 0 || row.shell !== true || typeof row.thread !== "boolean" || typeof row.history !== "boolean") return null;
       var seq = typeof row.snapshotSequence === "number" && Number.isSafeInteger(row.snapshotSequence) ? row.snapshotSequence : -1;
       return {
-        environmentId: _t3toolsContracts.EnvironmentId.make(row.environmentId),
+        environmentId: _t3toolsContractsBase.EnvironmentId.make(row.environmentId),
         generation: row.generation,
         snapshotSequence: seq
       };

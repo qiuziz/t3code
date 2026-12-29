@@ -21,7 +21,7 @@
     return n;
   }
   exports.makeOriginalIosPairedCacheReader = makeOriginalIosPairedCacheReader;
-  var _t3toolsContracts = require("@t3tools/contracts");
+  var _t3toolsContracts = require("@t3tools/contracts/orchestrationV2");
   var _effectEffect = require("effect/Effect");
   var Effect = _interopNamespace(_effectEffect);
   var _effectOption = require("effect/Option");

@@ -72,9 +72,6 @@ module.exports = function applyHarmonyMetro(baseConfig) {
         }
         return { type: "sourceFile", filePath: path.join(rnohDir, "AssetRegistry.harmony.js") };
       }
-      if (moduleName === "@t3tools/contracts") {
-        return { type: "sourceFile", filePath: path.join(repoRoot, "packages/contracts/src/index.ts") };
-      }
       if (!fromShims && PACKAGE_SHIMS.has(moduleName)) {
         return { type: "sourceFile", filePath: PACKAGE_SHIMS.get(moduleName) };
       }

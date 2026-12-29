@@ -28,7 +28,7 @@
   exports.makeOriginalNativeCatalog = makeOriginalNativeCatalog;
   var _babelRuntimeHelpersAsyncToGenerator = require("@babel/runtime/helpers/asyncToGenerator");
   var _asyncToGenerator = _interopDefault(_babelRuntimeHelpersAsyncToGenerator);
-  var _t3toolsContracts = require("@t3tools/contracts");
+  var _t3toolsContracts = require("@t3tools/contracts/baseSchemas");
   var _t3toolsClientRuntimeConnection = require("@t3tools/client-runtime/connection");
   var _t3toolsClientRuntimeStateShell = require("@t3tools/client-runtime/state/shell");
   var _effectReactivity = require("effect/reactivity");
