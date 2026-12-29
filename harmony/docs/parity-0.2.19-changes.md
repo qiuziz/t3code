@@ -23,3 +23,21 @@ Policy: Zero edits to `apps/mobile` or `packages`. Every Harmony change cites of
 - **Official iOS / RN sources**: `apps/mobile/modules/t3-native-controls/ios/T3NativeControlsModule.swift` (`T3LayoutMetricsView`), `apps/mobile/src/native/NativeLayoutObserver.ios.tsx`
 - **Changes**:
   - Replaced hardcoded `safeArea: { top: 0, bottom: 0, left: 0, right: 0 }` in `OriginalLayoutMetricsView` (`OriginalPassthroughViews.ets`) with real HarmonyOS `window.getLastWindow()` `TYPE_SYSTEM` / `TYPE_NAVIGATION_INDICATOR` avoid areas converted to vp via `px2vp()`.
+
+## 3. NATIVE-06 / NATIVE-10: Diff Code Line Horizontal Scrolling
+
+- **Official iOS / RN sources**: `apps/mobile/modules/t3-review-diff/ios/T3ReviewDiffView.swift`
+- **Changes**:
+  - Wrapped diff code line `Text` (both syntax-tokenized and plain) in `OriginalReviewDiffView.ets` inside a horizontal `Scroll` (`ScrollDirection.Horizontal`, `maxLines(1)`) so long code lines scroll horizontally without wrapping or clipping.
+
+## 4. NATIVE-12: Terminal ANSI SGR Color & Style Rendering
+
+- **Official iOS / RN sources**: `apps/mobile/modules/t3-terminal/ios/T3TerminalSurfaceView.swift`
+- **Changes**:
+  - Replaced plain ANSI stripping in `OriginalTerminalSurfaceView` (`OriginalPassthroughViews.ets`) with `parseAnsiTerminalSpans()` supporting SGR 0/1/2/3/22/23/30–37/39/90–97, 256-color `38;5;N`, and truecolor `38;2;R;G;B`, rendered via styled ArkUI `Span`s while keeping stripped plain text for `topCapture`.
+
+## 5. NATIVE-45: Voice Transcription Locale Follows Setting / System Locale
+
+- **Official iOS / RN sources**: `apps/mobile/modules/t3-voice-transcription/ios/T3VoiceTranscriptionModule.swift`
+- **Changes**:
+  - Updated `OriginalT3VoiceTranscriptionModule` (`OriginalExpoGlassAndVoiceModule.ets`) to resolve the requested `locale` parameter or `i18n.System.getSystemLocale()` instead of hardcoding `"zh-CN"`, falling back to `"zh-CN"` only if CoreSpeechKit lacks a model for the requested locale.

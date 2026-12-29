@@ -1,5 +1,6 @@
 import { fileIo } from "@kit.CoreFileKit";
 import { speechRecognizer } from "@kit.CoreSpeechKit";
+import { i18n } from "@kit.LocalizationKit";
 import { UITurboModule, UITurboModuleContext } from "@rnoh/react-native-openharmony";
 
 interface ExpoGlassConstants {
@@ -92,23 +93,61 @@ class OriginalT3VoiceTranscriptionModule extends UITurboModule {
     }
   }
 
-  async prepareAppleSpeech(_locale: string): Promise<string | null> {
+  private resolveSpeechLocale(requestedLocale: string): { language: string; locate: string } {
+    let raw = typeof requestedLocale === "string" ? requestedLocale.trim() : "";
+    if (!raw) {
+      try {
+        raw = i18n.System.getSystemLocale() || "";
+      } catch (_) {
+        raw = "";
+      }
+    }
+    const normalized = raw.replace(/_/g, "-");
+    const parts = normalized.split("-").filter((p: string) => p.length > 0);
+    const lang = (parts[0] || "zh").toLowerCase();
+    const region = parts.length > 1 ? parts[parts.length - 1].toUpperCase() : (lang === "zh" ? "CN" : "US");
+    const language = `${lang}-${region}`;
+    return { language, locate: region };
+  }
+
+  private async createSpeechEngineForLocale(requestedLocale: string): Promise<{
+    engine: speechRecognizer.SpeechRecognitionEngine;
+    resolvedLanguage: string;
+  }> {
+    const resolved = this.resolveSpeechLocale(requestedLocale);
+    try {
+      const extraParams: Record<string, Object> = {
+        "locate": resolved.locate,
+        "recognizerMode": "long",
+      };
+      const engine = await speechRecognizer.createEngine({
+        language: resolved.language,
+        online: 1,
+        extraParams: extraParams,
+      });
+      return { engine, resolvedLanguage: resolved.language };
+    } catch (primaryErr) {
+      if (resolved.language === "zh-CN") {
+        throw primaryErr as Error;
+      }
+      const fallbackEngine = await speechRecognizer.createEngine({
+        language: "zh-CN",
+        online: 1,
+        extraParams: { "locate": "CN", "recognizerMode": "long" },
+      });
+      return { engine: fallbackEngine, resolvedLanguage: "zh-CN" };
+    }
+  }
+
+  async prepareAppleSpeech(locale: string): Promise<string | null> {
     if (!this.isAppleSpeechAvailable()) {
       return null;
     }
     let engine: speechRecognizer.SpeechRecognitionEngine | null = null;
     try {
-      const extraParams: Record<string, Object> = {
-        "locate": "CN",
-        "recognizerMode": "long",
-      };
-      const createParams: speechRecognizer.CreateEngineParams = {
-        language: "zh-CN",
-        online: 1,
-        extraParams: extraParams,
-      };
-      engine = await speechRecognizer.createEngine(createParams);
-      return "zh-CN";
+      const created = await this.createSpeechEngineForLocale(locale);
+      engine = created.engine;
+      return created.resolvedLanguage;
     } catch (_) {
       return null;
     } finally {
@@ -120,7 +159,7 @@ class OriginalT3VoiceTranscriptionModule extends UITurboModule {
     }
   }
 
-  async transcribeWithAppleSpeech(uri: string, _locale: string): Promise<string> {
+  async transcribeWithAppleSpeech(uri: string, locale: string): Promise<string> {
     const localPath = stripFileScheme(uri);
     if (!localPath) {
       throw new Error("Empty recording URI");
@@ -130,16 +169,8 @@ class OriginalT3VoiceTranscriptionModule extends UITurboModule {
       return "";
     }
 
-    const extraParams: Record<string, Object> = {
-      "locate": "CN",
-      "recognizerMode": "long",
-    };
-    const createParams: speechRecognizer.CreateEngineParams = {
-      language: "zh-CN",
-      online: 1,
-      extraParams: extraParams,
-    };
-    const engine = await speechRecognizer.createEngine(createParams);
+    const created = await this.createSpeechEngineForLocale(locale);
+    const engine = created.engine;
     const sessionId = `t3_rn_${Date.now()}_${Math.floor(Math.random() * 1000000)}`;
     const finalSegments: string[] = [];
     let partialTranscript = "";

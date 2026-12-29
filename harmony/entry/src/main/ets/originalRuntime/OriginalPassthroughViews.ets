@@ -774,11 +774,119 @@ struct OriginalMenuView {
   }
 }
 
+interface TerminalAnsiSpan {
+  text: string;
+  color: string;
+  bold: boolean;
+  italic: boolean;
+}
+
+const ANSI_16_COLORS: string[] = [
+  '#4B5563', '#EF4444', '#22C55E', '#EAB308', '#3B82F6', '#D946EF', '#06B6D4', '#E5E7EB',
+  '#6B7280', '#F87171', '#4ADE80', '#FACC15', '#60A5FA', '#E879F9', '#22D3EE', '#FFFFFF',
+];
+
+function ansi256ToHex(idx: number): string {
+  if (idx < 0 || idx > 255) return '#E5E7EB';
+  if (idx < 16) return ANSI_16_COLORS[idx];
+  if (idx < 232) {
+    const n = idx - 16;
+    const r = Math.floor(n / 36);
+    const g = Math.floor((n % 36) / 6);
+    const b = n % 6;
+    const toByte = (v: number): string => (v === 0 ? 0 : 55 + v * 40).toString(16).padStart(2, '0');
+    return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
+  }
+  const gray = (8 + (idx - 232) * 10).toString(16).padStart(2, '0');
+  return `#${gray}${gray}${gray}`;
+}
+
+function parseAnsiTerminalSpans(raw: string, defaultFg: string): TerminalAnsiSpan[] {
+  if (!raw) return [];
+  // Strip OSC sequences and non-SGR CSI sequences while preserving SGR (\x1b[...m)
+  const cleaned = raw
+    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-9;?]*[A-LN-Za-ln-z]/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '');
+  const out: TerminalAnsiSpan[] = [];
+  let fg = defaultFg;
+  let bold = false;
+  let italic = false;
+  let i = 0;
+  let segStart = 0;
+  const pushSeg = (end: number): void => {
+    if (end > segStart) {
+      out.push({ text: cleaned.slice(segStart, end), color: fg, bold, italic });
+    }
+  };
+  while (i < cleaned.length) {
+    if (cleaned.charCodeAt(i) === 0x1b && i + 1 < cleaned.length && cleaned.charAt(i + 1) === '[') {
+      const mIdx = cleaned.indexOf('m', i + 2);
+      if (mIdx > i + 1 && mIdx - i < 48) {
+        pushSeg(i);
+        const paramStr = cleaned.slice(i + 2, mIdx);
+        const parts = paramStr.length === 0 ? [0] : paramStr.split(';').map((s: string) => Number(s));
+        let p = 0;
+        while (p < parts.length) {
+          const code = Number.isFinite(parts[p]) ? parts[p] : 0;
+          if (code === 0) {
+            fg = defaultFg;
+            bold = false;
+            italic = false;
+          } else if (code === 1) {
+            bold = true;
+          } else if (code === 2) {
+            fg = '#9CA3AF';
+          } else if (code === 3) {
+            italic = true;
+          } else if (code === 22) {
+            bold = false;
+          } else if (code === 23) {
+            italic = false;
+          } else if (code === 39) {
+            fg = defaultFg;
+          } else if (code >= 30 && code <= 37) {
+            fg = ANSI_16_COLORS[code - 30];
+          } else if (code >= 90 && code <= 97) {
+            fg = ANSI_16_COLORS[8 + (code - 90)];
+          } else if (code === 38 && p + 2 < parts.length && parts[p + 1] === 5) {
+            fg = ansi256ToHex(parts[p + 2]);
+            p += 2;
+          } else if (code === 38 && p + 4 < parts.length && parts[p + 1] === 2) {
+            const r = Math.max(0, Math.min(255, parts[p + 2])).toString(16).padStart(2, '0');
+            const g = Math.max(0, Math.min(255, parts[p + 3])).toString(16).padStart(2, '0');
+            const b = Math.max(0, Math.min(255, parts[p + 4])).toString(16).padStart(2, '0');
+            fg = `#${r}${g}${b}`;
+            p += 4;
+          }
+          p += 1;
+        }
+        i = mIdx + 1;
+        segStart = i;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  pushSeg(cleaned.length);
+  return out;
+}
+
 @Component
 struct OriginalTerminalSurfaceView {
   public ctx!: RNComponentContext;
   public tag: number = 0;
   @State private bufferText: string = '';
+  @State private renderedSpans: TerminalAnsiSpan[] = [];
+  private rawBuffer: string = '';
+
+  private updateTerminalBuffer(nextRaw: string): void {
+    const capped = nextRaw.length > 200000 ? nextRaw.slice(nextRaw.length - 200000) : nextRaw;
+    this.rawBuffer = capped;
+    this.bufferText = stripAnsiEscapeCodes(capped);
+    this.renderedSpans = parseAnsiTerminalSpans(capped, this.fgColor);
+  }
   @State private fontSizeVp: number = 12;
   @State private bgColor: string = '#111318';
   @State private fgColor: string = '#E5E7EB';
@@ -815,10 +923,10 @@ struct OriginalTerminalSurfaceView {
     const nextKey = typeof raw.terminalKey === 'string' ? raw.terminalKey : '';
     if (nextKey !== this.terminalKey) {
       this.terminalKey = nextKey;
-      this.bufferText = typeof raw.initialBuffer === 'string' ? stripAnsiEscapeCodes(raw.initialBuffer) : '';
+      this.updateTerminalBuffer(typeof raw.initialBuffer === 'string' ? raw.initialBuffer : '');
       this.scrollOutputToEnd();
-    } else if (typeof raw.initialBuffer === 'string' && raw.initialBuffer.length > 0 && this.bufferText.length === 0) {
-      this.bufferText = stripAnsiEscapeCodes(raw.initialBuffer);
+    } else if (typeof raw.initialBuffer === 'string' && raw.initialBuffer.length > 0 && this.rawBuffer.length === 0) {
+      this.updateTerminalBuffer(raw.initialBuffer);
       this.scrollOutputToEnd();
     }
     if (typeof raw.fontSize === 'number' && raw.fontSize > 6 && raw.fontSize < 36) {
@@ -844,13 +952,12 @@ struct OriginalTerminalSurfaceView {
 
   private handleCommand(commandName: string, args: Object[]): void {
     if (commandName === 'writeOutput') {
-      const chunk = args.length > 0 && typeof args[0] === 'string' ? stripAnsiEscapeCodes(args[0] as string) : '';
+      const chunk = args.length > 0 && typeof args[0] === 'string' ? (args[0] as string) : '';
       const reset = args.length > 1 && args[1] === true;
       if (reset) {
-        this.bufferText = chunk;
+        this.updateTerminalBuffer(chunk);
       } else if (chunk.length > 0) {
-        const next = this.bufferText + chunk;
-        this.bufferText = next.length > 200000 ? next.slice(next.length - 200000) : next;
+        this.updateTerminalBuffer(this.rawBuffer + chunk);
       }
       this.scrollOutputToEnd();
       return;
@@ -890,7 +997,14 @@ struct OriginalTerminalSurfaceView {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
       Column() {
         Scroll(this.outputScroller) {
-          Text(this.bufferText)
+          Text() {
+            ForEach(this.renderedSpans, (span: TerminalAnsiSpan, idx: number) => {
+              Span(span.text)
+                .fontColor(span.color)
+                .fontWeight(span.bold ? FontWeight.Bold : FontWeight.Normal)
+                .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+            }, (_span: TerminalAnsiSpan, idx: number) => `term-${idx}`)
+          }
             .width('100%')
             .fontSize(this.fontSizeVp)
             .fontColor(this.fgColor)

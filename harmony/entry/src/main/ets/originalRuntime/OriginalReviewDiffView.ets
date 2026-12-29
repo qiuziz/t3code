@@ -620,27 +620,33 @@ export struct OriginalReviewDiffView {
         .fontSize(11)
         .fontFamily("monospace")
         .fontColor(row.change === "add" ? this.theme.addText : row.change === "delete" ? this.theme.deleteText : this.theme.mutedText)
-      if (tokens && tokens.length > 0) {
-        Text() {
-          ForEach(tokens, (tok: DiffToken, idx: number) => {
-            Span(tok.content)
-              .fontColor(tok.color || this.theme.text)
-              .fontWeight(tok.bold ? FontWeight.Bold : FontWeight.Normal)
-              .fontStyle(tok.italic ? FontStyle.Italic : FontStyle.Normal)
-          }, (_tok: DiffToken, idx: number) => `${row.id}-${this.tokensVersion}-${idx}`)
-        }
-        .fontSize(12)
-        .fontFamily("monospace")
-        .layoutWeight(1)
-        .padding({ right: 8, top: 2, bottom: 2 })
-      } else {
-        Text(row.content || " ")
+      Scroll() {
+        if (tokens && tokens.length > 0) {
+          Text() {
+            ForEach(tokens, (tok: DiffToken, idx: number) => {
+              Span(tok.content)
+                .fontColor(tok.color || this.theme.text)
+                .fontWeight(tok.bold ? FontWeight.Bold : FontWeight.Normal)
+                .fontStyle(tok.italic ? FontStyle.Italic : FontStyle.Normal)
+            }, (_tok: DiffToken, idx: number) => `${row.id}-${this.tokensVersion}-${idx}`)
+          }
           .fontSize(12)
           .fontFamily("monospace")
-          .fontColor(this.theme.text)
-          .layoutWeight(1)
-          .padding({ right: 8, top: 2, bottom: 2 })
+          .maxLines(1)
+          .padding({ right: 12, top: 2, bottom: 2 })
+        } else {
+          Text(row.content || " ")
+            .fontSize(12)
+            .fontFamily("monospace")
+            .fontColor(this.theme.text)
+            .maxLines(1)
+            .padding({ right: 12, top: 2, bottom: 2 })
+        }
       }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .align(Alignment.Start)
+      .layoutWeight(1)
     }
     .width("100%")
     .constraintSize({ minHeight: 22 })
