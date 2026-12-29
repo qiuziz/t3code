@@ -176,7 +176,8 @@ export function resolveSfSymbolResource(name: string): Resource {
     case 'questionmark.circle.fill': return $r('sys.symbol.questionmark_circle_fill');
     case 'quote.bubble': return $r('sys.symbol.quote');
     case 'robot': return $r('sys.symbol.computer');
-    case 'safari': return $r('sys.symbol.discover');
+    // SF Symbol safari is a compass; Harmony sys.symbol.discover is a planet glyph.
+    case 'safari': return $r('sys.symbol.compass_circle');
     case 'safari.fill': return $r('sys.symbol.discover_circle_fill');
     case 'server': return $r('sys.symbol.externaldrive');
     case 'server.rack': return $r('sys.symbol.computer_host_fill');

@@ -1,3 +1,4 @@
+import { BusinessError } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { huks } from '@kit.UniversalKeystoreKit';
@@ -62,7 +63,19 @@ class OriginalExpoSecureStoreModule extends UITurboModule {
     if (this.huksKeyReady) return true;
     if (this.huksUnavailable) return false;
     try {
-      const exists: boolean = await huks.isKeyItemExist(HUKS_KEY_ALIAS, { properties: [] });
+      let exists: boolean = false;
+      try {
+        exists = await huks.isKeyItemExist(HUKS_KEY_ALIAS, { properties: [] });
+      } catch (existErr) {
+        // HUKS reports a missing key by rejecting with 12000011 ("queried entity does not
+        // exist"; service log HksKeyExist result = -13). That is the normal first-run state,
+        // not a HUKS failure: fall through and generate the AES key.
+        const code = (existErr as BusinessError)?.code;
+        if (code !== 12000011) {
+          throw existErr as Error;
+        }
+        exists = false;
+      }
       if (!exists) {
         const genProperties: Array<huks.HuksParam> = [
           { tag: huks.HuksTag.HUKS_TAG_ALGORITHM, value: huks.HuksKeyAlg.HUKS_ALG_AES },
