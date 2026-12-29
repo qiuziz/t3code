@@ -11,6 +11,14 @@ on:
         options:
           - release
           - debug
+  push:
+    branches:
+      - feat-harmony-native-client
+      - "feat/harmony-*"
+    paths:
+      - "harmony/**"
+      - "apps/mobile/**"
+      - ".github/workflows/harmony-release.yml"
 
 concurrency:
   group: harmony-release-${{ github.ref }}
