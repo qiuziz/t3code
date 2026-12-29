@@ -6,6 +6,7 @@
  */
 import { ComponentBuilderContext, Descriptor, RNOHPackage, RNComponentContext, RNViewBase } from '@rnoh/react-native-openharmony';
 import { Content } from '@ohos.arkui.node';
+import { ConfigurationConstant } from '@kit.AbilityKit';
 import { LegacyHeaderInput, LegacyRoute, LegacyRouteRow, legacyRoutePlan, matchedPrefix, supportedLegacyHeader, wantsLegacyHeaderBack } from './LegacyEnvelopePolicy';
 import { RNSScreen } from './generated/components/RNSScreen';
 import { RNSScreenStack } from './generated/components/RNSScreenStack';
@@ -33,38 +34,209 @@ type TagSubscription = () => void;
 type NativeTopCheck = (route: LegacyRoute) => boolean;
 type NativePathDepth = () => number;
 
+interface ResolvedSheetSpec {
+  detents: number[];
+  initialIndex: number;
+  grabberVisible: boolean;
+  contentBgColor: string;
+}
+
 class LegacyDestinationSlot {
   public identity: LegacyRoute;
   public content: Content;
   public isFullScreen: boolean;
-  public sheetHeightPercent: string;
+  public sheetDetents: number[];
+  public initialDetentIndex: number;
+  public grabberVisible: boolean;
+  public contentBgColor: string;
   constructor(
     identity: LegacyRoute,
     content: Content,
     isFullScreen: boolean = false,
-    sheetHeightPercent: string = '80%',
+    sheetDetents: number[] = [0.8],
+    initialDetentIndex: number = 0,
+    grabberVisible: boolean = true,
+    contentBgColor: string = '',
   ) {
     this.identity = identity;
     this.content = content;
     this.isFullScreen = isFullScreen;
-    this.sheetHeightPercent = sheetHeightPercent;
+    this.sheetDetents = sheetDetents;
+    this.initialDetentIndex = initialDetentIndex;
+    this.grabberVisible = grabberVisible;
+    this.contentBgColor = contentBgColor;
   }
 }
 
-function resolveSheetDetentPercent(raw: Object | undefined): string {
-  if (!raw || typeof raw !== 'object') return '80%';
-  const rawRecord = raw as Record<string, Object>;
-  const detents: Object | undefined = rawRecord['sheetAllowedDetents'];
-  if (Array.isArray(detents) && detents.length > 0) {
-    const arr = detents as Object[];
-    const first: Object = arr[0];
-    if (typeof first === 'number' && Number.isFinite(first) && first > 0) {
-      if (first >= 0.99) return '100%';
-      const clamped = Math.max(0.45, Math.min(0.95, first));
-      return `${Math.round(clamped * 100)}%`;
+function resolveSheetSpec(raw: Object | undefined): ResolvedSheetSpec {
+  const parsedDetents: number[] = [];
+  let initialIndex: number = 0;
+  let grabberVisible: boolean = true;
+  let contentBgColor: string = '';
+
+  if (raw && typeof raw === 'object') {
+    const rawRecord = raw as Record<string, Object>;
+    const detents: Object | undefined = rawRecord['sheetAllowedDetents'];
+    if (Array.isArray(detents)) {
+      const arr = detents as Object[];
+      for (let i = 0; i < arr.length; i++) {
+        const v: Object = arr[i];
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          parsedDetents.push(v >= 0.99 ? 1.0 : Math.max(0.25, Math.min(0.98, v)));
+        }
+      }
+    }
+    const rawInitIdx: Object | undefined = rawRecord['sheetInitialDetentIndex'];
+    if (typeof rawInitIdx === 'number' && Number.isFinite(rawInitIdx) && rawInitIdx >= 0) {
+      initialIndex = Math.floor(rawInitIdx);
+    }
+    if (rawRecord['sheetGrabberVisible'] === false) {
+      grabberVisible = false;
+    }
+    const contentStyle: Object | undefined = rawRecord['contentStyle'];
+    if (contentStyle && typeof contentStyle === 'object') {
+      const csRec = contentStyle as Record<string, Object>;
+      if (typeof csRec['backgroundColor'] === 'string' && csRec['backgroundColor'].length > 0) {
+        contentBgColor = csRec['backgroundColor'];
+      }
     }
   }
-  return '80%';
+
+  if (parsedDetents.length === 0) {
+    parsedDetents.push(0.8);
+  }
+  parsedDetents.sort((a: number, b: number) => a - b);
+  if (initialIndex >= parsedDetents.length) {
+    initialIndex = parsedDetents.length - 1;
+  }
+  return {
+    detents: parsedDetents,
+    initialIndex: initialIndex,
+    grabberVisible: grabberVisible,
+    contentBgColor: contentBgColor,
+  };
+}
+
+@Component
+struct OriginalDetachedSheetHost {
+  public ctx!: RNComponentContext;
+  public slot!: LegacyDestinationSlot;
+  @State private activeDetentIndex: number = 0;
+  @State private dragDeltaVp: number = 0;
+
+  aboutToAppear(): void {
+    this.activeDetentIndex = this.slot.initialDetentIndex;
+  }
+
+  private isDarkMode(): boolean {
+    try {
+      const uiCtx = getContext(this);
+      const cfg = (uiCtx as Record<string, Object>)['config'] as Record<string, Object> | undefined;
+      if (cfg && typeof cfg['colorMode'] === 'number') {
+        return cfg['colorMode'] === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+      }
+    } catch (_e) {
+    }
+    return false;
+  }
+
+  private resolveModalBg(): ResourceColor {
+    if (this.slot.identity.isTransparent) return Color.Transparent;
+    if (this.slot.contentBgColor.length > 0) return this.slot.contentBgColor;
+    return this.isDarkMode() ? '#FF0F0F10' : '#FFFFFFFF';
+  }
+
+  private currentHeightPercent(): string {
+    const detents = this.slot.sheetDetents;
+    const idx = Math.max(0, Math.min(detents.length - 1, this.activeDetentIndex));
+    const ratio = detents[idx];
+    return `${Math.round(ratio * 100)}%`;
+  }
+
+  private dismissSheet(): void {
+    try {
+      this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', {});
+    } catch (_e) {
+    }
+  }
+
+  private finishVerticalDrag(offsetY: number): void {
+    this.dragDeltaVp = 0;
+    const detents = this.slot.sheetDetents;
+    if (offsetY < -48 && this.activeDetentIndex < detents.length - 1) {
+      this.activeDetentIndex += 1;
+    } else if (offsetY > 56) {
+      if (this.activeDetentIndex > 0) {
+        this.activeDetentIndex -= 1;
+      } else {
+        this.dismissSheet();
+      }
+    }
+  }
+
+  build() {
+    if (this.slot.isFullScreen) {
+      Column() {
+        RNViewBase({ ctx: this.ctx, tag: this.slot.identity.tag }) {
+          ContentSlot(this.slot.content)
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.resolveModalBg())
+    } else {
+      Column() {
+        Column()
+          .width('100%')
+          .layoutWeight(1)
+          .backgroundColor('#66000000')
+          .onClick(() => {
+            this.dismissSheet();
+          })
+        Stack({ alignContent: Alignment.Top }) {
+          Column() {
+            RNViewBase({ ctx: this.ctx, tag: this.slot.identity.tag }) {
+              ContentSlot(this.slot.content)
+            }
+          }
+          .width('100%')
+          .height('100%')
+
+          if (this.slot.grabberVisible) {
+            Row() {
+              Row()
+                .width(36)
+                .height(5)
+                .borderRadius(2.5)
+                .backgroundColor('#668E8E93')
+            }
+            .width('100%')
+            .height(22)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .gesture(
+              PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+                .onActionUpdate((event: GestureEvent) => {
+                  this.dragDeltaVp = Math.max(-80, Math.min(200, event.offsetY));
+                })
+                .onActionEnd((event: GestureEvent) => {
+                  this.finishVerticalDrag(event.offsetY);
+                })
+            )
+          }
+        }
+        .width('100%')
+        .height(this.currentHeightPercent())
+        .translate({ y: Math.max(0, this.dragDeltaVp) })
+        .backgroundColor(this.resolveModalBg())
+        .borderRadius({ topLeft: 28, topRight: 28 })
+        .clip(true)
+        .animation({ duration: 220, curve: Curve.EaseOut })
+      }
+      .width('100%')
+      .height('100%')
+    }
+  }
 }
 
 function liveScreen(ctx: RNComponentContext, route: LegacyRoute): RNSScreenWithBody | undefined {
@@ -475,11 +647,19 @@ struct OriginalLegacyEnvelopeHost {
       const content = this.ctx.getContentForTag(row.tag);
       if (content === undefined) continue;
       const screenDesc = this.ctx.descriptorRegistry.getDescriptor<RNSScreenWithBody>(row.tag);
-      const detentPercent = resolveSheetDetentPercent(screenDesc?.rawProps);
-      const isFullScreen = pres === 'fullScreenModal' || pres === 'containedModal' || isTransparent || detentPercent === '100%';
-      next.push(new LegacyDestinationSlot({
-        owner: row.owner, tag: row.tag, pathName: String(row.tag), isTransparent: isTransparent,
-      }, content, isFullScreen, detentPercent));
+      const spec = resolveSheetSpec(screenDesc?.rawProps);
+      const initialDetent = spec.detents[spec.initialIndex];
+      const isFullScreen = pres === 'fullScreenModal' || pres === 'containedModal' || isTransparent ||
+        (spec.detents.length === 1 && initialDetent >= 0.99);
+      next.push(new LegacyDestinationSlot(
+        { owner: row.owner, tag: row.tag, pathName: String(row.tag), isTransparent: isTransparent },
+        content,
+        isFullScreen,
+        spec.detents,
+        spec.initialIndex,
+        spec.grabberVisible,
+        spec.contentBgColor,
+      ));
     }
     const same = next.length === this.detachedSheets.length &&
       next.every((slot: LegacyDestinationSlot, i: number): boolean => slot.identity.tag === this.detachedSheets[i].identity.tag);
@@ -524,35 +704,7 @@ struct OriginalLegacyEnvelopeHost {
         .width('100%')
         .height('100%')
       ForEach(this.detachedSheets, (slot: LegacyDestinationSlot) => {
-        if (slot.isFullScreen) {
-          Column() {
-            RNViewBase({ ctx: this.ctx, tag: slot.identity.tag }) {
-              ContentSlot(slot.content)
-            }
-          }
-          .width('100%')
-          .height('100%')
-          .backgroundColor(slot.identity.isTransparent ? Color.Transparent : '#FF0F0F10')
-        } else {
-          Column() {
-            Column()
-              .width('100%')
-              .layoutWeight(1)
-              .backgroundColor('#66000000')
-            Column() {
-              RNViewBase({ ctx: this.ctx, tag: slot.identity.tag }) {
-                ContentSlot(slot.content)
-              }
-            }
-            .width('100%')
-            .height(slot.sheetHeightPercent)
-            .backgroundColor(Color.Transparent)
-            .borderRadius({ topLeft: 28, topRight: 28 })
-            .clip(true)
-          }
-          .width('100%')
-          .height('100%')
-        }
+        OriginalDetachedSheetHost({ ctx: this.ctx, slot: slot })
       }, (slot: LegacyDestinationSlot) => String(slot.identity.tag))
     }
     .width('100%')
