@@ -208,7 +208,8 @@ class OriginalT3NativeControlsModule extends UITurboModule {
     uri: string,
     name: string,
     _sourceIdentifier: string,
-    identifier: string
+    identifier: string,
+    _webLink?: boolean
   ): Promise<void> {
     await this.openPreviewInternal(uri, name, identifier, "application/octet-stream");
   }
@@ -339,6 +340,14 @@ class OriginalT3NativeControlsModule extends UITurboModule {
     } catch (_) {
       await this.shareFileFromSource(uri, fileName, "");
     }
+  }
+
+  public async saveToMediaLibrary(uri: string, mimeType: string, name: string): Promise<void> {
+    await this.saveImageToLibrary(uri, mimeType, name);
+  }
+
+  public async hasInstalledWidget(_kind: string): Promise<boolean> {
+    return false;
   }
 }
 

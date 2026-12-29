@@ -44,3 +44,13 @@ Policy: Zero edits to `apps/mobile` or `packages`. Every Harmony change maps to 
   1. Added `containedModal`, `transparentModal`, and `containedTransparentModal` handling to `OriginalLegacyEnvelope.ets` `publishDetachedSheets()` (matching `LegacyEnvelopePolicy.ts`).
   2. Honored `sheetAllowedDetents` on detached `RNSModalScreen` sheets (`detent: "full"` / `[1]` -> `100%`, numeric detents -> clamped `45%..95%`, fallback `80%`).
   3. Replaced hardcoded light `#FFF7F7F7` sheet container background with `Color.Transparent` so dark-mode sheets do not show a light rim/flash.
+
+## 5. 12 Native Modules Method & Event Audit (`T3NativeControls`)
+
+- **Official iOS / RN sources**: All 12 modules under `apps/mobile/modules/*`, specifically `apps/mobile/modules/t3-native-controls/ios/T3NativeControlsModule.swift`.
+- **Audit report**: `harmony/docs/native-modules-audit-0.2.18.md`
+- **Gaps fixed in `OriginalT3BridgeModules088.cpp` + `OriginalT3NativeControlsModule.ets`**:
+  1. Aligned `presentFile` signature to 5 arguments (`url, title, sourceIdentifier, identifier, webLink?`).
+  2. Added `saveToMediaLibrary(url, mimeType, name)` matching iOS `T3NativeControlsModule.swift` (forwarding to existing `saveImageToLibrary`).
+  3. Added `hasInstalledWidget(kind)` returning `Promise<boolean>` (`false`).
+  4. Added `ViewPrototypes` entries for `SidebarTabBar`, `ScrollEdgeBleed`, `TitleMenuTapArea`, and `ContextSheetSize`.

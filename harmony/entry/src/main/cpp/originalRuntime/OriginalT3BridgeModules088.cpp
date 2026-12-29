@@ -90,12 +90,14 @@ class OriginalT3NativeControlsModule final : public rnoh::ArkTSTurboModule {
     methodMap_.insert(ARK_METHOD_METADATA(is24HourFormat, 0));
     methodMap_.insert(ARK_METHOD_METADATA(isFilePreviewFinished, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(presentVideo, 4));
-    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(presentFile, 4));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(presentFile, 5));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(presentFiles, 5));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(updateFile, 3));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(dismissFile, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(shareFileFromSource, 3));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(saveImageToLibrary, 3));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(saveToMediaLibrary, 3));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(hasInstalledWidget, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(compressText, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(decompressText, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(isProtectedDataAvailable, 0));
@@ -108,6 +110,10 @@ class OriginalT3NativeControlsModule final : public rnoh::ArkTSTurboModule {
       vp.setProperty(rt, "T3NativeControls_PresentationSource", jsi::Object(rt));
       vp.setProperty(rt, "T3NativeControls_SegmentedControl", jsi::Object(rt));
       vp.setProperty(rt, "T3NativeControls_FrostedCutout", jsi::Object(rt));
+      vp.setProperty(rt, "T3NativeControls_SidebarTabBar", jsi::Object(rt));
+      vp.setProperty(rt, "T3NativeControls_ScrollEdgeBleed", jsi::Object(rt));
+      vp.setProperty(rt, "T3NativeControls_TitleMenuTapArea", jsi::Object(rt));
+      vp.setProperty(rt, "T3NativeControls_ContextSheetSize", jsi::Object(rt));
       return vp;
     }
     return ArkTSTurboModule::get(rt, propName);
