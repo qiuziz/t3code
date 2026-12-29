@@ -12,7 +12,12 @@ import {
   RNViewBase,
   Tag,
 } from '@rnoh/react-native-openharmony';
+import { window } from '@kit.ArkUI';
 import { resolveSfSymbolResource } from './OriginalSymbolMap';
+import {
+  clearOriginalComposerLiveState,
+  updateOriginalComposerLiveState,
+} from './OriginalT3ComposerEditorModule';
 
 const RNS_SCREEN_CONTENT_WRAPPER_NAME: string = 'RNSScreenContentWrapper';
 const RNS_SCROLL_VIEW_MARKER_NAME: string = 'RNSScrollViewMarker';
@@ -307,8 +312,30 @@ struct OriginalComposerEditorView {
   @State private isEditable: boolean = true;
   @State private maxChars: number = 100000;
   private eventCount: number = 0;
+  private pasteEventCount: number = 0;
+  private selectionStart: number = 0;
+  private selectionEnd: number = 0;
   private syncingFromProps: boolean = false;
   private controller: TextAreaController = new TextAreaController();
+
+  private publishLiveState(): void {
+    updateOriginalComposerLiveState(
+      this.tag,
+      this.textValue,
+      this.selectionStart,
+      this.selectionEnd,
+      this.eventCount,
+      this.pasteEventCount,
+    );
+  }
+
+  private requestEditorFocus(): void {
+    if (!this.isEditable) return;
+    try {
+      this.getUIContext().getFocusController().requestFocus(`t3-composer-editor-${this.tag}`);
+    } catch (_e) {
+    }
+  }
   private unregisterDescriptor?: () => void;
   private unregisterCommand?: () => void;
 
@@ -353,6 +380,8 @@ struct OriginalComposerEditorView {
         if (typeof doc.value === 'string' && incomingCount >= this.eventCount && doc.value !== this.textValue) {
           this.syncingFromProps = true;
           this.textValue = doc.value;
+          this.selectionStart = doc.value.length;
+          this.selectionEnd = doc.value.length;
           this.syncingFromProps = false;
         }
       } catch (_e) {
@@ -361,21 +390,37 @@ struct OriginalComposerEditorView {
   }
 
   aboutToAppear(): void {
-    this.applyDescriptor(this.ctx.descriptorRegistry.getDescriptor(this.tag));
+    const desc = this.ctx.descriptorRegistry.getDescriptor(this.tag);
+    this.applyDescriptor(desc);
+    this.publishLiveState();
+    const rawProps = (desc?.rawProps ?? {}) as Record<string, Object>;
+    if (rawProps['autoFocus'] === true) {
+      this.requestEditorFocus();
+    }
     this.unregisterDescriptor = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(
       this.tag,
       (newDescriptor: Descriptor) => {
         this.applyDescriptor(newDescriptor);
+        this.publishLiveState();
       }
     );
     this.unregisterCommand = this.ctx.componentCommandReceiver.registerCommandCallback(
       this.tag,
       (commandName: string, args: Object[]) => {
-        if (commandName === 'blur') {
+        if (commandName === 'focus') {
+          this.requestEditorFocus();
+        } else if (commandName === 'blur') {
           this.controller.stopEditing();
+          try {
+            this.getUIContext().getFocusController().clearFocus();
+          } catch (_e) {
+          }
         } else if (commandName === 'setSelection' && args.length >= 2) {
-          const start: number = Number(args[0]) || 0;
-          const end: number = Number(args[1]) || start;
+          const start: number = Math.max(0, Number(args[0]) || 0);
+          const end: number = Math.max(start, Number(args[1]) || start);
+          this.selectionStart = start;
+          this.selectionEnd = end;
+          this.publishLiveState();
           try {
             this.controller.setTextSelection(start, end);
           } catch (_e) {
@@ -386,6 +431,7 @@ struct OriginalComposerEditorView {
   }
 
   aboutToDisappear(): void {
+    clearOriginalComposerLiveState(this.tag);
     if (this.unregisterDescriptor) {
       this.unregisterDescriptor();
       this.unregisterDescriptor = undefined;
@@ -403,6 +449,7 @@ struct OriginalComposerEditorView {
         placeholder: this.placeholderText,
         controller: this.controller,
       })
+        .id(`t3-composer-editor-${this.tag}`)
         .width('100%')
         .height('100%')
         .backgroundColor(Color.Transparent)
@@ -419,12 +466,20 @@ struct OriginalComposerEditorView {
           }
           this.textValue = value;
           this.eventCount += 1;
+          this.selectionStart = value.length;
+          this.selectionEnd = value.length;
+          this.publishLiveState();
           const payload: ComposerChangePayload = {
             eventCount: this.eventCount,
             value: value,
-            selection: { start: value.length, end: value.length },
+            selection: { start: this.selectionStart, end: this.selectionEnd },
           };
           this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerChange', payload);
+        })
+        .onTextSelectionChange((selStart: number, selEnd: number) => {
+          this.selectionStart = selStart;
+          this.selectionEnd = selEnd;
+          this.publishLiveState();
         })
         .onFocus(() => {
           this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerFocus', new Object());
@@ -963,6 +1018,39 @@ struct OriginalLayoutMetricsView {
   private emitTimer: number = -1;
   private pendingW: number = 0;
   private pendingH: number = 0;
+  private safeTopVp: number = 0;
+  private safeBottomVp: number = 0;
+  private safeLeftVp: number = 0;
+  private safeRightVp: number = 0;
+
+  aboutToAppear(): void {
+    void this.refreshSafeArea();
+  }
+
+  private async refreshSafeArea(): Promise<void> {
+    try {
+      const win = await window.getLastWindow(getContext(this));
+      const sysArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const navArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      const topVp = Math.round(px2vp(sysArea.topRect.height));
+      const bottomVp = Math.round(px2vp(Math.max(sysArea.bottomRect.height, navArea.bottomRect.height)));
+      const leftVp = Math.round(px2vp(sysArea.leftRect.width));
+      const rightVp = Math.round(px2vp(sysArea.rightRect.width));
+      if (topVp !== this.safeTopVp || bottomVp !== this.safeBottomVp ||
+        leftVp !== this.safeLeftVp || rightVp !== this.safeRightVp) {
+        this.safeTopVp = topVp;
+        this.safeBottomVp = bottomVp;
+        this.safeLeftVp = leftVp;
+        this.safeRightVp = rightVp;
+        if (this.pendingW > 0 && this.pendingH > 0) {
+          this.flushArea(this.pendingW, this.pendingH);
+        } else if (this.ownedPageWidthVp > 0 && this.ownedPageHeightVp > 0) {
+          this.flushArea(this.ownedPageWidthVp, this.ownedPageHeightVp);
+        }
+      }
+    } catch (_e) {
+    }
+  }
 
   aboutToDisappear(): void {
     if (this.emitTimer !== -1) {
@@ -974,12 +1062,14 @@ struct OriginalLayoutMetricsView {
   private flushArea(width: number, height: number): void {
     const w = Math.round(width);
     const h = Math.round(height);
+    this.pendingW = w;
+    this.pendingH = h;
     // Wide/Duo geometry switches at the same window edge as the native widefold rail
     // (OriginalWorkspaceTabs.isExpandedWide: right edge >= 720vp and height >= 500vp) and the
     // expanded split in apps/mobile/src/lib/layout.ts (EXPANDED_LAYOUT_MIN_WIDTH = 720).
     // Short landscape phone windows keep the compact bottom bar, so they are not wide.
     const isWide = w >= 720 && h >= 500;
-    const key = `${w}x${h}:${isWide ? 1 : 0}`;
+    const key = `${w}x${h}:${isWide ? 1 : 0}:${this.safeTopVp},${this.safeBottomVp},${this.safeLeftVp},${this.safeRightVp}`;
     if (key === this.lastKey) return;
     this.lastKey = key;
     const payload: LayoutMetricsPayload = {
@@ -988,7 +1078,12 @@ struct OriginalLayoutMetricsView {
       hasHinge: isWide,
       horizontalSizeClass: isWide ? 'regular' : 'compact',
       verticalBarEdge: isWide ? 'right' : 'none',
-      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      safeArea: {
+        top: this.safeTopVp,
+        bottom: this.safeBottomVp,
+        left: this.safeLeftVp,
+        right: this.safeRightVp,
+      },
       reservedRegions: [],
     };
     this.ctx.rnInstance.emitComponentEvent(this.tag, 'metricsChange', payload);

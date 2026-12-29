@@ -37,6 +37,14 @@ constexpr const char* kComposerViewPrototypeJs = R"JS(
         return dispatchCmd(this, "setSelection", [Number(start) || 0, Number(end) || 0]);
       },
       readState: function() {
+        try {
+          var ref = this && typeof this.getNativeRef === "function" ? this.getNativeRef() : null;
+          var tag = this && (typeof this.nativeTag === "number" ? this.nativeTag : (ref && typeof ref._nativeTag === "number" ? ref._nativeTag : null));
+          var mod = globalThis.__turboModuleProxy && globalThis.__turboModuleProxy("T3ComposerEditor");
+          if (typeof tag === "number" && mod && typeof mod.readState === "function") {
+            return mod.readState(tag);
+          }
+        } catch (_e) {}
         return Promise.resolve({
           value: "",
           selection: { start: 0, end: 0 },
@@ -60,6 +68,7 @@ class OriginalT3ComposerEditorModule final : public rnoh::ArkTSTurboModule {
   explicit OriginalT3ComposerEditorModule(rnoh::ArkTSTurboModule::Context context)
       : ArkTSTurboModule(std::move(context), "T3ComposerEditor") {
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(writeContextClipboard, 2));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(readState, 1));
   }
 
   jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& propName) override {

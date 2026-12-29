@@ -62,7 +62,54 @@ function buildContextClipboardHtml(text: string, fragment: string): string {
   }
 }
 
+export interface ComposerLiveSelection {
+  start: number;
+  end: number;
+}
+
+export interface ComposerLiveState {
+  value: string;
+  selection: ComposerLiveSelection;
+  eventCount: number;
+  pasteEventCount: number;
+}
+
+const composerLiveStates: Map<number, ComposerLiveState> = new Map<number, ComposerLiveState>();
+
+export function updateOriginalComposerLiveState(
+  tag: number,
+  value: string,
+  start: number,
+  end: number,
+  eventCount: number,
+  pasteEventCount: number,
+): void {
+  composerLiveStates.set(tag, {
+    value: value,
+    selection: { start: start, end: end },
+    eventCount: eventCount,
+    pasteEventCount: pasteEventCount,
+  });
+}
+
+export function clearOriginalComposerLiveState(tag: number): void {
+  composerLiveStates.delete(tag);
+}
+
 class OriginalT3ComposerEditorModule extends UITurboModule {
+  public async readState(tag: number): Promise<ComposerLiveState> {
+    const existing = composerLiveStates.get(Number(tag));
+    if (existing) {
+      return existing;
+    }
+    return {
+      value: "",
+      selection: { start: 0, end: 0 },
+      eventCount: 0,
+      pasteEventCount: 0,
+    };
+  }
+
   public async writeContextClipboard(text: string, fragment: string): Promise<void> {
     const safeText: string = typeof text === "string"
       ? (text.length > MAX_CLIPBOARD_CHARS ? text.slice(0, MAX_CLIPBOARD_CHARS) : text)
