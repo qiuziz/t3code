@@ -3,8 +3,8 @@
 import { jsx as _jsx } from "react/jsx-runtime";
 import { createRef, PureComponent } from 'react';
 import { findNodeHandle, NativeComponentRegistry } from 'react-native';
-import { SharedObject } from '../../../node_modules/.pnpm/expo-modules-core@58.1.0_patch_hash=664c5922b030643a22ce05bb70f7b24565a100a9fdb3881f869_3beed78c5b251db6cf0ce008a80f419a/node_modules/expo-modules-core/build/SharedObject';
-import { requireNativeModule } from '../../../node_modules/.pnpm/expo-modules-core@58.1.0_patch_hash=664c5922b030643a22ce05bb70f7b24565a100a9fdb3881f869_3beed78c5b251db6cf0ce008a80f419a/node_modules/expo-modules-core/build/requireNativeModule';
+import { SharedObject } from 'expo-modules-core';
+import { requireNativeModule } from 'expo-modules-core';
 // To make the transition from React Native's `requireNativeComponent` to Expo's
 // `requireNativeViewManager` as easy as possible, `requireNativeViewManager` is a drop-in
 // replacement for `requireNativeComponent`.
