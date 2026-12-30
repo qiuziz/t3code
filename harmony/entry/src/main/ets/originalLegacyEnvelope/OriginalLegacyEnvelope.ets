@@ -406,7 +406,7 @@ struct OriginalLegacyPushDestination {
     this.edgeBackStartXVp = -1;
     if (!event || !event.fingerList || event.fingerList.length === 0) return;
     try {
-      this.edgeBackStartXVp = this.getUIContext().px2vp(event.fingerList[0].globalX);
+      this.edgeBackStartXVp = event.fingerList[0].globalX;
     } catch (_err) {
       this.edgeBackStartXVp = -1;
     }
@@ -415,7 +415,7 @@ struct OriginalLegacyPushDestination {
   private onEdgeBackEnd(event: GestureEvent): void {
     const startX = this.edgeBackStartXVp;
     this.edgeBackStartXVp = -1;
-    if (startX < 0 || startX > 30) return;
+    if (startX < 0 || startX > 55) return;
     if (!event || event.offsetX < 60) return;
     if (!this.isNativeTop(this.slot.identity) || this.pathDepth() <= 1) return;
     if (liveScreen(this.ctx, this.slot.identity) === undefined) return;

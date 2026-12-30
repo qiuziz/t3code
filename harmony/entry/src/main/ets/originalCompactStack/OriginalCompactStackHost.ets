@@ -85,6 +85,26 @@ struct CompactStackDestination {
   private lastViewport?: CompactBodyMeasure;
   private shown: boolean = false;
   private lastBackAt: number = -1000;
+  // iOS edge back: nested-stacks.tsx:23 gestureEnabled: true; createV5StackNavigator.ios.tsx:188
+  // disables the native pop only for gestureEnabled === false or preventRemove. Settings pages are
+  // V5 compact stack screens, so the gesture lives here and reuses the header/system Back path.
+  // fingerList globalX and PanGesture offsetX are both in vp.
+  private edgeBackStartXVp: number = -1;
+
+  private onEdgeBackStart(event: GestureEvent): void {
+    this.edgeBackStartXVp = -1;
+    if (!event || !event.fingerList || event.fingerList.length === 0) return;
+    this.edgeBackStartXVp = event.fingerList[0].globalX;
+  }
+
+  private onEdgeBackEnd(event: GestureEvent): void {
+    const startX = this.edgeBackStartXVp;
+    this.edgeBackStartXVp = -1;
+    if (startX < 0 || startX > 55) return;
+    if (!event || event.offsetX < 60) return;
+    if (this.routeDepth() <= 1) return;
+    this.forwardOriginalBack();
+  }
   // Reactive mirror of isTop so the destination re-evaluates hit blocking
   // whenever the host publishes a new stack top revision.
   @StorageProp('t3OriginalCompactStackTopRevision') @Watch('syncTop') private stackTopRevision: number = 0;
@@ -219,6 +239,11 @@ struct CompactStackDestination {
         this.shown = false;
         this.getEmitter()?.emit('didDisappear', new CompactLifecyclePayload());
       })
+      .parallelGesture(
+        PanGesture({ direction: PanDirection.Right, distance: 12 })
+          .onActionStart((event: GestureEvent): void => { this.onEdgeBackStart(event); })
+          .onActionEnd((event: GestureEvent): void => { this.onEdgeBackEnd(event); })
+      )
       .onBackPressed((): boolean => {
         if (isDetachedLegacySheetVisible()) {
           this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', new CompactLifecyclePayload());
