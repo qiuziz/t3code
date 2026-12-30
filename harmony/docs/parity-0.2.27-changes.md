@@ -37,3 +37,20 @@ iOS 依据：
 - 读剪贴板沿用已有的 `OriginalExpoClipboardModule` 做法，没有新增 `ohos.permission.READ_PASTEBOARD`。
 
 状态：未上机验证。
+
+## 3. NATIVE-31 DPoP 签名
+
+iOS 依据：`apps/mobile/modules/t3-native-controls/ios/T3DpopKeys.swift`
+
+- `:7-10` `generate` 返回 32 字节私钥标量加 65 字节非压缩公钥点（`0x04|x|y`）。
+- `:12-14` `matches` 比较私钥对应的公钥点。
+- `:16-19` `sign` 返回 ES256 的 raw `r‖s`，64 字节。
+- 暴露位置：`T3NativeControlsModule.swift:69-77`。JS 侧 `apps/mobile/src/features/cloud/dpop.ts:84-87` 使用 `Uint8Array`。
+
+鸿蒙改动：
+
+- 新增 `harmony/entry/src/main/ets/originalRuntime/OriginalDpopSignatureCodec.ts`：DER `SEQUENCE { INTEGER r, INTEGER s }` 与 64 字节 raw `r‖s` 互转，处理 DER 的符号位 `0x00` 和不足 32 字节的整数。`SignatureUtils` 要 API 20，工程 `compatibleSdkVersion` 是 5.0.1(13)，所以自己实现。
+- `OriginalT3NativeControlsModule.ets` 新增 `generateDpopKey`、`dpopKeyMatches`、`signDpop`。签名结果从 DER 转成 raw。`dpopKeyMatches` 无法直接由私钥推出公钥，改为用私钥签一段固定内容，再用传入的公钥验签，与 Android `T3DpopKeys.kt` 相同。
+- 单测 `harmony/scripts/dpop-signature-codec.test.mjs`：固定向量 1 为 r 带 `0x00` 符号位、s 只有 1 字节；固定向量 2 为两个整数都不足 32 字节；另用 Node 生成的 P-256 密钥签 200 次，检查 DER→raw→DER 往返一致并能验签；畸形输入应抛错。box 上运行结果：`dpop-signature-codec: all vectors passed`。
+
+状态：未上机验证。桥接层把 `Uint8Array` 以什么形态传给 ArkTS 也未上机确认，代码同时接受 `Uint8Array`、`ArrayBuffer`、数组和带 `length` 的对象。

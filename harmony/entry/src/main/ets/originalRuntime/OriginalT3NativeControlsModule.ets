@@ -1,3 +1,4 @@
+import { util } from '@kit.ArkTS';
 import { window } from '@kit.ArkUI';
 import { common, Want, wantConstant } from "@kit.AbilityKit";
 import { fileIo as fs, fileUri, picker } from "@kit.CoreFileKit";
@@ -6,6 +7,12 @@ import { systemShare } from "@kit.ShareKit";
 import { uniformTypeDescriptor as utd } from "@kit.ArkData";
 import { i18n } from "@kit.LocalizationKit";
 import { UITurboModule, UITurboModuleContext } from "@rnoh/react-native-openharmony";
+import { cryptoFramework } from "@kit.CryptoArchitectureKit";
+import {
+  bigintToFixed32,
+  bytesToBigint,
+  derSignatureToRaw,
+} from "./OriginalDpopSignatureCodec";
 
 interface PendingPreviewSession {
   names: string[];
@@ -366,6 +373,113 @@ class OriginalT3NativeControlsModule extends UITurboModule {
       }
       await win.setPreferredOrientation(target);
     } catch (_) {}
+  }
+
+  // NATIVE-31. iOS apps/mobile/modules/t3-native-controls/ios/T3DpopKeys.swift:
+  // :7-10 generate returns 32-byte private scalar + 65-byte uncompressed public point (0x04|x|y);
+  // :12-14 matches compares the public point derived from the private scalar;
+  // :16-19 sign returns ES256 as raw r‖s (64 bytes).
+  private dpopBytes(value: Object): Uint8Array {
+    if (value instanceof Uint8Array) {
+      return value;
+    }
+    if (value instanceof ArrayBuffer) {
+      return new Uint8Array(value);
+    }
+    if (Array.isArray(value)) {
+      return new Uint8Array(value as number[]);
+    }
+    if (value !== null && typeof value === 'object') {
+      const rec = value as Record<string, number>;
+      const len = (value as Record<string, number>)['length'];
+      if (typeof len === 'number') {
+        const out = new Uint8Array(len);
+        for (let i = 0; i < len; i++) out[i] = rec[String(i)] & 0xff;
+        return out;
+      }
+    }
+    throw new Error('DPoP argument is not bytes.');
+  }
+
+  private dpopParams(): cryptoFramework.ECCCommonParamsSpec {
+    return cryptoFramework.ECCKeyUtil.genECCCommonParamsSpec('NID_X9_62_prime256v1');
+  }
+
+  private async dpopPrivateKey(scalar: Uint8Array): Promise<cryptoFramework.PriKey> {
+    if (scalar.length !== 32) {
+      throw new Error('A DPoP private key is 32 bytes.');
+    }
+    const spec: cryptoFramework.ECCPriKeySpec = {
+      params: this.dpopParams(),
+      sk: bytesToBigint(scalar),
+      algName: 'ECC',
+      specType: cryptoFramework.AsyKeySpecType.PRIVATE_KEY_SPEC,
+    };
+    return await cryptoFramework.createAsyKeyGeneratorBySpec(spec).generatePriKey();
+  }
+
+  private async dpopPublicKey(point: Uint8Array): Promise<cryptoFramework.PubKey> {
+    if (point.length !== 65 || point[0] !== 0x04) {
+      throw new Error('A DPoP public key is an uncompressed P-256 point.');
+    }
+    const pk: cryptoFramework.Point = {
+      x: bytesToBigint(point.slice(1, 33)),
+      y: bytesToBigint(point.slice(33, 65)),
+    };
+    const spec: cryptoFramework.ECCPubKeySpec = {
+      params: this.dpopParams(),
+      pk: pk,
+      algName: 'ECC',
+      specType: cryptoFramework.AsyKeySpecType.PUBLIC_KEY_SPEC,
+    };
+    return await cryptoFramework.createAsyKeyGeneratorBySpec(spec).generatePubKey();
+  }
+
+  private async dpopSignDer(priKey: cryptoFramework.PriKey, input: Uint8Array): Promise<Uint8Array> {
+    const signer = cryptoFramework.createSign('ECC256|SHA256');
+    await signer.init(priKey);
+    const blob: cryptoFramework.DataBlob = { data: input };
+    const signed = await signer.sign(blob);
+    return signed.data;
+  }
+
+  public async generateDpopKey(): Promise<Uint8Array> {
+    const pair = await cryptoFramework.createAsyKeyGenerator('ECC256').generateKeyPair();
+    const sk = pair.priKey.getAsyKeySpec(cryptoFramework.AsyKeySpecItem.ECC_SK_BN) as bigint;
+    const x = pair.pubKey.getAsyKeySpec(cryptoFramework.AsyKeySpecItem.ECC_PK_X_BN) as bigint;
+    const y = pair.pubKey.getAsyKeySpec(cryptoFramework.AsyKeySpecItem.ECC_PK_Y_BN) as bigint;
+    const out = new Uint8Array(97);
+    out.set(bigintToFixed32(sk), 0);
+    out[32] = 0x04;
+    out.set(bigintToFixed32(x), 33);
+    out.set(bigintToFixed32(y), 65);
+    return out;
+  }
+
+  public async dpopKeyMatches(privateKey: Object, publicKey: Object): Promise<boolean> {
+    const priv = this.dpopBytes(privateKey);
+    const pub = this.dpopBytes(publicKey);
+    if (priv.length !== 32 || pub.length !== 65 || pub[0] !== 0x04) {
+      return false;
+    }
+    try {
+      // CryptoArchitectureKit cannot derive the public point, so sign a probe and verify it
+      // with the supplied public key, as the Android implementation does.
+      const probe = new util.TextEncoder().encodeInto('t3code dpop key check');
+      const der = await this.dpopSignDer(await this.dpopPrivateKey(priv), probe);
+      const verifier = cryptoFramework.createVerify('ECC256|SHA256');
+      await verifier.init(await this.dpopPublicKey(pub));
+      return await verifier.verify({ data: probe }, { data: der });
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  public async signDpop(privateKey: Object, signingInput: Object): Promise<Uint8Array> {
+    const priv = this.dpopBytes(privateKey);
+    const input = this.dpopBytes(signingInput);
+    const der = await this.dpopSignDer(await this.dpopPrivateKey(priv), input);
+    return derSignatureToRaw(der);
   }
 
   public getInterfaceOrientation(): string {
