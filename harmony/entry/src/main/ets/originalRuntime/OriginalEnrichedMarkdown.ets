@@ -102,13 +102,37 @@ function parseInlineRuns(input: string): MdInlineRun[] {
   };
   while (i < n) {
     if (input[i] === '`') {
-      const end = input.indexOf('`', i + 1);
-      if (end > i + 1) {
+      // A code span opens with a run of backticks and closes with a run of the same length.
+      let openLen = 0;
+      while (i + openLen < n && input[i + openLen] === '`') openLen += 1;
+      let end = -1;
+      let scan = i + openLen;
+      while (scan < n) {
+        if (input[scan] !== '`') {
+          scan += 1;
+          continue;
+        }
+        let closeLen = 0;
+        while (scan + closeLen < n && input[scan + closeLen] === '`') closeLen += 1;
+        if (closeLen === openLen) {
+          end = scan;
+          break;
+        }
+        scan += closeLen;
+      }
+      if (end > i + openLen) {
         flush();
-        runs.push({ kind: 'code', text: input.slice(i + 1, end), url: '' });
-        i = end + 1;
+        let codeText = input.slice(i + openLen, end);
+        if (codeText.length > 2 && codeText.startsWith(' ') && codeText.endsWith(' ') && codeText.trim().length > 0) {
+          codeText = codeText.slice(1, codeText.length - 1);
+        }
+        runs.push({ kind: 'code', text: codeText, url: '' });
+        i = end + openLen;
         continue;
       }
+      buf += input.slice(i, i + openLen);
+      i += openLen;
+      continue;
     }
     if (input[i] === '*' && i + 1 < n && input[i + 1] === '*') {
       const end = input.indexOf('**', i + 2);
@@ -244,11 +268,33 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
       /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?$/.test(lines[i + 1].trim())
     ) {
       flushPara();
+      // GFM: a pipe inside a code span, or written as \|, does not end a cell; \| becomes |.
       const splitTableRow = (rowLine: string): string[] => {
         let s = rowLine.trim();
         if (s.startsWith('|')) s = s.slice(1);
-        if (s.endsWith('|')) s = s.slice(0, -1);
-        return s.split('|').map((cell: string): string => cell.trim());
+        if (s.endsWith('|') && !(s.length > 1 && s[s.length - 2] === '\\')) s = s.slice(0, -1);
+        const cells: string[] = [];
+        let cur = '';
+        let inCode = false;
+        for (let k = 0; k < s.length; k++) {
+          const ch = s[k];
+          if (ch === '\\' && k + 1 < s.length && s[k + 1] === '|') {
+            cur += '|';
+            k += 1;
+            continue;
+          }
+          if (ch === '`') {
+            inCode = !inCode;
+          }
+          if (ch === '|' && !inCode) {
+            cells.push(cur.trim());
+            cur = '';
+            continue;
+          }
+          cur += ch;
+        }
+        cells.push(cur.trim());
+        return cells;
       };
       const headers = splitTableRow(trimmed);
       const alignments: string[] = splitTableRow(lines[i + 1]).map((cell: string): string => {

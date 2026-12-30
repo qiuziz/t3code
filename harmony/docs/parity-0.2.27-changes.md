@@ -82,3 +82,13 @@ iOS 依据：`apps/mobile/modules/t3-native-controls/ios/T3DpopKeys.swift`
 - 改动：`OriginalLegacyEnvelope.ets` 的 push 页面加 `parallelGesture` 横向右滑。起点在屏幕左侧 30vp 内、右滑超过 60vp、当前页是栈顶且栈深大于 1、`gestureEnabled` 不为 false、`preventNativeDismiss` 不为 true 时，发出与系统返回键相同的 `hardwareBackPress`，由 React 导航决定是否返回，不直接改 ArkUI 路径。
 - 差异：iOS 是跟手的交互式返回动画，这里只在松手后触发返回，没有跟手动画。
 - 状态：未上机验证。
+
+## 1 补充：表格单元格行内代码
+
+质检官补充：0.2.26 表格单元格里的反引号行内代码也按字面显示。
+
+- `f782f84aaf` 已让单元格走 `parseInlineRuns`，单反引号行内代码按 `renderRuns` 的样式显示（等宽、底色），与加粗同一处修改。iOS 依据同上：`TableContainerView.m:100-135`。
+- 本次补两处会让反引号残留的情况：
+  - 拆分表格行时原来直接按 `|` 切，代码里的 `|` 或 GFM 的 `\|` 会把单元格切断，反引号落单。现在代码段内的 `|` 和 `\|` 不作为分隔，`\|` 还原成 `|`。
+  - `parseInlineRuns` 原来只认单反引号，`code` 会剩下外侧反引号。现在按相同长度的反引号串配对，并去掉代码两端各一个空格。这个解析也用于正文段落。
+- 状态：未上机验证。
