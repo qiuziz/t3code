@@ -60,6 +60,12 @@ interface InheritedSvgStyle {
   lineJoin: CanvasLineJoin;
 }
 
+interface PatternDef {
+  width: number;
+  height: number;
+  children: Tag[];
+}
+
 interface GradientDef {
   kind: "linear" | "radial";
   x1: number;
@@ -172,7 +178,7 @@ function isSvgCmdChar(ch: string): boolean {
 }
 
 function arcToBeziers(
-  c: CanvasRenderingContext2D,
+  c: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
   x1: number,
   y1: number,
   rxIn: number,
@@ -261,7 +267,7 @@ function arcToBeziers(
   }
 }
 
-function traceSvgPath(c: CanvasRenderingContext2D, d: string): boolean {
+function traceSvgPath(c: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, d: string): boolean {
   const len = d.length;
   let pos = 0;
 
@@ -548,6 +554,7 @@ export struct OriginalSvgView {
   private redrawTimer: number = -1;
   private settleTimer: number = -1;
   private gradients: Map<string, GradientDef> = new Map();
+  private patterns: Map<string, PatternDef> = new Map();
 
   aboutToAppear(): void {
     this.ensureSubscribed(this.tag);
@@ -642,12 +649,84 @@ export struct OriginalSvgView {
       return;
     }
     const children = desc.childrenTags ?? [];
+    if (type === "RNSVGPattern") {
+      const name = typeof raw["name"] === "string" ? (raw["name"] as string) : "";
+      if (name.length > 0) {
+        const pw = Math.max(1, parseDimNum(raw["width"], vbW, 6));
+        const ph = Math.max(1, parseDimNum(raw["height"], vbH, 6));
+        const pDef: PatternDef = { width: pw, height: ph, children };
+        this.patterns.set(name, pDef);
+      }
+      return;
+    }
     for (let i = 0; i < children.length; i++) {
       this.collectDefs(children[i], vbW, vbH);
     }
   }
 
-  private resolveCanvasStyle(brush: string): string | CanvasGradient | undefined {
+  private renderPatternCanvas(pDef: PatternDef): CanvasPattern | undefined {
+    try {
+      const pw = Math.max(1, Math.ceil(pDef.width));
+      const ph = Math.max(1, Math.ceil(pDef.height));
+      const off = new OffscreenCanvas(pw, ph);
+      const octx = off.getContext("2d");
+      const baseStyle: InheritedSvgStyle = {
+        color: "#000000",
+        fill: "none",
+        stroke: "none",
+        fillOpacity: 1,
+        strokeOpacity: 1,
+        opacity: 1,
+        strokeWidth: 1,
+        fillRule: "nonzero",
+        lineCap: "butt",
+        lineJoin: "miter",
+      };
+      for (let i = 0; i < pDef.children.length; i++) {
+        const child = this.getDesc(pDef.children[i]);
+        if (!child) continue;
+        const ctype = child.type ?? "";
+        const craw: Record<string, Object> = child.rawProps ?? {};
+        const st = this.deriveStyle(craw, baseStyle);
+        octx.save();
+        if (ctype === "RNSVGPath") {
+          const d = typeof craw["d"] === "string" ? (craw["d"] as string) : "";
+          if (d.length > 0 && traceSvgPath(octx, d)) {
+            if (st.fill && st.fill !== "none" && st.fillOpacity > 0 && st.opacity > 0) {
+              octx.globalAlpha = Math.max(0, Math.min(1, st.opacity * st.fillOpacity));
+              octx.fillStyle = st.fill;
+              octx.fill(st.fillRule);
+            }
+            if (st.stroke && st.stroke !== "none" && st.strokeWidth > 0 && st.strokeOpacity > 0 && st.opacity > 0) {
+              octx.globalAlpha = Math.max(0, Math.min(1, st.opacity * st.strokeOpacity));
+              octx.strokeStyle = st.stroke;
+              octx.lineWidth = st.strokeWidth;
+              octx.lineCap = st.lineCap;
+              octx.lineJoin = st.lineJoin;
+              octx.stroke();
+            }
+          }
+        } else if (ctype === "RNSVGRect") {
+          const rx = parseDimNum(craw["x"], pw, 0);
+          const ry = parseDimNum(craw["y"], ph, 0);
+          const rw = parseDimNum(craw["width"], pw, pw);
+          const rh = parseDimNum(craw["height"], ph, ph);
+          if (st.fill && st.fill !== "none" && st.fillOpacity > 0 && st.opacity > 0) {
+            octx.globalAlpha = Math.max(0, Math.min(1, st.opacity * st.fillOpacity));
+            octx.fillStyle = st.fill;
+            octx.fillRect(rx, ry, rw, rh);
+          }
+        }
+        octx.restore();
+      }
+      const pat = this.canvasCtx.createPattern(off.transferToImageBitmap(), "repeat");
+      return pat ?? undefined;
+    } catch (_e) {
+      return undefined;
+    }
+  }
+
+  private resolveCanvasStyle(brush: string): string | CanvasGradient | CanvasPattern | undefined {
     if (!brush || brush === "none") return undefined;
     if (brush.startsWith("url(#") && brush.endsWith(")")) {
       const id = brush.slice(5, -1);
@@ -660,6 +739,10 @@ export struct OriginalSvgView {
           grad.addColorStop(def.stops[i][0], def.stops[i][1]);
         }
         return grad;
+      }
+      const pDef = this.patterns.get(id);
+      if (pDef) {
+        return this.renderPatternCanvas(pDef);
       }
       return undefined;
     }
@@ -730,7 +813,7 @@ export struct OriginalSvgView {
     const desc = this.getDesc(tag);
     if (!desc) return;
     const type = desc.type ?? "";
-    if (type === "RNSVGDefs" || type === "RNSVGLinearGradient" || type === "RNSVGRadialGradient" || type === "RNSVGClipPath") {
+    if (type === "RNSVGDefs" || type === "RNSVGLinearGradient" || type === "RNSVGRadialGradient" || type === "RNSVGClipPath" || type === "RNSVGPattern") {
       return;
     }
     const raw: Record<string, Object> = desc.rawProps ?? {};
@@ -841,6 +924,7 @@ export struct OriginalSvgView {
     const vbH = typeof raw["vbHeight"] === "number" && (raw["vbHeight"] as number) > 0 ? (raw["vbHeight"] as number) : drawH;
 
     this.gradients.clear();
+    this.patterns.clear();
     const children = root.childrenTags ?? [];
     for (let i = 0; i < children.length; i++) {
       this.collectDefs(children[i], vbW, vbH);

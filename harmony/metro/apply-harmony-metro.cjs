@@ -213,5 +213,10 @@ module.exports = function applyHarmonyMetro(baseConfig) {
     },
   };
 
+  baseConfig.transformer = {
+    ...baseConfig.transformer,
+    babelTransformerPath: path.join(__dirname, "harmony-platform-transformer.cjs"),
+  };
+
   return baseConfig;
 };

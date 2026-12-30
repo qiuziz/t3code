@@ -93,6 +93,7 @@ struct CompactStackDestination {
   // PanGesture onActionStart runs after the 12vp recognition distance, so fingerList globalX is
   // already ~12vp right of the touch-down point. Record the down point from onTouch instead.
   private edgeBackDownXVp: number = -1;
+  @State private edgeBackOffsetX: number = 0;
 
   private onEdgeBackTouch(event: TouchEvent): void {
     if (!event || event.type !== TouchType.Down) return;
@@ -103,17 +104,44 @@ struct CompactStackDestination {
 
   private onEdgeBackStart(event: GestureEvent): void {
     this.edgeBackStartXVp = this.edgeBackDownXVp;
-    if (this.edgeBackStartXVp >= 0) return;
-    if (!event || !event.fingerList || event.fingerList.length === 0) return;
-    this.edgeBackStartXVp = event.fingerList[0].globalX;
+    if (this.edgeBackStartXVp < 0 && event && event.fingerList && event.fingerList.length > 0) {
+      this.edgeBackStartXVp = event.fingerList[0].globalX;
+    }
+    this.edgeBackOffsetX = 0;
+  }
+
+  private onEdgeBackUpdate(event: GestureEvent): void {
+    if (this.edgeBackStartXVp < 0 || this.edgeBackStartXVp > 55) return;
+    if (this.routeDepth() <= 1 || !this.topNow) return;
+    if (!event) return;
+    this.edgeBackOffsetX = Math.max(0, event.offsetX);
+  }
+
+  private resetEdgeBackOffset(): void {
+    if (this.edgeBackOffsetX === 0) return;
+    animateTo({ duration: 180, curve: Curve.EaseOut }, (): void => {
+      this.edgeBackOffsetX = 0;
+    });
+  }
+
+  private onEdgeBackCancel(): void {
+    this.edgeBackStartXVp = -1;
+    this.resetEdgeBackOffset();
   }
 
   private onEdgeBackEnd(event: GestureEvent): void {
     const startX = this.edgeBackStartXVp;
     this.edgeBackStartXVp = -1;
-    if (startX < 0 || startX > 55) return;
-    if (!event || event.offsetX < 60) return;
-    if (this.routeDepth() <= 1) return;
+    if (startX < 0 || startX > 55 || this.routeDepth() <= 1) {
+      this.resetEdgeBackOffset();
+      return;
+    }
+    const offsetX = event ? event.offsetX : 0;
+    if (offsetX < 60) {
+      this.resetEdgeBackOffset();
+      return;
+    }
+    this.edgeBackOffsetX = 0;
     this.forwardOriginalBack();
   }
   // Reactive mirror of isTop so the destination re-evaluates hit blocking
@@ -223,7 +251,7 @@ struct CompactStackDestination {
           requestBack: (): void => { this.forwardOriginalBack(); },
           reserveBodyTop: (height: number): void => { this.updateHeaderHeight(height); },
         })
-      }.width('100%').height('100%')
+      }.width('100%').height('100%').translate({ x: this.edgeBackOffsetX })
     }
       .hideTitleBar(true)
       .backgroundColor(Color.Transparent)
@@ -254,7 +282,9 @@ struct CompactStackDestination {
       .parallelGesture(
         PanGesture({ direction: PanDirection.Right, distance: 12 })
           .onActionStart((event: GestureEvent): void => { this.onEdgeBackStart(event); })
+          .onActionUpdate((event: GestureEvent): void => { this.onEdgeBackUpdate(event); })
           .onActionEnd((event: GestureEvent): void => { this.onEdgeBackEnd(event); })
+          .onActionCancel((): void => { this.onEdgeBackCancel(); })
       )
       .onBackPressed((): boolean => {
         if (isDetachedLegacySheetVisible()) {
