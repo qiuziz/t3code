@@ -1,7 +1,12 @@
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { UITurboModule, UITurboModuleContext } from '@rnoh/react-native-openharmony';
+
+const LOG_DOMAIN: number = 0x0000;
+const LOG_TAG: string = 'T3ExpoFS';
 
 interface FileSystemConstantsOutput {
   cacheDirectory: string;
@@ -20,14 +25,29 @@ interface DirectoryEntryRecord {
   isDirectory: boolean;
 }
 
+function formatError(err: Object | undefined): string {
+  if (err === undefined || err === null) {
+    return 'unknown';
+  }
+  const be: BusinessError = err as BusinessError;
+  const code: string = be.code !== undefined ? String(be.code) : 'n/a';
+  const msg: string = be.message !== undefined ? String(be.message) : String(err);
+  return `code=${code} msg=${msg}`;
+}
+
 function normalizeLocalPath(uri: string): string {
   let p: string = uri.trim();
-  if (p.startsWith('file://')) {
+  if (p.startsWith('file://localhost/')) {
+    p = p.slice(16);
+  } else if (p.startsWith('file://')) {
     p = p.slice(7);
   }
   try {
     p = decodeURIComponent(p);
   } catch (_e) {
+  }
+  while (p.startsWith('//')) {
+    p = p.slice(1);
   }
   while (p.length > 1 && p.endsWith('/')) {
     p = p.slice(0, -1);
@@ -36,7 +56,11 @@ function normalizeLocalPath(uri: string): string {
 }
 
 function isPathWithinAllowedRoots(localPath: string, ctx: common.UIAbilityContext | undefined): boolean {
-  if (!ctx || localPath.length === 0 || localPath.includes('..')) {
+  if (!ctx || localPath.length === 0) {
+    return false;
+  }
+  const segments: string[] = localPath.split('/');
+  if (segments.includes('..')) {
     return false;
   }
   const roots: string[] = [ctx.cacheDir, ctx.filesDir, ctx.tempDir].filter((r: string): boolean => r.length > 0);
@@ -53,6 +77,7 @@ function parentDirOf(localPath: string): string {
 
 function ensureDirRecursive(dirPath: string, ctx: common.UIAbilityContext | undefined): boolean {
   if (!isPathWithinAllowedRoots(dirPath, ctx)) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'ensureDirRecursive rejected path=%{public}s', dirPath);
     return false;
   }
   try {
@@ -68,12 +93,15 @@ function ensureDirRecursive(dirPath: string, ctx: common.UIAbilityContext | unde
   try {
     fileIo.mkdirSync(dirPath);
     return true;
-  } catch (_e) {
+  } catch (e) {
     try {
-      return fileIo.accessSync(dirPath);
+      if (fileIo.accessSync(dirPath)) {
+        return true;
+      }
     } catch (_e2) {
-      return false;
     }
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'ensureDirRecursive mkdirSync failed path=%{public}s %{public}s', dirPath, formatError(e as Object));
+    return false;
   }
 }
 
@@ -127,6 +155,7 @@ class OriginalExpoFileSystemModule extends UITurboModule {
   mkdirSync(uri: string, intermediates: boolean): boolean {
     const p: string = normalizeLocalPath(uri);
     if (!isPathWithinAllowedRoots(p, this.ctx.uiAbilityContext)) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'mkdirSync rejected uri=%{public}s path=%{public}s', uri, p);
       return false;
     }
     try {
@@ -140,7 +169,8 @@ class OriginalExpoFileSystemModule extends UITurboModule {
     try {
       fileIo.mkdirSync(p);
       return true;
-    } catch (_e) {
+    } catch (e) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'mkdirSync failed path=%{public}s %{public}s', p, formatError(e as Object));
       return false;
     }
   }
@@ -150,6 +180,7 @@ class OriginalExpoFileSystemModule extends UITurboModule {
     const dstPath: string = normalizeLocalPath(toUri);
     const uiContext: common.UIAbilityContext | undefined = this.ctx.uiAbilityContext;
     if (!isPathWithinAllowedRoots(dstPath, uiContext)) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'copySync rejected dst uri=%{public}s path=%{public}s', toUri, dstPath);
       return false;
     }
     const parent: string = parentDirOf(dstPath);
@@ -157,22 +188,30 @@ class OriginalExpoFileSystemModule extends UITurboModule {
       ensureDirRecursive(parent, uiContext);
     }
     const srcOpenTarget: string = isPathWithinAllowedRoots(srcPath, uiContext) ? srcPath : fromUri;
-    const srcFile: fileIo.File = fileIo.openSync(srcOpenTarget, fileIo.OpenMode.READ_ONLY);
-    const dstFile: fileIo.File = fileIo.openSync(dstPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+    let srcFile: fileIo.File | undefined = undefined;
+    let dstFile: fileIo.File | undefined = undefined;
     try {
+      srcFile = fileIo.openSync(srcOpenTarget, fileIo.OpenMode.READ_ONLY);
+      dstFile = fileIo.openSync(dstPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
       fileIo.copyFileSync(srcFile.fd, dstFile.fd);
       return true;
-    } catch (_e) {
+    } catch (e) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'copySync failed src=%{public}s dst=%{public}s %{public}s', srcOpenTarget, dstPath, formatError(e as Object));
       return false;
     } finally {
-      try { fileIo.closeSync(srcFile); } catch (_e) {}
-      try { fileIo.closeSync(dstFile); } catch (_e) {}
+      if (srcFile !== undefined) {
+        try { fileIo.closeSync(srcFile); } catch (_e) {}
+      }
+      if (dstFile !== undefined) {
+        try { fileIo.closeSync(dstFile); } catch (_e) {}
+      }
     }
   }
 
   deleteSync(uri: string): boolean {
     const p: string = normalizeLocalPath(uri);
     if (!isPathWithinAllowedRoots(p, this.ctx.uiAbilityContext)) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteSync rejected uri=%{public}s path=%{public}s', uri, p);
       return false;
     }
     try {
@@ -182,7 +221,8 @@ class OriginalExpoFileSystemModule extends UITurboModule {
         fileIo.unlinkSync(p);
       }
       return true;
-    } catch (_e) {
+    } catch (e) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'deleteSync failed path=%{public}s %{public}s', p, formatError(e as Object));
       return false;
     }
   }
@@ -191,6 +231,7 @@ class OriginalExpoFileSystemModule extends UITurboModule {
     const p: string = normalizeLocalPath(uri);
     const uiContext: common.UIAbilityContext | undefined = this.ctx.uiAbilityContext;
     if (!isPathWithinAllowedRoots(p, uiContext)) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'writeSync rejected uri=%{public}s path=%{public}s', uri, p);
       return false;
     }
     const parent: string = parentDirOf(p);
@@ -200,20 +241,23 @@ class OriginalExpoFileSystemModule extends UITurboModule {
     let f: fileIo.File | undefined = undefined;
     try {
       f = fileIo.openSync(p, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      let bytes: Uint8Array;
-      if (encoding === 'base64') {
-        const b64: util.Base64Helper = new util.Base64Helper();
-        bytes = b64.decodeSync(contents);
-      } else {
-        const encoder: util.TextEncoder = new util.TextEncoder();
-        bytes = encoder.encodeInto(contents);
-      }
-      if (bytes.byteLength > 0) {
-        const exactBuf: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-        fileIo.writeSync(f.fd, exactBuf);
+      if (contents.length > 0) {
+        if (encoding === 'base64') {
+          const b64: util.Base64Helper = new util.Base64Helper();
+          const bytes: Uint8Array = b64.decodeSync(contents);
+          if (bytes && bytes.byteLength > 0) {
+            const exactBuf: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+            fileIo.writeSync(f.fd, exactBuf);
+          }
+        } else {
+          // Note: util.TextEncoder.encodeInto("") returns undefined in HarmonyOS ArkTS;
+          // fileIo.writeSync(fd, string) natively writes UTF-8 strings directly.
+          fileIo.writeSync(f.fd, contents);
+        }
       }
       return true;
-    } catch (_e) {
+    } catch (e) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'writeSync failed path=%{public}s encoding=%{public}s len=%{public}d %{public}s', p, encoding, contents.length, formatError(e as Object));
       return false;
     } finally {
       if (f !== undefined) {
@@ -225,6 +269,7 @@ class OriginalExpoFileSystemModule extends UITurboModule {
   readSync(uri: string, encoding: string): string {
     const p: string = normalizeLocalPath(uri);
     if (!isPathWithinAllowedRoots(p, this.ctx.uiAbilityContext)) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'readSync rejected uri=%{public}s path=%{public}s', uri, p);
       throw new Error('E_T3_FS_PATH_NOT_ALLOWED');
     }
     const f: fileIo.File = fileIo.openSync(p, fileIo.OpenMode.READ_ONLY);
@@ -253,6 +298,7 @@ class OriginalExpoFileSystemModule extends UITurboModule {
     const dstPath: string = normalizeLocalPath(toUri);
     const uiContext: common.UIAbilityContext | undefined = this.ctx.uiAbilityContext;
     if (!isPathWithinAllowedRoots(srcPath, uiContext) || !isPathWithinAllowedRoots(dstPath, uiContext)) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'moveSync rejected src=%{public}s dst=%{public}s', srcPath, dstPath);
       return false;
     }
     const parent: string = parentDirOf(dstPath);
@@ -262,6 +308,7 @@ class OriginalExpoFileSystemModule extends UITurboModule {
     try {
       if (fileIo.accessSync(dstPath)) {
         if (!overwrite) {
+          hilog.error(LOG_DOMAIN, LOG_TAG, 'moveSync dst exists and overwrite=false dst=%{public}s', dstPath);
           return false;
         }
         if (fileIo.statSync(dstPath).isDirectory()) {
@@ -270,12 +317,14 @@ class OriginalExpoFileSystemModule extends UITurboModule {
           fileIo.unlinkSync(dstPath);
         }
       }
-    } catch (_e) {
+    } catch (e) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'moveSync prepare dst failed dst=%{public}s %{public}s', dstPath, formatError(e as Object));
     }
     try {
       fileIo.renameSync(srcPath, dstPath);
       return true;
-    } catch (_e) {
+    } catch (e) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'moveSync renameSync failed src=%{public}s dst=%{public}s %{public}s; falling back to copy+delete', srcPath, dstPath, formatError(e as Object));
       if (this.copySync(fromUri, toUri)) {
         this.deleteSync(fromUri);
         return true;
@@ -302,7 +351,8 @@ class OriginalExpoFileSystemModule extends UITurboModule {
         out.push({ uri: 'file://' + childPath, isDirectory: isDir });
       }
       return JSON.stringify(out);
-    } catch (_e) {
+    } catch (e) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'listSync failed path=%{public}s %{public}s', p, formatError(e as Object));
       return '[]';
     }
   }

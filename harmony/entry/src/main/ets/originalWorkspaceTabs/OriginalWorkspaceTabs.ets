@@ -14,9 +14,45 @@ function argbToHex(argb: number): string {
   return '#' + (argb >>> 0).toString(16).padStart(8, '0');
 }
 
+function argbWithAlpha(argb: number, alpha: number): string {
+  const rgb = (argb >>> 0) & 0x00FFFFFF;
+  const a = (alpha & 0xFF) << 24;
+  return argbToHex((a | rgb) >>> 0);
+}
+
 function parseColorValueArgb(value: Object | undefined): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return value >>> 0;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+      return (0xFF000000 | parseInt(trimmed.slice(1), 16)) >>> 0;
+    }
+    if (/^#[0-9a-fA-F]{8}$/.test(trimmed)) {
+      return parseInt(trimmed.slice(1), 16) >>> 0;
+    }
+  }
+  return undefined;
+}
+
+function tabVectorResource(iconType: string, iconName: string, selectedIconName: string, screenKey: string,
+  label: string, selected: boolean): Resource | undefined {
+  const kind = tabImageKind(iconType, iconName, screenKey, label);
+  if (kind === 'pullRequests') {
+    return $r('app.media.t3_tab_pull_request');
+  }
+  const raw = (selected && selectedIconName.length > 0 ? selectedIconName : iconName).toLowerCase();
+  const key = screenKey.toLowerCase();
+  const text = label.toLowerCase();
+  if (raw.includes('bubble') || raw.includes('message') || key.includes('thread') || text === 'chats') {
+    return selected ? $r('app.media.t3_tab_threads_fill') : $r('app.media.t3_tab_threads');
+  }
+  if (raw.includes('chart') || raw.includes('bar') || key.includes('usage') || text.includes('usage')) {
+    return $r('app.media.t3_tab_usage');
+  }
+  if (raw.includes('gear') || key.includes('setting') || text.includes('setting') || text.includes('设置')) {
+    return selected ? $r('app.media.t3_tab_settings_fill') : $r('app.media.t3_tab_settings');
   }
   return undefined;
 }
@@ -509,9 +545,13 @@ struct OriginalWorkspaceTabsHost {
     }
   }
 
+  private activeTabArgb(): number {
+    return this.hasTintArgb ? this.tintArgb : 0xFF007AFF;
+  }
+
   private itemArgb(selected: boolean): number {
     if (selected) {
-      return 0xFFD9468F;
+      return this.activeTabArgb();
     }
     return this.isDarkScheme ? 0xFFA1A1AA : 0xFF6E6E73;
   }
@@ -520,10 +560,12 @@ struct OriginalWorkspaceTabsHost {
   private tabBarItem(slot: TabContentBinding): void {
     Column({ space: 2 }) {
       Stack({ alignContent: Alignment.TopEnd }) {
-        if (tabImageKind(slot.iconType, slot.iconName, slot.id.screenKey, slot.label) === 'pullRequests') {
-          Image($r('app.media.t3_sidebar_dock_pull_request'))
+        if (tabVectorResource(slot.iconType, slot.iconName, slot.selectedIconName, slot.id.screenKey,
+          slot.label, this.selectedKey === slot.id.screenKey) !== undefined) {
+          Image(tabVectorResource(slot.iconType, slot.iconName, slot.selectedIconName, slot.id.screenKey,
+            slot.label, this.selectedKey === slot.id.screenKey) as Resource)
             .width(22).height(22).objectFit(ImageFit.Contain)
-            .colorFilter(new ColorFilter(templatePngTint(this.itemArgb(this.selectedKey === slot.id.screenKey))))
+            .fillColor(argbToHex(this.itemArgb(this.selectedKey === slot.id.screenKey)))
         } else if (tabImageKind(slot.iconType, slot.iconName, slot.id.screenKey, slot.label) === 'issues') {
           Image($r('app.media.t3_sidebar_dock_issue'))
             .width(22).height(22).objectFit(ImageFit.Contain)
@@ -611,7 +653,7 @@ struct OriginalWorkspaceTabsHost {
 
   private railItemArgb(selected: boolean): number {
     if (selected) {
-      return 0xFFD9468F;
+      return this.activeTabArgb();
     }
     return this.isDarkScheme ? 0xFFA1A1AA : 0xFF6E6E73;
   }
@@ -622,10 +664,12 @@ struct OriginalWorkspaceTabsHost {
       ForEach(this.slots, (slot: TabContentBinding, idx: number): void => {
         Button({ type: ButtonType.Circle, stateEffect: true }) {
           Stack({ alignContent: Alignment.TopEnd }) {
-            if (tabImageKind(slot.iconType, slot.iconName, slot.id.screenKey, slot.label) === 'pullRequests') {
-              Image($r('app.media.t3_sidebar_dock_pull_request'))
+            if (tabVectorResource(slot.iconType, slot.iconName, slot.selectedIconName, slot.id.screenKey,
+              slot.label, this.selectedKey === slot.id.screenKey) !== undefined) {
+              Image(tabVectorResource(slot.iconType, slot.iconName, slot.selectedIconName, slot.id.screenKey,
+                slot.label, this.selectedKey === slot.id.screenKey) as Resource)
                 .width(21).height(21).objectFit(ImageFit.Contain)
-                .colorFilter(new ColorFilter(templatePngTint(this.railItemArgb(this.selectedKey === slot.id.screenKey))))
+                .fillColor(argbToHex(this.railItemArgb(this.selectedKey === slot.id.screenKey)))
             } else if (tabImageKind(slot.iconType, slot.iconName, slot.id.screenKey, slot.label) === 'issues') {
               Image($r('app.media.t3_sidebar_dock_issue'))
                 .width(21).height(21).objectFit(ImageFit.Contain)
@@ -648,7 +692,7 @@ struct OriginalWorkspaceTabsHost {
         }
         .width(44).height(44)
         .backgroundColor(this.selectedKey === slot.id.screenKey
-          ? (this.isDarkScheme ? '#33D9468F' : '#22D9468F')
+          ? argbWithAlpha(this.activeTabArgb(), this.isDarkScheme ? 0x33 : 0x22)
           : Color.Transparent)
         .animation({ duration: 180, curve: Curve.EaseOut })
         .accessibilityText(slot.label.length > 0 ? slot.label : slot.id.screenKey)

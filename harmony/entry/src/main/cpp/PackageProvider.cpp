@@ -41,7 +41,20 @@ constexpr char kT3PreviewTunnelName[] = "ViewManagerAdapter_T3PreviewTunnel";
 constexpr char kT3ReviewDiffSurfaceName[] = "ViewManagerAdapter_T3ReviewDiffSurface";
 constexpr char kExpoCameraViewName[] = "ViewManagerAdapter_ExpoCamera";
 
-using T3KeyboardCommandsBase = facebook::react::ConcreteViewShadowNode<kT3KeyboardCommandsName, facebook::react::ViewProps>;
+class T3KeyboardCommandsEventEmitter final : public facebook::react::ViewEventEmitter {
+ public:
+  using ViewEventEmitter::ViewEventEmitter;
+  void emitDynamic(const std::string& eventName, folly::dynamic payload) const {
+    dispatchEvent(eventName, [data = std::move(payload)](facebook::jsi::Runtime& runtime) {
+      return facebook::jsi::valueFromDynamic(runtime, data);
+    });
+  }
+};
+
+using T3KeyboardCommandsBase = facebook::react::ConcreteViewShadowNode<
+    kT3KeyboardCommandsName,
+    facebook::react::ViewProps,
+    T3KeyboardCommandsEventEmitter>;
 class T3KeyboardCommandsShadowNode final : public T3KeyboardCommandsBase {
  public:
   using T3KeyboardCommandsBase::T3KeyboardCommandsBase;
@@ -65,6 +78,35 @@ class T3KeyboardCommandsDescriptor final : public facebook::react::ConcreteCompo
   void adopt(facebook::react::ShadowNode& node) const override {
     ConcreteComponentDescriptor::adopt(node);
     static_cast<T3KeyboardCommandsShadowNode&>(node).ensureFillParent();
+  }
+};
+
+class T3KeyboardCommandsJSIBinder final : public rnoh::ViewComponentJSIBinder {
+ protected:
+  facebook::jsi::Object createNativeProps(facebook::jsi::Runtime& rt) override {
+    auto props = ViewComponentJSIBinder::createNativeProps(rt);
+    props.setProperty(rt, "enabledCommands", true);
+    return props;
+  }
+
+  facebook::jsi::Object createDirectEventTypes(facebook::jsi::Runtime& rt) override {
+    auto events = ViewComponentJSIBinder::createDirectEventTypes(rt);
+    events.setProperty(rt, "topCommand", createDirectEvent(rt, "onCommand"));
+    return events;
+  }
+};
+
+class T3KeyboardCommandsEvents final : public rnoh::EventEmitRequestHandler {
+ public:
+  void handleEvent(Context const& event) override {
+    if (!event.shadowViewRegistry || !event.payload) return;
+    if (event.shadowViewRegistry->getComponentName(event.tag) != kT3KeyboardCommandsName) return;
+    const auto emitter = event.shadowViewRegistry->getEventEmitter<T3KeyboardCommandsEventEmitter>(event.tag);
+    if (!emitter) return;
+    if (event.eventName == "command") {
+      const auto payload = ArkJS(event.env).getDynamic(event.payload);
+      emitter->emitDynamic("command", payload);
+    }
   }
 };
 
@@ -988,8 +1030,8 @@ class OriginalPassthroughComponentInstanceFactoryDelegate final : public rnoh::C
   rnoh::ComponentInstance::Shared create(rnoh::ComponentInstance::Context ctx) override {
     // Only pure passthrough container views use C++ ViewComponentInstance.
     // ArkTS-rendered native views (SymbolModule, ExpoBlurView, ExpoGlassView,
-    // MenuView, T3TerminalSurface, ExpoCamera, T3ComposerEditor) intentionally
-    // return nullptr so RNOH C-API dispatches them to ArkTS custom builders.
+    // MenuView, T3TerminalSurface, ExpoCamera, T3ComposerEditor, T3KeyboardCommands)
+    // intentionally return nullptr so RNOH C-API dispatches them to ArkTS custom builders.
     if (ctx.componentName == kT3KeyboardCommandsName ||
         ctx.componentName == kRNCSafeAreaViewName ||
         ctx.componentName == kPresentationSourceName ||
@@ -1074,7 +1116,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
 
   rnoh::ComponentJSIBinderByString createComponentJSIBinderByName() override {
     return {
-        {kT3KeyboardCommandsName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
+        {kT3KeyboardCommandsName, std::make_shared<T3KeyboardCommandsJSIBinder>()},
         {kRNSScreenContentWrapperName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
         {kRNSScrollViewMarkerName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
         {kRNCSafeAreaViewName, std::make_shared<rnoh::ViewComponentJSIBinder>()},
@@ -1105,7 +1147,7 @@ class OriginalPassthroughViewsCppPackage final : public rnoh::Package {
   }
 
   rnoh::EventEmitRequestHandlers createEventEmitRequestHandlers() override {
-    return {std::make_shared<T3ComposerEditorEvents>(), std::make_shared<MenuViewEvents>(), std::make_shared<T3SurfaceEvents>(), std::make_shared<LayoutMetricsAndSearchBarEvents>()};
+    return {std::make_shared<T3ComposerEditorEvents>(), std::make_shared<MenuViewEvents>(), std::make_shared<T3SurfaceEvents>(), std::make_shared<LayoutMetricsAndSearchBarEvents>(), std::make_shared<T3KeyboardCommandsEvents>()};
   }
 };
 }  // namespace

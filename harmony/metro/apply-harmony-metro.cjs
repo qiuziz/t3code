@@ -44,6 +44,7 @@ const PACKAGE_SHIMS = new Map([
   ["react-native-pdf-jsi", path.join(shimsDir, "nitroModules.js")],
   ["react-native-webview", path.join(shimsDir, "webView.js")],
   ["expo-widgets", path.join(shimsDir, "expoWidgets.js")],
+  ["expo-image", path.join(shimsDir, "expoImage.js")],
   ["expo-constants", path.join(shimsDir, "expoConstants.js")],
   ["effect/Cause", path.join(shimsDir, "effectCause.js")],
   ["@legendapp/list", path.join(shimsDir, "legendList.js")],
@@ -65,6 +66,10 @@ const MOBILE_SRC_SHIMS = new Map([
     path.join(shimsDir, "settingsSection.js"),
   ],
   [path.join(mobileRoot, "src/components/ui/AppSymbol.tsx"), path.join(shimsDir, "appSymbol.js")],
+  [
+    path.join(mobileRoot, "src/components/ProviderIcon.tsx"),
+    path.join(shimsDir, "providerIcon.js"),
+  ],
 ]);
 
 function stripExt(p) {

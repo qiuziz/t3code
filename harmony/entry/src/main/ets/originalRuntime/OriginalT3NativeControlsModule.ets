@@ -5,6 +5,7 @@ import { common, Want, wantConstant } from "@kit.AbilityKit";
 import { fileIo as fs, fileUri, picker } from "@kit.CoreFileKit";
 import { filePreview } from "@kit.PreviewKit";
 import { systemShare } from "@kit.ShareKit";
+import { photoAccessHelper } from "@kit.MediaLibraryKit";
 import { uniformTypeDescriptor as utd } from "@kit.ArkData";
 import { i18n } from "@kit.LocalizationKit";
 import { UITurboModule, UITurboModuleContext } from "@rnoh/react-native-openharmony";
@@ -299,6 +300,55 @@ class OriginalT3NativeControlsModule extends UITurboModule {
     }
   }
 
+  // Save an image/video into the Harmony media library without a permanent WRITE_IMAGEVIDEO grant:
+  // showAssetsCreationDialog (API 12+) prompts the user and returns app-writable media URIs.
+  // Returns false on unsupported systems, user cancel/deny, or any framework error so callers can fall back.
+  private async saveViaMediaLibrary(srcPath: string, mimeType: string, fileName: string): Promise<boolean> {
+    const context = this.ctx.uiAbilityContext as common.UIAbilityContext | undefined;
+    if (!context) return false;
+    const mime = (mimeType ?? "").toLowerCase();
+    const ext = inferExtension(srcPath, mimeType ?? "");
+    if (!ext || ext === "bin") return false;
+    const isVideo = mime.startsWith("video/") ||
+      ext === "mp4" || ext === "mov" || ext === "webm" || ext === "mkv" || ext === "3gp" || ext === "m4v";
+    const isImage = mime.startsWith("image/") ||
+      ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "gif" || ext === "webp" ||
+      ext === "heic" || ext === "heif" || ext === "bmp";
+    if (!isVideo && !isImage) return false;
+    try {
+      const helper = photoAccessHelper.getPhotoAccessHelper(context);
+      const dot = fileName.lastIndexOf(".");
+      let title = dot > 0 ? fileName.slice(0, dot) : fileName;
+      title = title.replace(/[\\/:*?"'`<>|{}\[\].]/g, "_").trim();
+      if (title.length === 0) {
+        title = isVideo ? "t3code-video" : "t3code-image";
+      } else if (title.length > 120) {
+        title = title.slice(0, 120);
+      }
+      const config: photoAccessHelper.PhotoCreationConfig = {
+        title: title,
+        fileNameExtension: ext,
+        photoType: isVideo ? photoAccessHelper.PhotoType.VIDEO : photoAccessHelper.PhotoType.IMAGE,
+      };
+      const srcUri = this.toSandboxUri(srcPath);
+      const destUris: Array<string> = await helper.showAssetsCreationDialog([srcUri], [config]);
+      if (!destUris || destUris.length === 0) return false;
+      const destUri = destUris[0];
+      if (!destUri) return false;
+      const srcFile = fs.openSync(srcPath, fs.OpenMode.READ_ONLY);
+      const destFile = fs.openSync(destUri, fs.OpenMode.READ_WRITE);
+      try {
+        fs.copyFileSync(srcFile.fd, destFile.fd);
+      } finally {
+        fs.closeSync(srcFile);
+        fs.closeSync(destFile);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   public async shareFileFromSource(uri: string, title: string, _sourceIdentifier: string): Promise<void> {
     const localPath = stripFileScheme(uri);
     if (!localPath) return;
@@ -352,7 +402,23 @@ class OriginalT3NativeControlsModule extends UITurboModule {
   }
 
   public async saveToMediaLibrary(uri: string, mimeType: string, name: string): Promise<void> {
-    await this.saveImageToLibrary(uri, mimeType, name);
+    const localPath = stripFileScheme(uri);
+    if (!localPath) return;
+    const ext = inferExtension(localPath, mimeType ?? "");
+    const baseName = (name && name.trim().length > 0) ? name.trim() : `t3code-media.${ext}`;
+    const fileName = baseName.includes(".") ? baseName : `${baseName}.${ext}`;
+    let saved = false;
+    try {
+      saved = await this.saveViaMediaLibrary(localPath, mimeType ?? "", fileName);
+    } catch (_) {
+      saved = false;
+    }
+    if (saved) return;
+    try {
+      await this.saveViaPicker(localPath, fileName);
+    } catch (_) {
+      await this.shareFileFromSource(uri, fileName, "");
+    }
   }
 
   public async hasInstalledWidget(_kind: string): Promise<boolean> {

@@ -931,7 +931,7 @@ export struct OriginalSvgView {
     }
 
     const rootColor = resolveColorProp(raw["color"] !== undefined ? raw["color"] : raw["tintColor"], "#000000");
-    const rootStyle: InheritedSvgStyle = {
+    const baseRootStyle: InheritedSvgStyle = {
       color: rootColor,
       fill: "#000000",
       stroke: "none",
@@ -943,6 +943,7 @@ export struct OriginalSvgView {
       lineCap: "butt",
       lineJoin: "miter",
     };
+    const rootStyle: InheritedSvgStyle = this.deriveStyle(raw, baseRootStyle);
 
     const scale = Math.min(drawW / vbW, drawH / vbH);
     const offsetX = (drawW - vbW * scale) / 2;

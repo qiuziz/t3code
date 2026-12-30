@@ -78,6 +78,168 @@ interface DiffToken {
   italic: boolean;
 }
 
+interface CommentInlineSpan {
+  content: string;
+  bold: boolean;
+  italic: boolean;
+  accent: boolean;
+  underline: boolean;
+}
+
+function decodeNumericHtmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-fA-F]+);/g, (match: string, hex: string): string => {
+      const code = Number.parseInt(hex, 16);
+      if (!Number.isFinite(code) || code < 0 || code > 0x10FFFF) return match;
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return match;
+      }
+    })
+    .replace(/&#(\d+);/g, (match: string, dec: string): string => {
+      const code = Number.parseInt(dec, 10);
+      if (!Number.isFinite(code) || code < 0 || code > 0x10FFFF) return match;
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return match;
+      }
+    });
+}
+
+function isWordChar(ch: string): boolean {
+  if (!ch) return false;
+  const c = ch.charCodeAt(0);
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+function pushPlainCommentSpan(spans: CommentInlineSpan[], text: string): void {
+  if (!text) return;
+  if (spans.length > 0) {
+    const prev = spans[spans.length - 1];
+    if (!prev.bold && !prev.italic && !prev.accent && !prev.underline) {
+      prev.content += text;
+      return;
+    }
+  }
+  spans.push({ content: text, bold: false, italic: false, accent: false, underline: false });
+}
+
+function parseCommentInlineSpans(raw: string): CommentInlineSpan[] {
+  if (!raw) return [];
+  // Strip HTML comments (e.g. <!-- coderabbit-ai-generated:v1 -->) and HTML tags (<picture>, <img>, etc.)
+  const stripped = raw
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/?(?:p|div|li|tr|h[1-6]|summary|details|blockquote)[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&#39;/g, "'");
+  const cleaned = decodeNumericHtmlEntities(stripped)
+    .replace(/&amp;/gi, "&")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const spans: CommentInlineSpan[] = [];
+  let i = 0;
+  const len = cleaned.length;
+  while (i < len) {
+    const ch = cleaned.charAt(i);
+    if (cleaned.startsWith("**", i)) {
+      const close = cleaned.indexOf("**", i + 2);
+      if (close > i + 2) {
+        spans.push({ content: cleaned.slice(i + 2, close), bold: true, italic: false, accent: false, underline: false });
+        i = close + 2;
+        continue;
+      }
+    }
+    if (ch === "`") {
+      const close = cleaned.indexOf("`", i + 1);
+      if (close > i + 1) {
+        spans.push({ content: cleaned.slice(i + 1, close), bold: false, italic: false, accent: true, underline: false });
+        i = close + 1;
+        continue;
+      }
+    }
+    if (ch === "[") {
+      const closeBracket = cleaned.indexOf("]", i + 1);
+      if (closeBracket > i + 1 && cleaned.charAt(closeBracket + 1) === "(") {
+        const closeParen = cleaned.indexOf(")", closeBracket + 2);
+        if (closeParen > closeBracket + 2) {
+          const label = cleaned.slice(i + 1, closeBracket);
+          const url = cleaned.slice(closeBracket + 2, closeParen).trim();
+          if (url.length > 0 && label.indexOf("\n") === -1 && url.indexOf("\n") === -1) {
+            spans.push({ content: label, bold: false, italic: false, accent: true, underline: true });
+            i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+    }
+    if (ch === "*" && cleaned.charAt(i + 1) !== "*" && cleaned.charAt(i + 1) !== " " && cleaned.charAt(i + 1) !== "\n") {
+      const close = cleaned.indexOf("*", i + 1);
+      if (close > i + 1 && cleaned.charAt(close - 1) !== " ") {
+        const body = cleaned.slice(i + 1, close);
+        if (body.indexOf("\n") === -1) {
+          spans.push({ content: body, bold: false, italic: true, accent: false, underline: false });
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+    if (
+      ch === "_" &&
+      cleaned.charAt(i + 1) !== "_" &&
+      cleaned.charAt(i + 1) !== " " &&
+      cleaned.charAt(i + 1) !== "\n" &&
+      (i === 0 || !isWordChar(cleaned.charAt(i - 1)))
+    ) {
+      let searchFrom = i + 1;
+      let close = -1;
+      while (searchFrom < len) {
+        const candidate = cleaned.indexOf("_", searchFrom);
+        if (candidate === -1) break;
+        const body = cleaned.slice(i + 1, candidate);
+        if (body.indexOf("\n") !== -1) break;
+        if (
+          candidate > i + 1 &&
+          cleaned.charAt(candidate - 1) !== " " &&
+          (candidate + 1 >= len || !isWordChar(cleaned.charAt(candidate + 1)))
+        ) {
+          close = candidate;
+          break;
+        }
+        searchFrom = candidate + 1;
+      }
+      if (close > i + 1) {
+        spans.push({ content: cleaned.slice(i + 1, close), bold: false, italic: true, accent: false, underline: false });
+        i = close + 1;
+        continue;
+      }
+    }
+
+    let next = len;
+    const nextBold = cleaned.indexOf("**", i + 1);
+    const nextCode = cleaned.indexOf("`", i + 1);
+    const nextLink = cleaned.indexOf("[", i + 1);
+    const nextStar = cleaned.indexOf("*", i + 1);
+    const nextUnder = cleaned.indexOf("_", i + 1);
+    if (nextBold !== -1 && nextBold < next) next = nextBold;
+    if (nextCode !== -1 && nextCode < next) next = nextCode;
+    if (nextLink !== -1 && nextLink < next) next = nextLink;
+    if (nextStar !== -1 && nextStar < next) next = nextStar;
+    if (nextUnder !== -1 && nextUnder < next) next = nextUnder;
+    pushPlainCommentSpan(spans, cleaned.slice(i, next));
+    i = next;
+  }
+  return spans;
+}
+
 interface DiffRow {
   kind: string;
   id: string;
@@ -300,6 +462,8 @@ export struct OriginalReviewDiffView {
   @State private scrollEnabled: boolean = true;
 
   private tokensByRowId: Map<string, DiffToken[]> = new Map<string, DiffToken[]>();
+  private tokenRevByRowId: Map<string, number> = new Map<string, number>();
+  private commentSpanCache: Map<string, CommentInlineSpan[]> = new Map<string, CommentInlineSpan[]>();
   private tokensResetKey: string = "";
   private contentResetKey: string = "";
   private initialFileId: string = "";
@@ -365,6 +529,8 @@ export struct OriginalReviewDiffView {
     this.contentResetKey = nextKey;
     this.rows = [];
     this.tokensByRowId.clear();
+    this.tokenRevByRowId.clear();
+    this.commentSpanCache.clear();
     this.tokensVersion += 1;
     this.lastVisibleFileId = "";
     this.pendingScrollFileId = this.initialFileId;
@@ -482,6 +648,7 @@ export struct OriginalReviewDiffView {
           const list = parseTokenList(mapObj[rowId]);
           if (list.length > 0) {
             this.tokensByRowId.set(rowId, list);
+            this.tokenRevByRowId.set(rowId, (this.tokenRevByRowId.get(rowId) ?? 0) + 1);
             changed = true;
           }
         }
@@ -598,8 +765,21 @@ export struct OriginalReviewDiffView {
     .backgroundColor(this.theme.hunkBackground)
   }
 
+  private hasRowTokens(rowId: string, _version: number): boolean {
+    const list = this.tokensByRowId.get(rowId);
+    return list !== undefined && list.length > 0;
+  }
+
+  private getRowTokens(rowId: string, _version: number): DiffToken[] {
+    return this.tokensByRowId.get(rowId) ?? [];
+  }
+
+  private getRowTokenRev(rowId: string): number {
+    return this.tokenRevByRowId.get(rowId) ?? 0;
+  }
+
   @Builder
-  private buildCodeLineRow(row: DiffRow, tokens: DiffToken[] | undefined) {
+  private buildCodeLineRow(row: DiffRow) {
     Row({ space: 0 }) {
       Text(row.oldLineNumber)
         .width(34)
@@ -621,14 +801,14 @@ export struct OriginalReviewDiffView {
         .fontFamily("monospace")
         .fontColor(row.change === "add" ? this.theme.addText : row.change === "delete" ? this.theme.deleteText : this.theme.mutedText)
       Scroll() {
-        if (tokens && tokens.length > 0) {
+        if (this.hasRowTokens(row.id, this.tokensVersion)) {
           Text() {
-            ForEach(tokens, (tok: DiffToken, idx: number) => {
+            ForEach(this.getRowTokens(row.id, this.tokensVersion), (tok: DiffToken, idx: number) => {
               Span(tok.content)
                 .fontColor(tok.color || this.theme.text)
                 .fontWeight(tok.bold ? FontWeight.Bold : FontWeight.Normal)
                 .fontStyle(tok.italic ? FontStyle.Italic : FontStyle.Normal)
-            }, (_tok: DiffToken, idx: number) => `${row.id}-${this.tokensVersion}-${idx}`)
+            }, (_tok: DiffToken, idx: number) => `${row.id}-r${this.getRowTokenRev(row.id)}-${idx}`)
           }
           .fontSize(12)
           .fontFamily("monospace")
@@ -685,51 +865,16 @@ export struct OriginalReviewDiffView {
     })
   }
 
-  private parseCommentInlineSpans(raw: string): DiffToken[] {
+  private getCommentInlineSpans(raw: string): CommentInlineSpan[] {
     if (!raw) return [];
-    // Strip HTML comments (e.g. <!-- coderabbit-ai-generated:v1 -->) and HTML tags (<picture>, <img>, etc.)
-    const cleaned = raw
-      .replace(/<!--[\s\S]*?-->/g, '')
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/?(?:p|div|li|tr|h[1-6]|summary|details|blockquote)[^>]*>/gi, '\n')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
-
-    const spans: DiffToken[] = [];
-    let i = 0;
-    const len = cleaned.length;
-    while (i < len) {
-      if (cleaned.startsWith('**', i)) {
-        const close = cleaned.indexOf('**', i + 2);
-        if (close > i + 2) {
-          spans.push({ content: cleaned.slice(i + 2, close), color: this.theme.text, bold: true, italic: false });
-          i = close + 2;
-          continue;
-        }
-      }
-      if (cleaned.charAt(i) === '`') {
-        const close = cleaned.indexOf('`', i + 1);
-        if (close > i + 1) {
-          spans.push({ content: cleaned.slice(i + 1, close), color: this.theme.hunkText, bold: false, italic: false });
-          i = close + 1;
-          continue;
-        }
-      }
-      let next = len;
-      const nextBold = cleaned.indexOf('**', i + 1);
-      const nextCode = cleaned.indexOf('`', i + 1);
-      if (nextBold !== -1 && nextBold < next) next = nextBold;
-      if (nextCode !== -1 && nextCode < next) next = nextCode;
-      spans.push({ content: cleaned.slice(i, next), color: this.theme.text, bold: false, italic: false });
-      i = next;
+    const cached = this.commentSpanCache.get(raw);
+    if (cached !== undefined) return cached;
+    if (this.commentSpanCache.size >= 256) {
+      this.commentSpanCache.clear();
     }
-    return spans;
+    const parsed = parseCommentInlineSpans(raw);
+    this.commentSpanCache.set(raw, parsed);
+    return parsed;
   }
 
   @Builder
@@ -753,16 +898,19 @@ export struct OriginalReviewDiffView {
       }
       if (!this.collapsedCommentIds.has(row.id) && row.commentText) {
         Text() {
-          ForEach(this.parseCommentInlineSpans(row.commentText), (sp: DiffToken, idx: number) => {
+          ForEach(this.getCommentInlineSpans(row.commentText), (sp: CommentInlineSpan, idx: number) => {
             Span(sp.content)
-              .fontColor(sp.color || this.theme.text)
+              .fontColor(sp.accent ? this.theme.hunkText : this.theme.text)
               .fontWeight(sp.bold ? FontWeight.Bold : FontWeight.Normal)
               .fontStyle(sp.italic ? FontStyle.Italic : FontStyle.Normal)
-          }, (_sp: DiffToken, idx: number) => `${row.id}-cm-${idx}`)
+              .decoration({
+                type: sp.underline ? TextDecorationType.Underline : TextDecorationType.None,
+                color: this.theme.hunkText,
+              })
+          }, (_sp: CommentInlineSpan, idx: number) => `${row.id}-cm-${idx}`)
         }
         .fontSize(12)
-        .maxLines(8)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width("100%")
       }
     }
     .width("100%")
@@ -790,10 +938,10 @@ export struct OriginalReviewDiffView {
           } else if (row.kind === "comment") {
             this.buildCommentRow(row)
           } else {
-            this.buildCodeLineRow(row, this.tokensByRowId.get(row.id))
+            this.buildCodeLineRow(row)
           }
         }
-      }, (row: DiffRow) => `${row.id}-${this.tokensVersion}`)
+      }, (row: DiffRow) => row.id)
     }
     .width("100%")
     .height("100%")

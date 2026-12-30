@@ -205,6 +205,7 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'terminal': return $r('sys.symbol.code_slash');
     case 'text.alignleft': return $r('sys.symbol.text_alignleft');
     case 'text.bubble': return $r('sys.symbol.ellipsis_message');
+    case 'text.bubble.fill': return $r('sys.symbol.ellipsis_message_fill');
     case 'text.word.spacing': return $r('sys.symbol.textformat');
     case 'textformat': return $r('sys.symbol.textformat');
     case 'textformat.size': return $r('sys.symbol.textformat_size_square');

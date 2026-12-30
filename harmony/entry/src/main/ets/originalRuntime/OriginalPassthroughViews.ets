@@ -13,8 +13,9 @@ import {
   RNViewBase,
   Tag,
 } from '@rnoh/react-native-openharmony';
-import { window } from '@kit.ArkUI';
-import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { display, window } from '@kit.ArkUI';
+import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { KeyCode } from '@kit.InputKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
@@ -42,12 +43,21 @@ const T3_SEGMENTED_CONTROL_NAME: string = 'ViewManagerAdapter_T3NativeControls_S
 const T3_PRESENTATION_SOURCE_NAME: string = 'ViewManagerAdapter_T3NativeControls_PresentationSource';
 const HARMONY_WEB_VIEW_NAME: string = 'HarmonyWebView';
 const FROSTED_CUTOUT_NAME: string = 'ViewManagerAdapter_T3NativeControls_FrostedCutout';
+const T3_KEYBOARD_COMMANDS_NAME: string = 'ViewManagerAdapter_T3KeyboardCommands';
 
 interface LayoutSafeAreaPayload {
   top: number;
   bottom: number;
   left: number;
   right: number;
+}
+
+interface LayoutReservedRegion {
+  kind: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 interface LayoutMetricsPayload {
@@ -57,7 +67,7 @@ interface LayoutMetricsPayload {
   horizontalSizeClass: string;
   verticalBarEdge: string;
   safeArea: LayoutSafeAreaPayload;
-  reservedRegions: Object[];
+  reservedRegions: LayoutReservedRegion[];
 }
 
 interface BarcodeScannedPayload {
@@ -270,6 +280,8 @@ interface ComposerRawProps {
 interface ComposerControlledDoc {
   value?: string;
   eventCount?: number;
+  mostRecentEventCount?: number;
+  resetGeneration?: number;
 }
 
 interface ComposerPasteImagesPayload {
@@ -289,6 +301,7 @@ interface ComposerSelectionPayload {
 
 interface ComposerChangePayload {
   eventCount: number;
+  resetGeneration: number;
   value: string;
   selection: ComposerSelectionPayload;
 }
@@ -307,6 +320,10 @@ interface ComposerPastePayload {
 }
 interface TerminalPastePayload {
   text: string;
+}
+
+interface KeyboardCommandPayload {
+  command: string;
 }
 
 @Component
@@ -335,6 +352,7 @@ struct OriginalComposerEditorView {
   @State private maxChars: number = 100000;
   @State private enterBehavior: string = 'newline';
   private eventCount: number = 0;
+  private resetGeneration: number = 0;
   private pasteEventCount: number = 0;
   private selectionStart: number = 0;
   private selectionEnd: number = 0;
@@ -540,8 +558,15 @@ struct OriginalComposerEditorView {
     if (typeof raw.controlledDocumentJson === 'string' && raw.controlledDocumentJson.length > 0) {
       try {
         const doc: ComposerControlledDoc = JSON.parse(raw.controlledDocumentJson) as ComposerControlledDoc;
-        const incomingCount: number = typeof doc.eventCount === 'number' ? doc.eventCount : 0;
-        if (typeof doc.value === 'string' && incomingCount >= this.eventCount && doc.value !== this.textValue) {
+        const incomingGen: number = typeof doc.resetGeneration === 'number' ? doc.resetGeneration : this.resetGeneration;
+        const genAdvanced: boolean = incomingGen > this.resetGeneration;
+        if (genAdvanced) {
+          this.resetGeneration = incomingGen;
+        }
+        const incomingCount: number = typeof doc.mostRecentEventCount === 'number'
+          ? doc.mostRecentEventCount
+          : (typeof doc.eventCount === 'number' ? doc.eventCount : 0);
+        if (typeof doc.value === 'string' && (genAdvanced || incomingCount >= this.eventCount) && doc.value !== this.textValue) {
           this.syncingFromProps = true;
           this.textValue = doc.value;
           this.selectionStart = doc.value.length;
@@ -635,6 +660,7 @@ struct OriginalComposerEditorView {
           this.publishLiveState();
           const payload: ComposerChangePayload = {
             eventCount: this.eventCount,
+            resetGeneration: this.resetGeneration,
             value: value,
             selection: { start: this.selectionStart, end: this.selectionEnd },
           };
@@ -947,8 +973,10 @@ struct OriginalMenuView {
 interface TerminalAnsiSpan {
   text: string;
   color: string;
+  backgroundColor: string;
   bold: boolean;
   italic: boolean;
+  underline: boolean;
 }
 
 const ANSI_16_COLORS: string[] = [
@@ -971,7 +999,12 @@ function ansi256ToHex(idx: number): string {
   return `#${gray}${gray}${gray}`;
 }
 
-function parseAnsiTerminalSpans(raw: string, defaultFg: string): TerminalAnsiSpan[] {
+function ansiComponentToHex(value: number): string {
+  const clamped = Number.isFinite(value) ? Math.max(0, Math.min(255, Math.floor(value))) : 0;
+  return clamped.toString(16).padStart(2, '0');
+}
+
+function parseAnsiTerminalSpans(raw: string, defaultFg: string, defaultBg: string): TerminalAnsiSpan[] {
   if (!raw) return [];
   // Strip OSC sequences and non-SGR CSI sequences while preserving SGR (\x1b[...m)
   const cleaned = raw
@@ -981,13 +1014,24 @@ function parseAnsiTerminalSpans(raw: string, defaultFg: string): TerminalAnsiSpa
     .replace(/\r/g, '');
   const out: TerminalAnsiSpan[] = [];
   let fg = defaultFg;
+  let bg = '';
   let bold = false;
   let italic = false;
+  let underline = false;
+  let inverse = false;
   let i = 0;
   let segStart = 0;
   const pushSeg = (end: number): void => {
     if (end > segStart) {
-      out.push({ text: cleaned.slice(segStart, end), color: fg, bold, italic });
+      const inverseFg = bg.length > 0 ? bg : defaultBg;
+      out.push({
+        text: cleaned.slice(segStart, end),
+        color: inverse ? inverseFg : fg,
+        backgroundColor: inverse ? fg : bg,
+        bold,
+        italic,
+        underline,
+      });
     }
   };
   while (i < cleaned.length) {
@@ -1002,32 +1046,52 @@ function parseAnsiTerminalSpans(raw: string, defaultFg: string): TerminalAnsiSpa
           const code = Number.isFinite(parts[p]) ? parts[p] : 0;
           if (code === 0) {
             fg = defaultFg;
+            bg = '';
             bold = false;
             italic = false;
+            underline = false;
+            inverse = false;
           } else if (code === 1) {
             bold = true;
           } else if (code === 2) {
             fg = '#9CA3AF';
           } else if (code === 3) {
             italic = true;
+          } else if (code === 4) {
+            underline = true;
+          } else if (code === 7) {
+            inverse = true;
           } else if (code === 22) {
             bold = false;
           } else if (code === 23) {
             italic = false;
+          } else if (code === 24) {
+            underline = false;
+          } else if (code === 27) {
+            inverse = false;
           } else if (code === 39) {
             fg = defaultFg;
+          } else if (code === 49) {
+            bg = '';
           } else if (code >= 30 && code <= 37) {
             fg = ANSI_16_COLORS[code - 30];
+          } else if (code >= 40 && code <= 47) {
+            bg = ANSI_16_COLORS[code - 40];
           } else if (code >= 90 && code <= 97) {
             fg = ANSI_16_COLORS[8 + (code - 90)];
+          } else if (code >= 100 && code <= 107) {
+            bg = ANSI_16_COLORS[8 + (code - 100)];
           } else if (code === 38 && p + 2 < parts.length && parts[p + 1] === 5) {
             fg = ansi256ToHex(parts[p + 2]);
             p += 2;
           } else if (code === 38 && p + 4 < parts.length && parts[p + 1] === 2) {
-            const r = Math.max(0, Math.min(255, parts[p + 2])).toString(16).padStart(2, '0');
-            const g = Math.max(0, Math.min(255, parts[p + 3])).toString(16).padStart(2, '0');
-            const b = Math.max(0, Math.min(255, parts[p + 4])).toString(16).padStart(2, '0');
-            fg = `#${r}${g}${b}`;
+            fg = `#${ansiComponentToHex(parts[p + 2])}${ansiComponentToHex(parts[p + 3])}${ansiComponentToHex(parts[p + 4])}`;
+            p += 4;
+          } else if (code === 48 && p + 2 < parts.length && parts[p + 1] === 5) {
+            bg = ansi256ToHex(parts[p + 2]);
+            p += 2;
+          } else if (code === 48 && p + 4 < parts.length && parts[p + 1] === 2) {
+            bg = `#${ansiComponentToHex(parts[p + 2])}${ansiComponentToHex(parts[p + 3])}${ansiComponentToHex(parts[p + 4])}`;
             p += 4;
           }
           p += 1;
@@ -1055,7 +1119,7 @@ struct OriginalTerminalSurfaceView {
     const capped = nextRaw.length > 200000 ? nextRaw.slice(nextRaw.length - 200000) : nextRaw;
     this.rawBuffer = capped;
     this.bufferText = stripAnsiEscapeCodes(capped);
-    this.renderedSpans = parseAnsiTerminalSpans(capped, this.fgColor);
+    this.renderedSpans = parseAnsiTerminalSpans(capped, this.fgColor, this.bgColor);
   }
   @State private fontSizeVp: number = 12;
   @State private bgColor: string = '#111318';
@@ -1090,6 +1154,20 @@ struct OriginalTerminalSurfaceView {
 
   private applyDescriptor(desc: Descriptor): void {
     const raw = (desc.rawProps ?? {}) as TerminalSurfaceRawProps;
+    if (typeof raw.fontSize === 'number' && raw.fontSize > 6 && raw.fontSize < 36) {
+      this.fontSizeVp = raw.fontSize;
+    }
+    const prevFg = this.fgColor;
+    const prevBg = this.bgColor;
+    if (typeof raw.backgroundColor === 'string' && raw.backgroundColor.length > 0) {
+      this.bgColor = raw.backgroundColor;
+    }
+    if (typeof raw.foregroundColor === 'string' && raw.foregroundColor.length > 0) {
+      this.fgColor = raw.foregroundColor;
+    }
+    if ((prevFg !== this.fgColor || prevBg !== this.bgColor) && this.rawBuffer.length > 0) {
+      this.renderedSpans = parseAnsiTerminalSpans(this.rawBuffer, this.fgColor, this.bgColor);
+    }
     const nextKey = typeof raw.terminalKey === 'string' ? raw.terminalKey : '';
     if (nextKey !== this.terminalKey) {
       this.terminalKey = nextKey;
@@ -1098,15 +1176,6 @@ struct OriginalTerminalSurfaceView {
     } else if (typeof raw.initialBuffer === 'string' && raw.initialBuffer.length > 0 && this.rawBuffer.length === 0) {
       this.updateTerminalBuffer(raw.initialBuffer);
       this.scrollOutputToEnd();
-    }
-    if (typeof raw.fontSize === 'number' && raw.fontSize > 6 && raw.fontSize < 36) {
-      this.fontSizeVp = raw.fontSize;
-    }
-    if (typeof raw.backgroundColor === 'string' && raw.backgroundColor.length > 0) {
-      this.bgColor = raw.backgroundColor;
-    }
-    if (typeof raw.foregroundColor === 'string' && raw.foregroundColor.length > 0) {
-      this.fgColor = raw.foregroundColor;
     }
     this.isReadOnly = raw.readOnly === true;
     if (typeof raw.focusRequest === 'number' && raw.focusRequest > this.lastFocusRequest) {
@@ -1173,6 +1242,13 @@ struct OriginalTerminalSurfaceView {
                 .fontColor(span.color)
                 .fontWeight(span.bold ? FontWeight.Bold : FontWeight.Normal)
                 .fontStyle(span.italic ? FontStyle.Italic : FontStyle.Normal)
+                .decoration({
+                  type: span.underline ? TextDecorationType.Underline : TextDecorationType.None,
+                  color: span.color,
+                })
+                .textBackgroundStyle({
+                  color: span.backgroundColor.length > 0 ? span.backgroundColor : Color.Transparent,
+                })
             }, (_span: TerminalAnsiSpan, idx: number) => `term-${idx}`)
           }
             .width('100%')
@@ -1198,8 +1274,11 @@ struct OriginalTerminalSurfaceView {
             .onChange((val: string) => {
               this.pendingInput = val;
             })
-            .onPaste((val: string) => {
+            .onPaste((val: string, event: PasteEvent) => {
               if (val && val.length > 0) {
+                if (event && event.preventDefault) {
+                  event.preventDefault();
+                }
                 const payload: TerminalPastePayload = { text: val };
                 this.ctx.rnInstance.emitComponentEvent(this.tag, 'topPaste', payload);
               }
@@ -1450,9 +1529,86 @@ struct OriginalLayoutMetricsView {
   private safeRightVp: number = 0;
   private boundWin: window.Window | undefined = undefined;
   private avoidAreaCallback?: () => void = undefined;
+  private sizeChangeCallback?: (size: window.Size) => void = undefined;
+  private foldStatusCallback?: (status: display.FoldStatus) => void = undefined;
+  private foldStatus: display.FoldStatus = display.FoldStatus.FOLD_STATUS_UNKNOWN;
+  private foldReservedRegions: LayoutReservedRegion[] = [];
+  private hasFoldMetrics: boolean = false;
 
   aboutToAppear(): void {
+    this.registerFoldStatusListener();
     void this.bindSafeArea();
+  }
+
+  private registerFoldStatusListener(): void {
+    try {
+      if (!display.isFoldable()) {
+        return;
+      }
+      const callback = (_status: display.FoldStatus): void => {
+        this.reemitCurrentMetrics();
+      };
+      this.foldStatusCallback = callback;
+      display.on('foldStatusChange', callback);
+    } catch (_e) {
+      this.foldStatusCallback = undefined;
+    }
+  }
+
+  private reemitCurrentMetrics(): void {
+    if (this.pendingW > 0 && this.pendingH > 0) {
+      this.flushArea(this.pendingW, this.pendingH);
+    } else if (this.ownedPageWidthVp > 0 && this.ownedPageHeightVp > 0) {
+      this.flushArea(this.ownedPageWidthVp, this.ownedPageHeightVp);
+    }
+  }
+
+  private queryFoldMetrics(): boolean {
+    try {
+      if (!display.isFoldable()) {
+        this.hasFoldMetrics = false;
+        this.foldStatus = display.FoldStatus.FOLD_STATUS_UNKNOWN;
+        this.foldReservedRegions = [];
+        return false;
+      }
+      const status: display.FoldStatus = display.getFoldStatus();
+      const creaseRegion = display.getCurrentFoldCreaseRegion();
+      const regions: LayoutReservedRegion[] = [];
+      if (creaseRegion && Array.isArray(creaseRegion.creaseRects)) {
+        for (let i = 0; i < creaseRegion.creaseRects.length; i++) {
+          const rect = creaseRegion.creaseRects[i];
+          if (!rect) {
+            continue;
+          }
+          const x = px2vp(rect.left);
+          const y = px2vp(rect.top);
+          const width = px2vp(rect.width);
+          const height = px2vp(rect.height);
+          if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+            continue;
+          }
+          if (width <= 0 || height <= 0) {
+            continue;
+          }
+          regions.push({
+            kind: 'division',
+            x: Math.round(x * 100) / 100,
+            y: Math.round(y * 100) / 100,
+            width: Math.round(width * 100) / 100,
+            height: Math.round(height * 100) / 100,
+          });
+        }
+      }
+      this.hasFoldMetrics = true;
+      this.foldStatus = status;
+      this.foldReservedRegions = regions;
+      return true;
+    } catch (_e) {
+      this.hasFoldMetrics = false;
+      this.foldStatus = display.FoldStatus.FOLD_STATUS_UNKNOWN;
+      this.foldReservedRegions = [];
+      return false;
+    }
   }
 
   private applyWindowAvoidAreas(win: window.Window): void {
@@ -1501,18 +1657,42 @@ struct OriginalLayoutMetricsView {
         }
       };
       win.on('avoidAreaChange', this.avoidAreaCallback);
+      this.sizeChangeCallback = (size: window.Size): void => {
+        const wVp = Math.round(px2vp(size.width));
+        const hVp = Math.round(px2vp(size.height));
+        if (Number.isFinite(wVp) && Number.isFinite(hVp) && wVp > 0 && hVp > 0) {
+          this.emitArea(wVp, hVp);
+        }
+      };
+      win.on('windowSizeChange', this.sizeChangeCallback);
     } catch (_e) {
     }
   }
 
   aboutToDisappear(): void {
-    if (this.boundWin && this.avoidAreaCallback) {
-      try {
-        this.boundWin.off('avoidAreaChange', this.avoidAreaCallback);
-      } catch (_e) {
+    if (this.boundWin) {
+      if (this.avoidAreaCallback) {
+        try {
+          this.boundWin.off('avoidAreaChange', this.avoidAreaCallback);
+        } catch (_e) {
+        }
+      }
+      if (this.sizeChangeCallback) {
+        try {
+          this.boundWin.off('windowSizeChange', this.sizeChangeCallback);
+        } catch (_e) {
+        }
       }
       this.boundWin = undefined;
       this.avoidAreaCallback = undefined;
+      this.sizeChangeCallback = undefined;
+    }
+    if (this.foldStatusCallback) {
+      try {
+        display.off('foldStatusChange', this.foldStatusCallback);
+      } catch (_e) {
+      }
+      this.foldStatusCallback = undefined;
     }
     if (this.emitTimer !== -1) {
       clearTimeout(this.emitTimer);
@@ -1529,23 +1709,44 @@ struct OriginalLayoutMetricsView {
     // (OriginalWorkspaceTabs.isExpandedWide: right edge >= 720vp and height >= 500vp) and the
     // expanded split in apps/mobile/src/lib/layout.ts (EXPANDED_LAYOUT_MIN_WIDTH = 720).
     // Short landscape phone windows keep the compact bottom bar, so they are not wide.
-    const isWide = w >= 720 && h >= 500;
-    const key = `${w}x${h}:${isWide ? 1 : 0}:${this.safeTopVp},${this.safeBottomVp},${this.safeLeftVp},${this.safeRightVp}`;
+    // Align split-view regular threshold with apps/mobile/src/lib/layout.ts (600vp) and
+    // OriginalSplitPolicy.ts so unfolded foldables (e.g. 640-719vp) enter dual-column cleanly,
+    // while the right floating rail still follows OriginalWorkspaceTabs.isExpandedWide (>= 720vp).
+    const isRegularSplit = w >= 600 && h >= 500;
+    const isWideRail = w >= 720 && h >= 500;
+    const hasFoldMetrics = this.queryFoldMetrics();
+    let hasHinge = isRegularSplit;
+    let horizontalSizeClass = isRegularSplit ? 'regular' : 'compact';
+    let reservedRegions: LayoutReservedRegion[] = [];
+    if (hasFoldMetrics) {
+      const isUnfolded = this.foldStatus === display.FoldStatus.FOLD_STATUS_EXPANDED ||
+        this.foldStatus === display.FoldStatus.FOLD_STATUS_HALF_FOLDED;
+      hasHinge = true;
+      horizontalSizeClass = isUnfolded ? 'regular' : 'compact';
+      reservedRegions = this.foldReservedRegions;
+    }
+    let regionKey = '';
+    for (let i = 0; i < reservedRegions.length; i++) {
+      const region = reservedRegions[i];
+      regionKey += `${i > 0 ? ';' : ''}${region.x},${region.y},${region.width},${region.height}`;
+    }
+    const foldKey = hasFoldMetrics ? `${this.foldStatus}:${regionKey}` : `fallback:${regionKey}`;
+    const key = `${w}x${h}:${isRegularSplit ? 1 : 0}:${isWideRail ? 1 : 0}:${hasHinge ? 1 : 0}:${horizontalSizeClass}:${foldKey}:${this.safeTopVp},${this.safeBottomVp},${this.safeLeftVp},${this.safeRightVp}`;
     if (key === this.lastKey) return;
     this.lastKey = key;
     const payload: LayoutMetricsPayload = {
       width: w,
       height: h,
-      hasHinge: isWide,
-      horizontalSizeClass: isWide ? 'regular' : 'compact',
-      verticalBarEdge: isWide ? 'right' : 'none',
+      hasHinge: hasHinge,
+      horizontalSizeClass: horizontalSizeClass,
+      verticalBarEdge: isWideRail ? 'right' : 'none',
       safeArea: {
         top: this.safeTopVp,
         bottom: this.safeBottomVp,
         left: this.safeLeftVp,
         right: this.safeRightVp,
       },
-      reservedRegions: [],
+      reservedRegions: reservedRegions,
     };
     this.ctx.rnInstance.emitComponentEvent(this.tag, 'metricsChange', payload);
   }
@@ -1681,6 +1882,267 @@ struct OriginalSegmentedControlView {
 }
 
 @Component
+struct OriginalKeyboardCommandsView {
+  public ctx!: RNComponentContext;
+  public tag: number = 0;
+  private enabledCommands: Set<string> = new Set();
+  private unsub?: () => void;
+  private jumpModifierReported: boolean = false;
+  private shouldDefaultFocus: boolean = false;
+
+  aboutToAppear(): void {
+    this.syncFromDescriptor();
+    // Only the root workspace wrapper (which always enables newTask) takes initial focus so
+    // shortcuts work without a focused input. The command palette wrapper must not steal focus
+    // from its auto-focused search field.
+    this.shouldDefaultFocus = this.enabledCommands.has('newTask');
+    this.unsub = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(this.tag, (): void => {
+      this.syncFromDescriptor();
+    });
+  }
+
+  aboutToDisappear(): void {
+    if (this.unsub) {
+      this.unsub();
+      this.unsub = undefined;
+    }
+    this.resetKeyState();
+  }
+
+  private syncFromDescriptor(): void {
+    const desc = this.ctx.descriptorRegistry.getDescriptor<Descriptor>(this.tag);
+    const raw: Record<string, Object> = (desc?.rawProps ?? {}) as Record<string, Object>;
+    const next: Set<string> = new Set();
+    const listRaw = raw['enabledCommands'];
+    if (Array.isArray(listRaw)) {
+      for (let i = 0; i < listRaw.length; i++) {
+        if (typeof listRaw[i] === 'string') {
+          next.add(String(listRaw[i]));
+        }
+      }
+    }
+    this.enabledCommands = next;
+    if (!this.enabledCommands.has('thread.jump.1')) {
+      this.releaseJumpModifier();
+    }
+  }
+
+  private modifierPressed(event: KeyEvent, name: string): boolean {
+    try {
+      return event.getModifierKeyState?.([name]) === true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  private isPadDevice(): boolean {
+    try {
+      const deviceType: string = deviceInfo.deviceType;
+      if (deviceType === 'tablet' || deviceType === '2in1') {
+        return true;
+      }
+      if (display.isFoldable()) {
+        return display.getFoldStatus() === display.FoldStatus.FOLD_STATUS_EXPANDED;
+      }
+    } catch (_e) {
+    }
+    return false;
+  }
+
+  private isPrimaryModifierKeyCode(keyCode: number): boolean {
+    return keyCode === KeyCode.KEYCODE_META_LEFT || keyCode === KeyCode.KEYCODE_META_RIGHT ||
+      keyCode === KeyCode.KEYCODE_CTRL_LEFT || keyCode === KeyCode.KEYCODE_CTRL_RIGHT;
+  }
+
+  private isModifierKeyCode(keyCode: number): boolean {
+    return this.isPrimaryModifierKeyCode(keyCode) ||
+      keyCode === KeyCode.KEYCODE_SHIFT_LEFT || keyCode === KeyCode.KEYCODE_SHIFT_RIGHT ||
+      keyCode === KeyCode.KEYCODE_ALT_LEFT || keyCode === KeyCode.KEYCODE_ALT_RIGHT;
+  }
+
+  private digitFromKeyCode(keyCode: number): number {
+    switch (keyCode) {
+      case KeyCode.KEYCODE_1:
+      case KeyCode.KEYCODE_NUMPAD_1:
+        return 1;
+      case KeyCode.KEYCODE_2:
+      case KeyCode.KEYCODE_NUMPAD_2:
+        return 2;
+      case KeyCode.KEYCODE_3:
+      case KeyCode.KEYCODE_NUMPAD_3:
+        return 3;
+      case KeyCode.KEYCODE_4:
+      case KeyCode.KEYCODE_NUMPAD_4:
+        return 4;
+      case KeyCode.KEYCODE_5:
+      case KeyCode.KEYCODE_NUMPAD_5:
+        return 5;
+      case KeyCode.KEYCODE_6:
+      case KeyCode.KEYCODE_NUMPAD_6:
+        return 6;
+      case KeyCode.KEYCODE_7:
+      case KeyCode.KEYCODE_NUMPAD_7:
+        return 7;
+      case KeyCode.KEYCODE_8:
+      case KeyCode.KEYCODE_NUMPAD_8:
+        return 8;
+      case KeyCode.KEYCODE_9:
+      case KeyCode.KEYCODE_NUMPAD_9:
+        return 9;
+      default:
+        return 0;
+    }
+  }
+
+  private commandForKey(keyCode: number, primary: boolean, shift: boolean, alt: boolean): string {
+    if (alt) {
+      return '';
+    }
+    if (primary) {
+      if (shift) {
+        switch (keyCode) {
+          case KeyCode.KEYCODE_F:
+            return 'files';
+          case KeyCode.KEYCODE_T:
+            return 'terminal';
+          case KeyCode.KEYCODE_R:
+            return 'review';
+          case KeyCode.KEYCODE_C:
+            return 'copyThreadReference';
+          case KeyCode.KEYCODE_H:
+            return 'cycleHost';
+          default:
+            return '';
+        }
+      }
+      switch (keyCode) {
+        case KeyCode.KEYCODE_N:
+          return 'newTask';
+        case KeyCode.KEYCODE_F:
+          return 'focusSearch';
+        case KeyCode.KEYCODE_K:
+          return this.isPadDevice() ? 'commandPalette' : 'focusSearch';
+        case KeyCode.KEYCODE_LEFT_BRACKET:
+          return 'back';
+        case KeyCode.KEYCODE_BACKSLASH:
+          return 'toggleSidebar';
+        default:
+          break;
+      }
+      const digit: number = this.digitFromKeyCode(keyCode);
+      if (digit > 0) {
+        return `thread.jump.${digit}`;
+      }
+      return '';
+    }
+    if (shift) {
+      return '';
+    }
+    switch (keyCode) {
+      case KeyCode.KEYCODE_ESCAPE:
+        return 'paletteDismiss';
+      case KeyCode.KEYCODE_DPAD_UP:
+        return 'palettePrevious';
+      case KeyCode.KEYCODE_DPAD_DOWN:
+        return 'paletteNext';
+      default:
+        return '';
+    }
+  }
+
+  private emitCommand(command: string): void {
+    const payload: KeyboardCommandPayload = { command: command };
+    this.ctx.rnInstance.emitComponentEvent(this.tag, 'command', payload);
+  }
+
+  private reportJumpModifier(held: boolean): void {
+    if (held && !this.enabledCommands.has('thread.jump.1')) {
+      return;
+    }
+    if (held === this.jumpModifierReported) {
+      return;
+    }
+    this.jumpModifierReported = held;
+    this.emitCommand(held ? 'threadJumpHold' : 'threadJumpRelease');
+  }
+
+  private releaseJumpModifier(): void {
+    if (!this.jumpModifierReported) {
+      return;
+    }
+    this.jumpModifierReported = false;
+    this.emitCommand('threadJumpRelease');
+  }
+
+  private resetKeyState(): void {
+    this.releaseJumpModifier();
+  }
+
+  private handleKeyDown(event: KeyEvent): boolean {
+    const keyCode: number = event.keyCode;
+    const primary: boolean = event.metaKey !== 0 || this.modifierPressed(event, 'Ctrl');
+    const shift: boolean = this.modifierPressed(event, 'Shift');
+    const alt: boolean = this.modifierPressed(event, 'Alt');
+    if (this.isModifierKeyCode(keyCode)) {
+      if (this.isPrimaryModifierKeyCode(keyCode)) {
+        if (!shift && !alt) {
+          this.reportJumpModifier(true);
+        }
+      } else {
+        this.releaseJumpModifier();
+      }
+      return false;
+    }
+    if (this.digitFromKeyCode(keyCode) === 0) {
+      this.releaseJumpModifier();
+    }
+
+    const command: string = this.commandForKey(keyCode, primary, shift, alt);
+    if (command.length === 0 || !this.enabledCommands.has(command)) {
+      return false;
+    }
+    this.emitCommand(command);
+    return true;
+  }
+
+  private handleKeyUp(event: KeyEvent): void {
+    if (this.isPrimaryModifierKeyCode(event.keyCode)) {
+      this.releaseJumpModifier();
+    }
+  }
+
+  private handleKeyEvent(event: KeyEvent): void {
+    if (event.type === KeyType.Down) {
+      if (this.handleKeyDown(event)) {
+        event.stopPropagation();
+      }
+      return;
+    }
+    this.handleKeyUp(event);
+  }
+
+  build() {
+    RNViewBase({ ctx: this.ctx, tag: this.tag }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        ContentSlot(this.ctx.getContentForTag(this.tag))
+      }
+      .id(`t3-keyboard-commands-${this.tag}`)
+      .width('100%')
+      .height('100%')
+      .focusable(true)
+      .focusOnTouch(true)
+      .defaultFocus(this.shouldDefaultFocus)
+      .onKeyEvent((event: KeyEvent): void => {
+        this.handleKeyEvent(event);
+      })
+      .onBlur((): void => {
+        this.resetKeyState();
+      })
+    }
+  }
+}
+
+@Component
 struct OriginalSearchBarPlaceholderView {
   public ctx!: RNComponentContext;
   public tag: number = 0;
@@ -1730,6 +2192,8 @@ function buildOriginalPassthroughView(ctx: ComponentBuilderContext): void {
     OriginalTunnelWebView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   } else if (ctx.componentName === FROSTED_CUTOUT_NAME) {
     OriginalFrostedCutoutView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
+  } else if (ctx.componentName === T3_KEYBOARD_COMMANDS_NAME) {
+    OriginalKeyboardCommandsView({ ctx: ctx.rnComponentContext, tag: ctx.tag })
   }
 }
 

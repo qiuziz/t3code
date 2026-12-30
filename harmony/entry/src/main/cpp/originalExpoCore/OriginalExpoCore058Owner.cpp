@@ -163,8 +163,8 @@ jsi::Value resolveNativeExpoViewConfig(
   if (moduleName == "T3KeyboardCommands" && (viewName.empty() || viewName == "T3KeyboardCommands")) {
     return makeExpoViewConfig(
         rt,
-        {"accessible", "pointerEvents", "testID"},
-        {});
+        {"enabledCommands", "accessible", "pointerEvents", "testID"},
+        {{"topCommand", "onCommand"}});
   }
   if (moduleName == "T3NativeControls" && viewName == "LayoutMetrics") {
     return makeExpoViewConfig(
