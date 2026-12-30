@@ -14,6 +14,10 @@ import {
   Tag,
 } from '@rnoh/react-native-openharmony';
 import { window } from '@kit.ArkUI';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { fileIo } from '@kit.CoreFileKit';
+import { image } from '@kit.ImageKit';
+import { util } from '@kit.ArkTS';
 import { resolveSfSymbolResource } from './OriginalSymbolMap';
 import {
   clearOriginalComposerLiveState,
@@ -262,6 +266,10 @@ interface ComposerControlledDoc {
   eventCount?: number;
 }
 
+interface ComposerPasteImagesPayload {
+  uris: string[];
+}
+
 interface ComposerTheme {
   text?: string;
   placeholder?: string;
@@ -326,6 +334,121 @@ struct OriginalComposerEditorView {
   private selectionEnd: number = 0;
   private syncingFromProps: boolean = false;
   private controller: TextAreaController = new TextAreaController();
+
+  // NATIVE-04 image paste. iOS T3ComposerEditorView.swift:285-296 sends pasted images as
+  // temporary files and does not insert them as text; :589-609 writes
+  // temporaryDirectory/t3-composer-paste/<uuid>.png and returns url.absoluteString;
+  // :712-714 emits onComposerPasteImages { uris, resetGeneration }.
+  private handleComposerPaste(value: string, event: PasteEvent): void {
+    // preventDefault only works synchronously inside onPaste, so read the pasteboard synchronously.
+    let data: pasteboard.PasteData | undefined = undefined;
+    try {
+      data = pasteboard.getSystemPasteboard().getDataSync();
+    } catch (_err) {
+      data = undefined;
+    }
+    if (data !== undefined && data.hasType(pasteboard.MIMETYPE_PIXELMAP)) {
+      if (event && event.preventDefault) {
+        event.preventDefault();
+      }
+      this.pasteClipboardImages(data);
+      return;
+    }
+    this.emitTextPaste(value);
+  }
+
+  private emitTextPaste(value: string): void {
+    this.pasteEventCount += 1;
+    this.publishLiveState();
+    const payload: ComposerPastePayload = {
+      pasteEventCount: this.pasteEventCount,
+      text: value,
+    };
+    this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerPaste', payload);
+  }
+
+  private async pasteClipboardImages(data: pasteboard.PasteData): Promise<void> {
+    try {
+      const uris: string[] = [];
+      const count: number = data.getRecordCount();
+      for (let i = 0; i < count; i++) {
+        const record: pasteboard.PasteDataRecord = data.getRecord(i);
+        if (!record || record.mimeType !== pasteboard.MIMETYPE_PIXELMAP) {
+          continue;
+        }
+        const pixelMap: image.PixelMap | undefined = record.pixelMap;
+        if (!pixelMap) {
+          continue;
+        }
+        const uri: string | null = await this.writeTemporaryPastedImage(pixelMap);
+        if (uri !== null) {
+          uris.push(uri);
+        }
+      }
+      if (uris.length === 0 && data.hasType(pasteboard.MIMETYPE_PIXELMAP)) {
+        const primary: image.PixelMap = data.getPrimaryPixelMap();
+        const uri: string | null = primary ? await this.writeTemporaryPastedImage(primary) : null;
+        if (uri !== null) {
+          uris.push(uri);
+        }
+      }
+      if (uris.length > 0) {
+        const payload: ComposerPasteImagesPayload = { uris: uris };
+        this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerPasteImages', payload);
+      }
+    } catch (_err) {
+    }
+  }
+
+  private async writeTemporaryPastedImage(pixelMap: image.PixelMap): Promise<string | null> {
+    let packer: image.ImagePacker | undefined = undefined;
+    try {
+      const cacheDir: string = (getContext(this) as common.UIAbilityContext).cacheDir;
+      const dir: string = cacheDir + '/t3-composer-paste';
+      if (!fileIo.accessSync(dir)) {
+        fileIo.mkdirSync(dir, true);
+      }
+      this.removeStalePastedImages(dir);
+      const path: string = dir + '/' + util.generateRandomUUID(true) + '.png';
+      packer = image.createImagePacker();
+      const options: image.PackingOption = { format: 'image/png', quality: 100 };
+      const bytes: ArrayBuffer = await packer.packToData(pixelMap, options);
+      const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      try {
+        fileIo.writeSync(file.fd, bytes);
+      } finally {
+        fileIo.closeSync(file);
+      }
+      return 'file://' + path;
+    } catch (_err) {
+      return null;
+    } finally {
+      if (packer !== undefined) {
+        try {
+          packer.release();
+        } catch (_e) {
+        }
+      }
+    }
+  }
+
+  private removeStalePastedImages(dir: string): void {
+    try {
+      const cutoff: number = Date.now() - 60 * 60 * 1000;
+      const names: string[] = fileIo.listFileSync(dir);
+      for (const name of names) {
+        const path: string = dir + '/' + name;
+        try {
+          const stat = fileIo.statSync(path);
+          if (stat.isFile() && stat.mtime * 1000 < cutoff) {
+            fileIo.unlinkSync(path);
+          }
+        } catch (_e) {
+        }
+      }
+    } catch (_e) {
+    }
+  }
 
   private publishLiveState(): void {
     updateOriginalComposerLiveState(
@@ -501,14 +624,8 @@ struct OriginalComposerEditorView {
           this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerBlur', new Object());
         })
         .enterKeyType(this.enterBehavior === 'submit' ? EnterKeyType.Send : EnterKeyType.NEW_LINE)
-        .onPaste((value: string) => {
-          this.pasteEventCount += 1;
-          this.publishLiveState();
-          const payload: ComposerPastePayload = {
-            pasteEventCount: this.pasteEventCount,
-            text: value ?? '',
-          };
-          this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerPaste', payload);
+        .onPaste((value: string, event: PasteEvent) => {
+          this.handleComposerPaste(value ?? '', event);
         })
         .onSubmit((_enterKey: EnterKeyType) => {
           if (this.enterBehavior === 'submit') {

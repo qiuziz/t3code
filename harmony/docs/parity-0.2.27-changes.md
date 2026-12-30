@@ -18,3 +18,22 @@ iOS 依据：`apps/mobile/node_modules/react-native-enriched-markdown/ios/segmen
 - 保留 0.2.26 的按列统一宽度、默认左对齐和横向滚动。
 
 状态：未上机验证。
+
+## 2. NATIVE-04 剪贴板图片粘贴
+
+iOS 依据：
+
+- `apps/mobile/modules/t3-composer-editor/ios/T3ComposerEditorView.swift:285-296`：剪贴板里有图片时，把图片写成临时文件交给 JS，不当文字插入。
+- 同文件 `:589-609`：写到 `temporaryDirectory/t3-composer-paste/<uuid>.png`，返回 `url.absoluteString`（`file://` 开头）。`:611-624` 清掉超过 1 小时的旧文件。
+- 同文件 `:712-714`：事件 `onComposerPasteImages`，内容 `{ uris, resetGeneration }`。
+- `apps/mobile/src/native/T3ComposerEditor.native.tsx:383` 读取 `event.nativeEvent.uris`。
+
+鸿蒙改动：`harmony/entry/src/main/ets/originalRuntime/OriginalPassthroughViews.ets` 的 `OriginalComposerEditorView`
+
+- `TextArea.onPaste` 里同步调用 `pasteboard.getSystemPasteboard().getDataSync()`。含 `pixelMap` 类型时同步 `preventDefault()`，不把图片当文字插入。
+- 逐条读取 PixelMap 记录，用 `image.createImagePacker` 编码成 PNG，写到应用 `cacheDir/t3-composer-paste/<uuid>.png`，清掉超过 1 小时的旧文件。
+- 派发 `composerPasteImages`，内容 `{ uris: ['file://...'] }`。没有带 `resetGeneration`：`T3ComposerEditor.native.tsx` 不检查这个字段，只有 iOS 专用实现检查。
+- 剪贴板没有图片时，原来的文字粘贴 `composerPaste` 不变。
+- 读剪贴板沿用已有的 `OriginalExpoClipboardModule` 做法，没有新增 `ohos.permission.READ_PASTEBOARD`。
+
+状态：未上机验证。
