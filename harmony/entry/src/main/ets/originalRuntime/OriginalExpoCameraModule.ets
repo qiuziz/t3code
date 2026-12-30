@@ -1,5 +1,6 @@
 import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { UITurboModule, UITurboModuleContext } from '@rnoh/react-native-openharmony';
 
 interface CameraPermissionResponse {
@@ -14,9 +15,10 @@ interface ExpoCameraConstants {
   toggleRecordingAsyncAvailable: boolean;
 }
 
-function makePermission(granted: boolean, canAskAgain: boolean): CameraPermissionResponse {
+function makePermission(granted: boolean, canAskAgain: boolean, status?: string): CameraPermissionResponse {
+  const resolvedStatus: string = status ?? (granted ? 'granted' : (canAskAgain ? 'undetermined' : 'denied'));
   return {
-    status: granted ? 'granted' : 'undetermined',
+    status: resolvedStatus,
     granted: granted,
     canAskAgain: canAskAgain,
     expires: 'never',
@@ -41,9 +43,12 @@ class OriginalExpoCameraModule extends UITurboModule {
       const bundleInfo = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
       const tokenId: number = bundleInfo.appInfo.accessTokenId;
       const grantStatus = atManager.checkAccessTokenSync(tokenId, permission);
-      return makePermission(grantStatus === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED, true);
+      const granted: boolean = grantStatus === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+      hilog.info(0x0000, 'T3Camera', 'checkPermission %{public}s granted=%{public}s', permission, String(granted));
+      return makePermission(granted, true);
     } catch (_err) {
-      return makePermission(true, true);
+      hilog.warn(0x0000, 'T3Camera', 'checkPermission %{public}s failed', permission);
+      return makePermission(false, true, 'undetermined');
     }
   }
 
@@ -55,24 +60,29 @@ class OriginalExpoCameraModule extends UITurboModule {
       }
       const uiAbilityCtx = this.ctx.uiAbilityContext as common.UIAbilityContext | undefined;
       if (!uiAbilityCtx) {
-        return makePermission(true, true);
+        hilog.warn(0x0000, 'T3Camera', 'requestPermission %{public}s missing uiAbilityContext', permission);
+        return makePermission(false, false, 'denied');
       }
       const atManager = abilityAccessCtrl.createAtManager();
       const result = await atManager.requestPermissionsFromUser(uiAbilityCtx, [permission]);
       const granted: boolean = result.authResults.length > 0 && result.authResults[0] === 0;
-      return makePermission(granted, !granted);
+      // On HarmonyOS, once a user_grant permission is denied, subsequent requestPermissionsFromUser calls
+      // do not re-show the system dialog; match iOS by returning denied + canAskAgain=false so JS can
+      // offer the Settings prompt (ConnectionsNewRouteScreen.tsx:159-168).
+      hilog.info(0x0000, 'T3Camera', 'requestPermission %{public}s granted=%{public}s', permission, String(granted));
+      return granted ? makePermission(true, true, 'granted') : makePermission(false, false, 'denied');
     } catch (_err) {
-      return makePermission(true, true);
+      hilog.warn(0x0000, 'T3Camera', 'requestPermission %{public}s threw', permission);
+      return makePermission(false, false, 'denied');
     }
   }
 
   async getCameraPermissionsAsync(): Promise<CameraPermissionResponse> {
-    // HarmonyOS ScanKit system scanner handles camera access directly without requiring app camera grant.
-    return makePermission(true, true);
+    return this.checkPermission('ohos.permission.CAMERA');
   }
 
   async requestCameraPermissionsAsync(): Promise<CameraPermissionResponse> {
-    return makePermission(true, true);
+    return this.requestPermission('ohos.permission.CAMERA');
   }
 
   async getMicrophonePermissionsAsync(): Promise<CameraPermissionResponse> {

@@ -3,7 +3,7 @@ import { OriginalTunnelWebView, T3_PREVIEW_TUNNEL_NAME } from './OriginalTunnelW
 import { OriginalReviewDiffView } from './OriginalReviewDiffView';
 import { ENRICHED_MARKDOWN_NAME, ENRICHED_MARKDOWN_TEXT_NAME, buildOriginalEnrichedMarkdownView } from './OriginalEnrichedMarkdown';
 import { OriginalSvgView, OriginalSvgChildNoop, RNSVG_SVG_VIEW_NAME, RNSVG_SVG_VIEW_ANDROID_NAME, RNSVG_CHILD_VIEW_NAMES } from './OriginalSvgView';
-import { scanBarcode, scanCore } from '@kit.ScanKit';
+import { customScan, scanBarcode, scanCore } from '@kit.ScanKit';
 import { common } from '@kit.AbilityKit';
 import {
   ComponentBuilderContext,
@@ -14,7 +14,7 @@ import {
   Tag,
 } from '@rnoh/react-native-openharmony';
 import { window } from '@kit.ArkUI';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
@@ -63,6 +63,11 @@ interface LayoutMetricsPayload {
 interface BarcodeScannedPayload {
   type: string;
   data: string;
+  raw: string;
+}
+
+interface CameraMountErrorPayload {
+  message: string;
 }
 
 interface TerminalSurfaceRawProps {
@@ -1231,64 +1236,200 @@ struct OriginalTerminalSurfaceView {
 struct OriginalExpoCameraView {
   public ctx!: RNComponentContext;
   public tag: number = 0;
-  @State private scanning: boolean = false;
+  private xComponentController: XComponentController = new XComponentController();
+  private surfaceId: string = '';
+  private surfaceWidthVp: number = 360;
+  private surfaceHeightVp: number = 360;
+  private scanInitialized: boolean = false;
+  private scanStarted: boolean = false;
+  private disappeared: boolean = false;
+  private rescanTimer: number = -1;
+  private unregister?: () => void;
 
   aboutToAppear(): void {
-    this.ctx.rnInstance.emitComponentEvent(this.tag, 'cameraReady', new Object());
+    this.disappeared = false;
+    this.unregister = this.ctx.descriptorRegistry.subscribeToDescriptorChanges(this.tag, (): void => {
+      this.syncProps();
+    });
   }
 
-  private async triggerSystemScan(): Promise<void> {
-    if (this.scanning) {
+  aboutToDisappear(): void {
+    this.disappeared = true;
+    this.clearRescanTimer();
+    this.unregister?.();
+    this.unregister = undefined;
+    void this.stopAndReleaseScanner();
+  }
+
+  private clearRescanTimer(): void {
+    if (this.rescanTimer >= 0) {
+      clearTimeout(this.rescanTimer);
+      this.rescanTimer = -1;
+    }
+  }
+
+  private getRawProps(): Record<string, Object> {
+    const desc = this.ctx.descriptorRegistry.getDescriptor<Descriptor>(this.tag);
+    return (desc?.rawProps ?? {}) as Record<string, Object>;
+  }
+
+  private isActiveProp(): boolean {
+    const raw = this.getRawProps();
+    return raw['active'] !== false;
+  }
+
+  private buildScanOptions(): scanBarcode.ScanOptions {
+    const raw = this.getRawProps();
+    const settings = raw['barcodeScannerSettings'] as Record<string, Object> | undefined;
+    const types = settings?.['barcodeTypes'];
+    let scanTypes: Array<scanCore.ScanType> = [scanCore.ScanType.QR_CODE, scanCore.ScanType.ALL];
+    if (Array.isArray(types)) {
+      const list = types as Array<Object>;
+      if (list.length === 1 && list[0] === 'qr') {
+        scanTypes = [scanCore.ScanType.QR_CODE];
+      }
+    }
+    return {
+      scanTypes: scanTypes,
+      enableMultiMode: false,
+      enableAlbum: false,
+    };
+  }
+
+  private syncProps(): void {
+    if (this.disappeared) {
       return;
     }
-    this.scanning = true;
-    try {
-      const abilityCtx = getContext(this) as common.UIAbilityContext;
-      const options: scanBarcode.ScanOptions = {
-        scanTypes: [scanCore.ScanType.QR_CODE, scanCore.ScanType.ALL],
-        enableMultiMode: false,
-        enableAlbum: true,
-      };
-      const result = await scanBarcode.startScanForResult(abilityCtx, options);
-      const value: string = result.originalValue ?? '';
-      if (value.length > 0) {
-        const payload: BarcodeScannedPayload = {
-          type: 'qr',
-          data: value,
-        };
-        this.ctx.rnInstance.emitComponentEvent(this.tag, 'barcodeScanned', payload);
+    const active = this.isActiveProp();
+    if (!active && this.scanStarted) {
+      void this.stopAndReleaseScanner();
+      return;
+    }
+    if (active && !this.scanStarted && this.surfaceId.length > 0) {
+      this.startCustomScanIfReady();
+    }
+    if (this.scanStarted) {
+      const raw = this.getRawProps();
+      const torch = raw['enableTorch'] === true;
+      try {
+        if (torch && !customScan.getFlashLightStatus()) {
+          customScan.openFlashLight();
+        } else if (!torch && customScan.getFlashLightStatus()) {
+          customScan.closeFlashLight();
+        }
+      } catch (_err) {
       }
-    } catch (_err) {
-      // User canceled or ScanKit unavailable on emulator.
-    } finally {
-      this.scanning = false;
+    }
+  }
+
+  private startCustomScanIfReady(): void {
+    if (this.disappeared || this.scanStarted || this.surfaceId.length === 0 || !this.isActiveProp()) {
+      return;
+    }
+    try {
+      if (!this.scanInitialized) {
+        customScan.init(this.buildScanOptions());
+        this.scanInitialized = true;
+      }
+      const width = Math.max(1, Math.round(this.surfaceWidthVp));
+      const height = Math.max(1, Math.round(this.surfaceHeightVp));
+      const viewControl: customScan.ViewControl = {
+        width: width,
+        height: height,
+        surfaceId: this.surfaceId,
+      };
+      this.scanStarted = true;
+      hilog.info(0x0000, 'T3Camera', 'customScan.start w=%{public}d h=%{public}d', width, height);
+      customScan.start(viewControl, (error: BusinessError, result: Array<scanBarcode.ScanResult>): void => {
+        if (this.disappeared || !this.scanStarted) {
+          return;
+        }
+        if (error) {
+          hilog.warn(0x0000, 'T3Camera', 'customScan callback error code=%{public}d msg=%{public}s', error.code, error.message);
+          return;
+        }
+        if (result && result.length > 0) {
+          const first = result[0];
+          const value: string = first.originalValue ?? '';
+          if (value.length > 0) {
+            hilog.info(0x0000, 'T3Camera', 'customScan decoded len=%{public}d', value.length);
+            const payload: BarcodeScannedPayload = {
+              type: 'qr',
+              data: value,
+              raw: value,
+            };
+            this.ctx.rnInstance.emitComponentEvent(this.tag, 'barcodeScanned', payload);
+          }
+          // Resume scanning after a short cooldown so invalid QR alerts allow re-scanning.
+          this.clearRescanTimer();
+          this.rescanTimer = setTimeout((): void => {
+            this.rescanTimer = -1;
+            if (!this.disappeared && this.scanStarted) {
+              try {
+                customScan.rescan();
+              } catch (_err) {
+              }
+            }
+          }, 900);
+        }
+      });
+      this.ctx.rnInstance.emitComponentEvent(this.tag, 'cameraReady', new Object());
+    } catch (err) {
+      this.scanStarted = false;
+      const e = err as BusinessError;
+      const msg = e?.message ?? 'Camera scanner failed to start';
+      hilog.error(0x0000, 'T3Camera', 'customScan start threw code=%{public}d msg=%{public}s', e?.code ?? -1, msg);
+      const errPayload: CameraMountErrorPayload = { message: msg };
+      this.ctx.rnInstance.emitComponentEvent(this.tag, 'mountError', errPayload);
+    }
+  }
+
+  private async stopAndReleaseScanner(): Promise<void> {
+    this.clearRescanTimer();
+    const wasStarted = this.scanStarted;
+    const wasInit = this.scanInitialized;
+    this.scanStarted = false;
+    this.scanInitialized = false;
+    if (wasStarted) {
+      try {
+        await customScan.stop();
+      } catch (_err) {
+      }
+    }
+    if (wasInit) {
+      try {
+        await customScan.release();
+      } catch (_err) {
+      }
     }
   }
 
   build() {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
       Stack({ alignContent: Alignment.Center }) {
-        Column({ space: 10 }) {
-          SymbolGlyph($r('sys.symbol.qrcode'))
-            .fontSize(36)
-            .fontColor(['#FFFFFF'])
-          Text(this.scanning ? '正在调起系统扫码...' : '点击调起鸿蒙扫码配对')
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-        }
-        .padding({ left: 20, right: 20, top: 14, bottom: 14 })
-        .backgroundColor('#66000000')
-        .borderRadius(14)
-        .onClick(() => {
-          void this.triggerSystemScan();
+        XComponent({
+          id: 't3_expo_camera_' + this.tag,
+          type: XComponentType.SURFACE,
+          controller: this.xComponentController,
         })
+          .width('100%')
+          .height('100%')
+          .onAreaChange((_oldVal: Area, newVal: Area): void => {
+            const w = Number(newVal.width);
+            const h = Number(newVal.height);
+            if (Number.isFinite(w) && w > 0) this.surfaceWidthVp = w;
+            if (Number.isFinite(h) && h > 0) this.surfaceHeightVp = h;
+          })
+          .onLoad((): void => {
+            this.surfaceId = this.xComponentController.getXComponentSurfaceId();
+            this.startCustomScanIfReady();
+          })
 
         ContentSlot(this.ctx.getContentForTag(this.tag))
       }
       .width('100%')
       .height('100%')
-      .backgroundColor('#141518')
+      .backgroundColor('#000000')
     }
   }
 }

@@ -17,6 +17,10 @@
       "value": "Record voice input for dictation"
     },
     {
+      "name": "camera_reason",
+      "value": "Scan QR codes to pair with desktop environments"
+    },
+    {
       "name": "shortcut_new_task",
       "value": "New Task"
     }

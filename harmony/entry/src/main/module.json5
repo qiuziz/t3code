@@ -1,123 +1,114 @@
 {
-  "module": {
-    "name": "entry",
-    "type": "entry",
-    "description": "$string:module_desc",
-    "mainElement": "EntryAbility",
-    "deviceTypes": [
-      "phone",
-      "tablet",
-      "2in1"
+  module: {
+    name: "entry",
+    type: "entry",
+    description: "$string:module_desc",
+    mainElement: "EntryAbility",
+    deviceTypes: ["phone", "tablet", "2in1"],
+    deliveryWithInstall: true,
+    installationFree: false,
+    pages: "$profile:main_pages",
+    requestPermissions: [
+      {
+        name: "ohos.permission.INTERNET",
+      },
+      {
+        name: "ohos.permission.GET_NETWORK_INFO",
+      },
+      {
+        name: "ohos.permission.VIBRATE",
+      },
+      {
+        name: "ohos.permission.MICROPHONE",
+        reason: "$string:microphone_reason",
+        usedScene: {
+          abilities: ["EntryAbility"],
+          when: "inuse",
+        },
+      },
+      {
+        name: "ohos.permission.CAMERA",
+        reason: "$string:camera_reason",
+        usedScene: {
+          abilities: ["EntryAbility"],
+          when: "inuse",
+        },
+      },
     ],
-    "deliveryWithInstall": true,
-    "installationFree": false,
-    "pages": "$profile:main_pages",
-    "requestPermissions": [
+    abilities: [
       {
-        "name": "ohos.permission.INTERNET"
-      },
-      {
-        "name": "ohos.permission.GET_NETWORK_INFO"
-      },
-      {
-        "name": "ohos.permission.VIBRATE"
-      },
-      {
-        "name": "ohos.permission.MICROPHONE",
-        "reason": "$string:microphone_reason",
-        "usedScene": {
-          "abilities": [
-            "EntryAbility"
-          ],
-          "when": "inuse"
-        }
-      }
-    ],
-    "abilities": [
-      {
-        "name": "EntryAbility",
-        "srcEntry": "./ets/entryability/EntryAbility.ets",
-        "description": "$string:EntryAbility_desc",
-        "icon": "$media:layered_image",
-        "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:startIcon",
-        "startWindowBackground": "$color:start_window_background",
-        "exported": true,
-        "metadata": [
+        name: "EntryAbility",
+        srcEntry: "./ets/entryability/EntryAbility.ets",
+        description: "$string:EntryAbility_desc",
+        icon: "$media:layered_image",
+        label: "$string:EntryAbility_label",
+        startWindowIcon: "$media:startIcon",
+        startWindowBackground: "$color:start_window_background",
+        exported: true,
+        metadata: [
           {
-            "name": "ohos.ability.shortcuts",
-            "resource": "$profile:shortcuts_config"
-          }
+            name: "ohos.ability.shortcuts",
+            resource: "$profile:shortcuts_config",
+          },
         ],
-        "skills": [
+        skills: [
           {
-            "entities": [
-              "entity.system.home"
-            ],
-            "actions": [
-              "action.system.home",
-              "ohos.want.action.home"
-            ]
+            entities: ["entity.system.home"],
+            actions: ["action.system.home", "ohos.want.action.home"],
           },
           {
-            "actions": [
-              "ohos.want.action.viewData"
-            ],
-            "uris": [
+            actions: ["ohos.want.action.viewData"],
+            uris: [
               {
-                "scheme": "t3code",
-                "host": "pair"
+                scheme: "t3code",
+                host: "pair",
               },
               {
-                "scheme": "t3code",
-                "host": "threads"
-              }
-            ]
-          },
-          {
-            "actions": [
-              "ohos.want.action.sendData"
+                scheme: "t3code",
+                host: "threads",
+              },
             ],
-            "uris": [
-              { "scheme": "file", "utd": "general.text", "maxFileSupported": 1 },
-              { "scheme": "file", "utd": "general.plain-text", "maxFileSupported": 1 },
-              { "scheme": "file", "utd": "general.hyperlink", "maxFileSupported": 1 }
-            ]
           },
           {
-            "actions": [
-              "action.ohos.push.listener"
-            ]
-          }
-        ]
-      }
-    ],
-    "extensionAbilities": [
-      {
-        "name": "EntryBackupAbility",
-        "srcEntry": "./ets/entrybackupability/EntryBackupAbility.ets",
-        "type": "backup",
-        "exported": false,
-        "metadata": [
+            actions: ["ohos.want.action.sendData"],
+            uris: [
+              { scheme: "file", utd: "general.text", maxFileSupported: 1 },
+              { scheme: "file", utd: "general.plain-text", maxFileSupported: 1 },
+              { scheme: "file", utd: "general.hyperlink", maxFileSupported: 1 },
+            ],
+          },
           {
-            "name": "ohos.extension.backup",
-            "resource": "$profile:backup_config"
-          }
-        ]
+            actions: ["action.ohos.push.listener"],
+          },
+        ],
+      },
+    ],
+    extensionAbilities: [
+      {
+        name: "EntryBackupAbility",
+        srcEntry: "./ets/entrybackupability/EntryBackupAbility.ets",
+        type: "backup",
+        exported: false,
+        metadata: [
+          {
+            name: "ohos.extension.backup",
+            resource: "$profile:backup_config",
+          },
+        ],
       },
       {
-        "name": "T3ActivityFormAbility",
-        "srcEntry": "./ets/widget/T3ActivityFormAbility.ets",
-        "label": "$string:EntryAbility_label",
-        "description": "$string:module_desc",
-        "type": "form",
-        "metadata": [
+        name: "T3ActivityFormAbility",
+        srcEntry: "./ets/widget/T3ActivityFormAbility.ets",
+        label: "$string:EntryAbility_label",
+        description: "$string:module_desc",
+        type: "form",
+        metadata: [
           {
-            "name": "ohos.extension.form",
-            "resource": "$profile:t3_widget_config"
-          }
-        ]
-      }
-    ]
-  }
+            name: "ohos.extension.form",
+            resource: "$profile:t3_widget_config",
+          },
+        ],
+      },
+    ],
+  },
 }
