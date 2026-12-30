@@ -109,6 +109,11 @@ class OriginalT3NativeControlsModule final : public rnoh::ArkTSTurboModule {
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(hasInstalledWidget, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(compressText, 1));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(decompressText, 1));
+    // NATIVE-31 DPoP. iOS T3NativeControlsModule.swift:69-77: generateDpopKey returns 97 bytes,
+    // dpopKeyMatches(privateKey, publicKey) returns Bool, signDpop(privateKey, signingInput) returns raw r||s.
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(generateDpopKey, 0));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(dpopKeyMatches, 2));
+    methodMap_.insert(ARK_ASYNC_METHOD_METADATA(signDpop, 2));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(isProtectedDataAvailable, 0));
     methodMap_.insert(ARK_ASYNC_METHOD_METADATA(applyShowcaseOrientation, 1));
     methodMap_.insert(ARK_METHOD_METADATA(getInterfaceOrientation, 0));

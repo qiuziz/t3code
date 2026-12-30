@@ -1,4 +1,5 @@
 import { util } from '@kit.ArkTS';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { common, Want, wantConstant } from "@kit.AbilityKit";
 import { fileIo as fs, fileUri, picker } from "@kit.CoreFileKit";
@@ -444,6 +445,7 @@ class OriginalT3NativeControlsModule extends UITurboModule {
   }
 
   public async generateDpopKey(): Promise<Uint8Array> {
+    hilog.info(0x0000, 'T3Dpop', 'generateDpopKey called');
     const pair = await cryptoFramework.createAsyKeyGenerator('ECC256').generateKeyPair();
     const sk = pair.priKey.getAsyKeySpec(cryptoFramework.AsyKeySpecItem.ECC_SK_BN) as bigint;
     const x = pair.pubKey.getAsyKeySpec(cryptoFramework.AsyKeySpecItem.ECC_PK_X_BN) as bigint;
@@ -457,6 +459,8 @@ class OriginalT3NativeControlsModule extends UITurboModule {
   }
 
   public async dpopKeyMatches(privateKey: Object, publicKey: Object): Promise<boolean> {
+    hilog.info(0x0000, 'T3Dpop', 'dpopKeyMatches called, private=%{public}s public=%{public}s',
+      OriginalT3NativeControlsModule.dpopKind(privateKey), OriginalT3NativeControlsModule.dpopKind(publicKey));
     const priv = this.dpopBytes(privateKey);
     const pub = this.dpopBytes(publicKey);
     if (priv.length !== 32 || pub.length !== 65 || pub[0] !== 0x04) {
@@ -469,17 +473,37 @@ class OriginalT3NativeControlsModule extends UITurboModule {
       const der = await this.dpopSignDer(await this.dpopPrivateKey(priv), probe);
       const verifier = cryptoFramework.createVerify('ECC256|SHA256');
       await verifier.init(await this.dpopPublicKey(pub));
-      return await verifier.verify({ data: probe }, { data: der });
-    } catch (_err) {
+      const ok = await verifier.verify({ data: probe }, { data: der });
+      hilog.info(0x0000, 'T3Dpop', 'dpopKeyMatches result=%{public}s', String(ok));
+      return ok;
+    } catch (err) {
+      hilog.warn(0x0000, 'T3Dpop', 'dpopKeyMatches failed: %{public}s', String(err));
       return false;
     }
   }
 
   public async signDpop(privateKey: Object, signingInput: Object): Promise<Uint8Array> {
+    hilog.info(0x0000, 'T3Dpop', 'signDpop called, private=%{public}s input=%{public}s',
+      OriginalT3NativeControlsModule.dpopKind(privateKey), OriginalT3NativeControlsModule.dpopKind(signingInput));
     const priv = this.dpopBytes(privateKey);
     const input = this.dpopBytes(signingInput);
     const der = await this.dpopSignDer(await this.dpopPrivateKey(priv), input);
-    return derSignatureToRaw(der);
+    const raw = derSignatureToRaw(der);
+    hilog.info(0x0000, 'T3Dpop', 'signDpop ok, key=%{public}d input=%{public}d signature=%{public}d bytes',
+      priv.length, input.length, raw.length);
+    return raw;
+  }
+
+  private static dpopKind(value: Object): string {
+    if (value === null || value === undefined) return 'null';
+    if (value instanceof Uint8Array) return 'Uint8Array(' + String(value.length) + ')';
+    if (value instanceof ArrayBuffer) return 'ArrayBuffer(' + String(value.byteLength) + ')';
+    if (Array.isArray(value)) return 'Array(' + String(value.length) + ')';
+    if (typeof value === 'object') {
+      const len = (value as Record<string, number>)['length'];
+      return 'object(length=' + String(len) + ')';
+    }
+    return typeof value;
   }
 
   public getInterfaceOrientation(): string {
