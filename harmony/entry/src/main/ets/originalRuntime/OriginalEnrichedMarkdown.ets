@@ -276,6 +276,7 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
         const cells: string[] = [];
         let cur = '';
         let inCode = false;
+        let codeFence = 0;
         for (let k = 0; k < s.length; k++) {
           const ch = s[k];
           if (ch === '\\' && k + 1 < s.length && s[k + 1] === '|') {
@@ -284,7 +285,31 @@ function parseMarkdownBlocks(markdown: string): MdBlock[] {
             continue;
           }
           if (ch === '`') {
-            inCode = !inCode;
+            // GFM code span: a run of N backticks opens, and the next run of exactly N closes.
+            // A double-backtick span (``a|b``) must not toggle twice and split on the inner pipe.
+            let run = 1;
+            while (k + run < s.length && s[k + run] === '`') run += 1;
+            if (!inCode) {
+              let close = -1;
+              let j = k + run;
+              while (j < s.length) {
+                if (s[j] !== '`') { j += 1; continue; }
+                let r2 = 1;
+                while (j + r2 < s.length && s[j + r2] === '`') r2 += 1;
+                if (r2 === run) { close = j; break; }
+                j += r2;
+              }
+              if (close >= 0) {
+                inCode = true;
+                codeFence = run;
+              }
+            } else if (run === codeFence) {
+              inCode = false;
+              codeFence = 0;
+            }
+            cur += s.slice(k, k + run);
+            k += run - 1;
+            continue;
           }
           if (ch === '|' && !inCode) {
             cells.push(cur.trim());

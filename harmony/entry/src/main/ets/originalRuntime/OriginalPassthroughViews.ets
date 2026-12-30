@@ -18,6 +18,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { resolveSfSymbolResource } from './OriginalSymbolMap';
 import {
   clearOriginalComposerLiveState,
@@ -392,11 +393,26 @@ struct OriginalComposerEditorView {
           uris.push(uri);
         }
       }
-      if (uris.length > 0) {
-        const payload: ComposerPasteImagesPayload = { uris: uris };
-        this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerPasteImages', payload);
+      if (uris.length === 0) {
+        // iOS T3ComposerEditorView.swift:563 still returns the destination URL when a copy fails,
+        // so JS reports the missing file. Do the same instead of dropping the paste silently.
+        uris.push(this.failedPasteImageUri());
       }
+      const payload: ComposerPasteImagesPayload = { uris: uris };
+      this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerPasteImages', payload);
+    } catch (err) {
+      hilog.warn(0x0000, 'T3Paste', 'pasteClipboardImages failed: %{public}s', String(err));
+      const payload: ComposerPasteImagesPayload = { uris: [this.failedPasteImageUri()] };
+      this.ctx.rnInstance.emitComponentEvent(this.tag, 'composerPasteImages', payload);
+    }
+  }
+
+  private failedPasteImageUri(): string {
+    try {
+      const cacheDir: string = (getContext(this) as common.UIAbilityContext).cacheDir;
+      return 'file://' + cacheDir + '/t3-composer-paste/' + util.generateRandomUUID(true) + '.png';
     } catch (_err) {
+      return 'file:///dev/null/t3-composer-paste-failed.png';
     }
   }
 
@@ -410,18 +426,25 @@ struct OriginalComposerEditorView {
       }
       this.removeStalePastedImages(dir);
       const path: string = dir + '/' + util.generateRandomUUID(true) + '.png';
-      packer = image.createImagePacker();
-      const options: image.PackingOption = { format: 'image/png', quality: 100 };
-      const bytes: ArrayBuffer = await packer.packToData(pixelMap, options);
-      const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
       try {
-        fileIo.writeSync(file.fd, bytes);
-      } finally {
-        fileIo.closeSync(file);
+        packer = image.createImagePacker();
+        const options: image.PackingOption = { format: 'image/png', quality: 100 };
+        const bytes: ArrayBuffer = await packer.packToData(pixelMap, options);
+        const file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+        try {
+          fileIo.writeSync(file.fd, bytes);
+        } finally {
+          fileIo.closeSync(file);
+        }
+        return 'file://' + path;
+      } catch (err) {
+        // Keep the destination URI. JS then reports the missing file instead of seeing no event.
+        hilog.warn(0x0000, 'T3Paste', 'writeTemporaryPastedImage failed: %{public}s', String(err));
+        return 'file://' + path;
       }
-      return 'file://' + path;
-    } catch (_err) {
-      return null;
+    } catch (err) {
+      hilog.warn(0x0000, 'T3Paste', 'writeTemporaryPastedImage directory failed: %{public}s', String(err));
+      return this.failedPasteImageUri();
     } finally {
       if (packer !== undefined) {
         try {

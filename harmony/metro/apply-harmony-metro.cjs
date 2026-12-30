@@ -29,6 +29,11 @@ const RNOH_FILE_OVERRIDES = new Map([
   ["Libraries/Components/SafeAreaView/SafeAreaView", path.join(rnohDir, "SafeAreaView.harmony.js")],
   ["Libraries/Settings/Settings", path.join(rnohDir, "Settings.harmony.js")],
   ["Libraries/Components/Switch/Switch", path.join(rnohDir, "Switch.harmony.js")],
+  ["Libraries/Components/ScrollView/ScrollView", path.join(rnohDir, "ScrollView.harmony.js")],
+  [
+    "Libraries/Components/RefreshControl/RefreshControl",
+    path.join(rnohDir, "RefreshControl.harmony.js"),
+  ],
 ]);
 
 const PACKAGE_SHIMS = new Map([
@@ -143,6 +148,20 @@ module.exports = function applyHarmonyMetro(baseConfig) {
           const idx = fp.indexOf(rnMarker);
           if (idx >= 0) {
             const rawRel = "Libraries/" + fp.slice(idx + rnMarker.length);
+            if (rawRel === "Libraries/Components/ScrollView/ScrollView.js") {
+              return {
+                type: "sourceFile",
+                filePath: RNOH_FILE_OVERRIDES.get("Libraries/Components/ScrollView/ScrollView"),
+              };
+            }
+            if (rawRel === "Libraries/Components/RefreshControl/RefreshControl.js") {
+              return {
+                type: "sourceFile",
+                filePath: RNOH_FILE_OVERRIDES.get(
+                  "Libraries/Components/RefreshControl/RefreshControl",
+                ),
+              };
+            }
             if (rawRel === "Libraries/Components/Switch/Switch.js") {
               return {
                 type: "sourceFile",

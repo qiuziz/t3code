@@ -298,6 +298,9 @@ export const lintIgnorePatterns = [
   "apps/mobile/uniwind-types.d.ts",
   // These re-export nitrogen output, which exists only after a native prepare.
   "apps/mobile-nitro/Modules/**/*.nitro.ts",
+  // Vendored React Native Flow sources used as Harmony Metro overrides.
+  "harmony/metro/rnoh-088/ScrollView.harmony.js",
+  "harmony/metro/rnoh-088/RefreshControl.harmony.js",
 ];
 
 // Registered always so a disable comment for intentional English counts as used.
@@ -423,6 +426,9 @@ export default defineConfig({
       "apps/mobile-nitro/Modules/T3Highlights/lexer/Vendor/**",
       "apps/mobile-nitro/Modules/T3Highlights/lexer/generated/**",
       "*.icon/**",
+      // Vendored React Native Flow sources used as Harmony Metro overrides.
+      "harmony/metro/rnoh-088/ScrollView.harmony.js",
+      "harmony/metro/rnoh-088/RefreshControl.harmony.js",
     ],
     sortPackageJson: {},
     overrides: [

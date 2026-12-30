@@ -1,4 +1,5 @@
 import { connection } from '@kit.NetworkKit';
+import settings from '@ohos.settings';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { UITurboModule, UITurboModuleContext } from '@rnoh/react-native-openharmony';
@@ -141,7 +142,16 @@ class OriginalExpoNetworkModule extends UITurboModule {
   }
 
   async isAirplaneModeEnabledAsync(): Promise<boolean> {
-    return false;
+    // expo-network iOS reads the airplane-mode setting. Harmony exposes the same flag as
+    // settings.general.AIRPLANE_MODE_STATUS ("1" enabled, "0" disabled).
+    try {
+      const context = this.ctx.uiAbilityContext;
+      const value: string = settings.getValueSync(context, settings.general.AIRPLANE_MODE_STATUS, '0');
+      return value === '1';
+    } catch (err) {
+      hilog.warn(0x0000, 'T3Network', 'isAirplaneModeEnabledAsync failed: %{public}s', String(err));
+      return false;
+    }
   }
 }
 

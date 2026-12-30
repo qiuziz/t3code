@@ -401,9 +401,20 @@ struct OriginalLegacyPushDestination {
   // or preventRemove is set. The gesture asks React to go back through the same hardwareBackPress
   // path as the system Back key, so preventRemove stays owned by React. It is not interactive.
   private edgeBackStartXVp: number = -1;
+  // PanGesture onActionStart runs after the 12vp recognition distance, so fingerList globalX is
+  // already ~12vp right of the touch-down point. Record the down point from onTouch instead.
+  private edgeBackDownXVp: number = -1;
+
+  private onEdgeBackTouch(event: TouchEvent): void {
+    if (!event || event.type !== TouchType.Down) return;
+    const touches = event.touches;
+    if (!touches || touches.length === 0) return;
+    this.edgeBackDownXVp = touches[0].windowX;
+  }
 
   private onEdgeBackStart(event: GestureEvent): void {
-    this.edgeBackStartXVp = -1;
+    this.edgeBackStartXVp = this.edgeBackDownXVp;
+    if (this.edgeBackStartXVp >= 0) return;
     if (!event || !event.fingerList || event.fingerList.length === 0) return;
     try {
       this.edgeBackStartXVp = event.fingerList[0].globalX;
@@ -503,6 +514,7 @@ struct OriginalLegacyPushDestination {
       this.appearSeen = false;
       this.emitter()?.emit('disappear', new EmptyLegacyEvent());
     })
+    .onTouch((event: TouchEvent): void => { this.onEdgeBackTouch(event); })
     .parallelGesture(
       PanGesture({ direction: PanDirection.Right, distance: 12 })
         .onActionStart((event: GestureEvent): void => { this.onEdgeBackStart(event); })
