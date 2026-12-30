@@ -475,25 +475,37 @@ export struct OriginalEnrichedMarkdownView {
   }
 
   // iOS TableContainerView.m:214-240: each column takes the widest cell across all rows.
+  // iOS TableContainerView.m:100-118 renders the cell's inline nodes into an attributed
+  // string and measures that, so Markdown markers are not part of the width.
   private tableCellWidth(text: string, header: boolean): number {
     const horizontalPadding: number = 20;
     const fontSize: number = Math.max(12, this.baseFontSize - 1);
+    const runs: MdInlineRun[] = parseInlineRuns(text);
     let measured: number = 0;
+    let failed: boolean = false;
     try {
       const ui = this.getUIContext();
-      const px: number = ui.getMeasureUtils().measureText({
-        textContent: text,
-        fontSize: fontSize,
-        fontWeight: header ? FontWeight.Medium : FontWeight.Normal,
-      });
-      measured = ui.px2vp(px);
+      for (const run of runs) {
+        const content: string = run.kind === 'code' ? ' ' + run.text + ' ' : run.text;
+        if (content.length === 0) continue;
+        const bold: boolean = run.kind === 'bold' || (header && run.kind !== 'code');
+        const px: number = ui.getMeasureUtils().measureText({
+          textContent: content,
+          fontSize: run.kind === 'code' ? Math.max(11, fontSize - 1) : fontSize,
+          fontWeight: bold ? FontWeight.Bold : (header ? FontWeight.Medium : FontWeight.Normal),
+          fontStyle: run.kind === 'italic' ? FontStyle.Italic : FontStyle.Normal,
+          fontFamily: run.kind === 'code' ? 'monospace' : undefined,
+        });
+        measured += ui.px2vp(px);
+      }
     } catch (_err) {
-      measured = 0;
+      failed = true;
     }
-    if (!Number.isFinite(measured) || (measured <= 0 && text.length > 0)) {
+    const plain: string = runs.map((run: MdInlineRun): string => run.text).join('');
+    if (failed || !Number.isFinite(measured) || (measured <= 0 && plain.length > 0)) {
       measured = 0;
-      for (let i = 0; i < text.length; i++) {
-        measured += text.charCodeAt(i) > 0x7f ? fontSize : fontSize * 0.6;
+      for (let i = 0; i < plain.length; i++) {
+        measured += plain.charCodeAt(i) > 0x7f ? fontSize : fontSize * 0.6;
       }
     }
     // Add 1vp for the right-hand border so the measured text does not wrap unnecessarily.
@@ -532,21 +544,60 @@ export struct OriginalEnrichedMarkdownView {
     return TextAlign.Start;
   }
 
+  // iOS TableContainerView.m:100-135: cell children go through AttributedRenderer, so inline
+  // bold, italic, code and links are styled instead of shown as literal Markdown markers.
+  @Builder
+  private renderTableCell(cell: string, header: boolean, width: number, align: TextAlign) {
+    Text() {
+      ForEach(parseInlineRuns(cell), (run: MdInlineRun) => {
+        if (run.kind === 'bold') {
+          Span(run.text)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.textColor)
+            .fontSize(Math.max(12, this.baseFontSize - 1))
+        } else if (run.kind === 'italic') {
+          Span(run.text)
+            .fontStyle(FontStyle.Italic)
+            .fontWeight(header ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.textColor)
+            .fontSize(Math.max(12, this.baseFontSize - 1))
+        } else if (run.kind === 'code') {
+          Span(' ' + run.text + ' ')
+            .fontFamily('monospace')
+            .fontSize(Math.max(11, Math.max(12, this.baseFontSize - 1) - 1))
+            .fontColor(this.codeTextColor)
+            .textBackgroundStyle({ color: this.inlineCodeBg, radius: 4 })
+        } else if (run.kind === 'link') {
+          Span(run.text)
+            .fontWeight(header ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.linkColor)
+            .fontSize(Math.max(12, this.baseFontSize - 1))
+            .decoration({ type: TextDecorationType.Underline, color: this.linkColor })
+            .onClick(() => {
+              this.emitLinkPress(run.url);
+            })
+        } else {
+          Span(run.text)
+            .fontWeight(header ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.textColor)
+            .fontSize(Math.max(12, this.baseFontSize - 1))
+        }
+      })
+    }
+    .width(width)
+    .flexShrink(0)
+    .textAlign(align)
+    .padding(header ? { left: 10, right: 10, top: 7, bottom: 7 } : { left: 10, right: 10, top: 6, bottom: 6 })
+    .border({ width: { right: 1 }, color: this.codeBorder })
+  }
+
   @Builder
   private renderTable(block: MdBlock, widths: number[]) {
     Scroll() {
       Column() {
         Row() {
           ForEach(block.tableHeaders ?? [], (cell: string, column?: number) => {
-            Text(cell)
-              .fontSize(Math.max(12, this.baseFontSize - 1))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.textColor)
-              .width(widths[column ?? 0])
-              .flexShrink(0)
-              .textAlign(this.tableTextAlign(block, column ?? 0))
-              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-              .border({ width: { right: 1 }, color: this.codeBorder })
+            this.renderTableCell(cell, true, widths[column ?? 0], this.tableTextAlign(block, column ?? 0))
           })
         }
         .alignItems(VerticalAlign.Top)
@@ -556,14 +607,7 @@ export struct OriginalEnrichedMarkdownView {
         ForEach(block.tableRows ?? [], (rowCells: string[]) => {
           Row() {
             ForEach(rowCells, (cell: string, column?: number) => {
-              Text(cell)
-                .fontSize(Math.max(12, this.baseFontSize - 1))
-                .fontColor(this.textColor)
-                .width(widths[column ?? 0])
-                .flexShrink(0)
-                .textAlign(this.tableTextAlign(block, column ?? 0))
-                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                .border({ width: { right: 1 }, color: this.codeBorder })
+              this.renderTableCell(cell, false, widths[column ?? 0], this.tableTextAlign(block, column ?? 0))
             })
           }
           .alignItems(VerticalAlign.Top)
