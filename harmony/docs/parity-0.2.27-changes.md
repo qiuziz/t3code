@@ -92,3 +92,12 @@ iOS 依据：`apps/mobile/modules/t3-native-controls/ios/T3DpopKeys.swift`
   - 拆分表格行时原来直接按 `|` 切，代码里的 `|` 或 GFM 的 `\|` 会把单元格切断，反引号落单。现在代码段内的 `|` 和 `\|` 不作为分隔，`\|` 还原成 `|`。
   - `parseInlineRuns` 原来只认单反引号，`code` 会剩下外侧反引号。现在按相同长度的反引号串配对，并去掉代码两端各一个空格。这个解析也用于正文段落。
 - 状态：未上机验证。
+
+## 构建
+
+- 按本轮指定，在 Linux box 上用 `build-harmony-bundle.mjs` 生成 Release + Hermes 字节码（文件头 `c6 1f bc 03`），hvigor `assembleHap -p buildMode=release` 成功，签名后 `verify-app` 成功。
+- HAP 内 `module.json`：bundleName `com.qiuz.t3code.mobile`，versionName `0.2.27`，versionCode `1000129`，buildMode `release`。包内 bundle 与构建产物 sha256 一致。
+- HAP：`/workspace/t3-release-out/t3code-harmony-0.2.27-release-signed.hap`
+- 大小：74,298,394 字节
+- sha256：`9a759cb0999ebc3beb94609370782b33c2a1dd42a1ed46211ee3560a4cae8d3c`
+- 未发布，未触碰 txy 和 hap.qiuz.site。
