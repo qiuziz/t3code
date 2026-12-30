@@ -713,8 +713,8 @@ export struct OriginalV5NativeHeader {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      if (entry.iconName.length > 0) {
-        SymbolGlyph(resolveSfSymbolResource(entry.iconName))
+      if (entry.iconName.length > 0 && resolveSfSymbolResource(entry.iconName) !== undefined) {
+        SymbolGlyph(resolveSfSymbolResource(entry.iconName) as Resource)
           .fontSize(17)
           .fontColor([this.menuItemTitleColor(entry)])
       }

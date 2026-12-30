@@ -137,19 +137,9 @@ class OriginalT3VoiceTranscriptionModule extends UITurboModule {
       });
       return { engine, resolvedLanguage: resolved.language };
     } catch (primaryErr) {
-      if (resolved.language === "zh-CN") {
-        throw primaryErr as Error;
-      }
-      const fallbackExtra: Record<string, Object> = {
-        "locate": "CN",
-        "recognizerMode": "long",
-      };
-      const fallbackEngine = await speechRecognizer.createEngine({
-        language: "zh-CN",
-        online: 1,
-        extraParams: fallbackExtra,
-      });
-      return { engine: fallbackEngine, resolvedLanguage: "zh-CN" };
+      // iOS AppleSpeechEngine.swift:46-51 throws unsupportedLocale instead of substituting another
+      // language; T3VoiceTranscriptionModule.swift:14-20 turns that into null.
+      throw primaryErr as Error;
     }
   }
 

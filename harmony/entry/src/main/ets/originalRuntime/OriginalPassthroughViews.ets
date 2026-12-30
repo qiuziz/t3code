@@ -707,9 +707,9 @@ struct OriginalSymbolView {
 
   build() {
     RNViewBase({ ctx: this.ctx, tag: this.tag }) {
-      if (this.symbolName.length > 0) {
+      if (this.symbolName.length > 0 && resolveSfSymbolResource(this.symbolName) !== undefined) {
         Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph(resolveSfSymbolResource(this.symbolName))
+          SymbolGlyph(resolveSfSymbolResource(this.symbolName) as Resource)
             .fontSize(this.symbolSize)
             .fontWeight(this.symbolWeight)
             .renderingStrategy(this.renderingStrategy)

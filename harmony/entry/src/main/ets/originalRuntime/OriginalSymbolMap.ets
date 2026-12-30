@@ -1,5 +1,5 @@
 // Auto-verified against DevEco SDK sysResource.js (222 SF Symbols -> 184 unique Harmony sys.symbol.*)
-export function resolveSfSymbolResource(name: string): Resource {
+export function resolveSfSymbolResource(name: string): Resource | undefined {
   switch (name) {
     case 'alarm': return $r('sys.symbol.alarm');
     case 'alarm.fill': return $r('sys.symbol.alarm_fill');
@@ -224,6 +224,6 @@ export function resolveSfSymbolResource(name: string): Resource {
     case 'xmark': return $r('sys.symbol.xmark');
     case 'xmark.circle': return $r('sys.symbol.xmark_circle');
     case 'xmark.circle.fill': return $r('sys.symbol.xmark_circle_fill');
-    default: return $r('sys.symbol.circle');
+    default: return undefined;
   }
 }

@@ -54,3 +54,31 @@ iOS 依据：`apps/mobile/modules/t3-native-controls/ios/T3DpopKeys.swift`
 - 单测 `harmony/scripts/dpop-signature-codec.test.mjs`：固定向量 1 为 r 带 `0x00` 符号位、s 只有 1 字节；固定向量 2 为两个整数都不足 32 字节；另用 Node 生成的 P-256 密钥签 200 次，检查 DER→raw→DER 往返一致并能验签；畸形输入应抛错。box 上运行结果：`dpop-signature-codec: all vectors passed`。
 
 状态：未上机验证。桥接层把 `Uint8Array` 以什么形态传给 ArkTS 也未上机确认，代码同时接受 `Uint8Array`、`ArrayBuffer`、数组和带 `length` 的对象。
+
+## 4. 质检官 P2 疑似项
+
+### SF Symbol 未知名称回落
+
+- iOS 依据：`apps/mobile/node_modules/expo-symbols/ios/SymbolView.swift:51-53`，`UIImage(systemName:)` 返回 nil 时直接 return，不设置图片，界面上什么都不画，也不会画圆圈。
+- 鸿蒙原状：`OriginalSymbolMap.ets` 的 `default` 返回 `sys.symbol.circle`。
+- 改动：`default` 改为返回 `undefined`。`OriginalPassthroughViews.ets` 的 `OriginalSymbolView` 和 `OriginalV5NativeHeader.ets` 的菜单图标在结果为 `undefined` 时不渲染 `SymbolGlyph`。顶栏按钮经 `headerButtonSymbol` 得到 `undefined` 时，沿用原来的纯文字按钮。
+- 状态：未上机验证。
+
+### 语音 locale 失败回落 zh-CN
+
+- iOS 依据：`apps/mobile/modules/t3-voice-transcription/ios/AppleSpeechEngine.swift:46-51`，找不到等价 locale 时抛 `unsupportedLocale`，不换成别的语言。`T3VoiceTranscriptionModule.swift:14-20` 把这个错误转成 `null`，JS `voiceTranscription.ios.ts:127-133` 据此报 unsupported-locale。
+- 改动：`OriginalExpoGlassAndVoiceModule.ets` 的 `createSpeechEngineForLocale` 去掉失败后改用 zh-CN 的分支，直接抛出原错误。`prepareAppleSpeech` 捕获后返回 `null`，与 iOS 一致。
+- 状态：未上机验证。
+
+### 顶栏玻璃 BlurStyle.Thin
+
+- iOS 依据：`apps/mobile/node_modules/expo-glass-effect/ios/GlassStyle.swift:11-16` 和 `GlassView.swift:179-180` 使用 `UIGlassEffect` 的 `.regular` / `.clear`，这是 iOS 26 的液态玻璃材质，不是 `UIBlurEffect`。
+- 鸿蒙：SDK 的 `BlurStyle` 只有 Thin、Regular、Thick 等模糊材质（`common.d.ts` 中 BlurStyle 说明），没有液态玻璃对应物。`BlurStyle.Thin` 是模糊近似。换成别的 BlurStyle 也不会变成液态玻璃，所以不改。
+- 状态：未上机验证（未改，依据如上）。
+
+### legacy 栈边缘返回手势
+
+- iOS 依据：`apps/mobile/src/features/layout/nested-stacks.tsx:23` `gestureEnabled: true`；`apps/mobile/src/native/createV5StackNavigator.ios.tsx:188` 只在 `gestureEnabled === false` 或 `preventRemove` 时禁止原生返回。
+- 改动：`OriginalLegacyEnvelope.ets` 的 push 页面加 `parallelGesture` 横向右滑。起点在屏幕左侧 30vp 内、右滑超过 60vp、当前页是栈顶且栈深大于 1、`gestureEnabled` 不为 false、`preventNativeDismiss` 不为 true 时，发出与系统返回键相同的 `hardwareBackPress`，由 React 导航决定是否返回，不直接改 ArkUI 路径。
+- 差异：iOS 是跟手的交互式返回动画，这里只在松手后触发返回，没有跟手动画。
+- 状态：未上机验证。

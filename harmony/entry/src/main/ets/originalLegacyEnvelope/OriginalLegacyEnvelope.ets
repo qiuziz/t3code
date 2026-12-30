@@ -396,6 +396,38 @@ struct OriginalLegacyPushDestination {
     new RNSScreenStack.EventEmitter(this.ctx.rnInstance, route.owner).emit('finishTransitioning', new EmptyLegacyEvent());
   }
 
+  // iOS edge back: nested-stacks.tsx:23 gestureEnabled: true, and
+  // createV5StackNavigator.ios.tsx:188 disables the native pop only when gestureEnabled === false
+  // or preventRemove is set. The gesture asks React to go back through the same hardwareBackPress
+  // path as the system Back key, so preventRemove stays owned by React. It is not interactive.
+  private edgeBackStartXVp: number = -1;
+
+  private onEdgeBackStart(event: GestureEvent): void {
+    this.edgeBackStartXVp = -1;
+    if (!event || !event.fingerList || event.fingerList.length === 0) return;
+    try {
+      this.edgeBackStartXVp = this.getUIContext().px2vp(event.fingerList[0].globalX);
+    } catch (_err) {
+      this.edgeBackStartXVp = -1;
+    }
+  }
+
+  private onEdgeBackEnd(event: GestureEvent): void {
+    const startX = this.edgeBackStartXVp;
+    this.edgeBackStartXVp = -1;
+    if (startX < 0 || startX > 30) return;
+    if (!event || event.offsetX < 60) return;
+    if (!this.isNativeTop(this.slot.identity) || this.pathDepth() <= 1) return;
+    if (liveScreen(this.ctx, this.slot.identity) === undefined) return;
+    const desc = this.ctx.descriptorRegistry.getDescriptor(this.slot.identity.tag);
+    const raw = (desc ? desc.rawProps : undefined) as Record<string, Object> | undefined;
+    if (raw !== undefined && (raw['gestureEnabled'] === false || raw['preventNativeDismiss'] === true)) return;
+    const now = Date.now();
+    if (now - this.lastBackAt < 200) return;
+    this.lastBackAt = now;
+    this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', new EmptyLegacyEvent());
+  }
+
   private requestHeaderBack(): void {
     if (this.headerBack && this.isNativeTop(this.slot.identity) && this.pathDepth() > 1) {
       // NativeStackView dispatches POP with its exact React source/target. It
@@ -471,6 +503,11 @@ struct OriginalLegacyPushDestination {
       this.appearSeen = false;
       this.emitter()?.emit('disappear', new EmptyLegacyEvent());
     })
+    .parallelGesture(
+      PanGesture({ direction: PanDirection.Right, distance: 12 })
+        .onActionStart((event: GestureEvent): void => { this.onEdgeBackStart(event); })
+        .onActionEnd((event: GestureEvent): void => { this.onEdgeBackEnd(event); })
+    )
     .onBackPressed((): boolean => {
       // CPF's system Back goes through RNOH's standard BackHandler, allowing
       // the original React navigator (including its nested v5) to decide.
