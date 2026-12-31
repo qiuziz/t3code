@@ -246,6 +246,7 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
   private sessionSequence: number = 0;
   private previewDownloadSequence: number = 0;
   private lifecycleRegistered: boolean = false;
+  private hostInBackground: boolean = false;
 
   private ensureLifecycleRegistered(): void {
     if (!this.lifecycleRegistered) {
@@ -255,6 +256,7 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
   }
 
   public onHostBackground(): void {
+    this.hostInBackground = true;
     this.sessions.forEach((session: PreviewSession): void => {
       if (session.finished) {
         return;
@@ -271,6 +273,7 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
   }
 
   public onHostForeground(): void {
+    this.hostInBackground = false;
     const snapshot: PreviewSession[] = [];
     this.sessions.forEach((session: PreviewSession): void => {
       if (!session.finished) {
@@ -477,6 +480,7 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       );
       try {
         fs.writeSync(file.fd, body);
+        fs.fsyncSync(file.fd);
       } finally {
         try { fs.closeSync(file); } catch (_) {}
       }
@@ -720,6 +724,10 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
     if (now - session.openedAtMs >= PREVIEW_PROBE_FAILURE_GRACE_MS) {
       const backgroundObserved: boolean = session.sawBackground ||
         PreviewLifecycleHub.backgroundSequence() > session.launchBgSeq;
+      if (this.hostInBackground && backgroundObserved) {
+        this.scheduleKitProbe(session, context, PREVIEW_PROBE_INTERVAL_MS);
+        return;
+      }
       hilog.warn(0x0000, 'T3Preview', 'hasDisplayed unavailable; finishing identifier=%{public}s background=%{public}s',
         session.key, String(backgroundObserved));
       this.completeSession(session);
@@ -745,6 +753,14 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
         }
         const backgroundObserved: boolean = session.sawBackground ||
           PreviewLifecycleHub.backgroundSequence() > session.launchBgSeq;
+        // Opening PreviewKit backgrounds T3 while hipreview is still up, including its first-run
+        // permission dialog. hasDisplayed can be false during that window. Completing here
+        // unlinks the downloaded file before the other process reads it (fileSize 0, 预览失败).
+        // Keep the session and temp file until T3 is foreground again and the preview is gone.
+        if (this.hostInBackground && backgroundObserved) {
+          this.scheduleKitProbe(session, context, PREVIEW_PROBE_INTERVAL_MS);
+          return;
+        }
         if (session.revealed || backgroundObserved) {
           hilog.info(0x0000, 'T3Preview', 'preview closed identifier=%{public}s revealed=%{public}s background=%{public}s',
             session.key, String(session.revealed), String(backgroundObserved));
