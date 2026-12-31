@@ -41,6 +41,10 @@ function headerButtonSvg(iconName: string, title: string): Resource | undefined 
     if (key.includes('line.3.horizontal.decrease')) return $r('app.media.t3_nav_filter');
     if (key.includes('ellipsis')) return $r('app.media.t3_nav_ellipsis');
     if (key.includes('sidebar.left') || key.includes('sidebar.leading')) return $r('app.media.t3_sidebar_left');
+    // An explicit SF Symbol name that has no SVG mapping must return undefined so callers fall
+    // back to the symbol map instead of matching the accessibilityLabel heuristics
+    // (e.g. "Review changes").
+    return undefined;
   }
   const lowerTitle = title.trim().toLowerCase();
   if (lowerTitle === 'terminal' || lowerTitle === 'open terminal') return $r('app.media.t3_nav_terminal');
@@ -63,7 +67,8 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
     if (key.includes('magnifyingglass')) return $r('sys.symbol.magnifyingglass');
     if (key.includes('arrow.up.left.and.arrow.down.right')) return $r('sys.symbol.arrow_up_left_and_arrow_down_right');
     if (key.includes('arrow.down.right.and.arrow.up.left')) return $r('sys.symbol.arrow_down_right_and_arrow_up_left');
-    if (key.includes('sidebar.left') || key.includes('sidebar.leading') || key.includes('sidebar.right')) return $r('sys.symbol.open_sidebar');
+    if (key.includes('sidebar.right')) return $r('sys.symbol.close_sidebar');
+    if (key.includes('sidebar.left') || key.includes('sidebar.leading')) return $r('sys.symbol.open_sidebar');
     if (key.includes('ellipsis')) return $r('sys.symbol.dot_grid_2x1');
     if (key.includes('xmark')) return $r('sys.symbol.xmark');
     if (key.includes('arrow.clockwise')) return $r('sys.symbol.arrow_clockwise');
@@ -101,6 +106,7 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
   if (label.includes('search') || label.includes('搜索')) return $r('sys.symbol.magnifyingglass');
   if (label.includes('maximize')) return $r('sys.symbol.arrow_up_left_and_arrow_down_right');
   if (label.includes('minimize')) return $r('sys.symbol.arrow_down_right_and_arrow_up_left');
+  if (label.includes('close sidebar') || label.includes('hide sidebar')) return $r('sys.symbol.close_sidebar');
   if (label.includes('sidebar') || label.includes('侧边') || label.includes('inspector')) return $r('sys.symbol.open_sidebar');
   if (label.includes('more')) return $r('sys.symbol.dot_grid_2x1');
   if (label.includes('close') || label.includes('关闭')) return $r('sys.symbol.xmark');
@@ -713,11 +719,9 @@ export struct OriginalV5NativeHeader {
     }
     if (!headerPressAllowed(input, config.tag, this.isCurrent())) {
       if (input.disabled || input.owner !== config.tag || !this.isCurrent()) {
-        console.warn(`[OriginalV5NativeHeader] press blocked tag=${tag} title=${input.title} disabled=${input.disabled} reacts=${input.reactsToPress} current=${this.isCurrent()}`);
         return;
       }
     }
-    console.info(`[OriginalV5NativeHeader] press emit headerItemPress tag=${tag} title=${input.title} reacts=${input.reactsToPress}`);
     new RNSStackHeaderItemIOS.EventEmitter(this.ctx.rnInstance, tag).emit('headerItemPress', new EmptyHeaderEvent());
   }
 

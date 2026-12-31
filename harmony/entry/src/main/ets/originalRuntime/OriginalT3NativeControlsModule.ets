@@ -29,6 +29,8 @@ interface PreviewSession {
   sawBackground: boolean;
   revealed: boolean;
   finished: boolean;
+  probing: boolean;
+  probingSinceMs: number;
   probeTimer: number;
   externalTimer: number;
   tempPath: string;
@@ -57,6 +59,7 @@ class PreviewLifecycleHub {
   private static readonly sinks: PreviewHostLifecycleSink[] = [];
   private static backgroundCount: number = 0;
   private static foregroundCount: number = 0;
+  private static hostForeground: boolean = true;
 
   public static addSink(sink: PreviewHostLifecycleSink): void {
     if (PreviewLifecycleHub.sinks.indexOf(sink) < 0) {
@@ -73,6 +76,7 @@ class PreviewLifecycleHub {
 
   public static notifyBackground(): void {
     PreviewLifecycleHub.backgroundCount += 1;
+    PreviewLifecycleHub.hostForeground = false;
     const snapshot: PreviewHostLifecycleSink[] = PreviewLifecycleHub.sinks.slice();
     for (let i: number = 0; i < snapshot.length; i++) {
       try {
@@ -83,6 +87,7 @@ class PreviewLifecycleHub {
 
   public static notifyForeground(): void {
     PreviewLifecycleHub.foregroundCount += 1;
+    PreviewLifecycleHub.hostForeground = true;
     const snapshot: PreviewHostLifecycleSink[] = PreviewLifecycleHub.sinks.slice();
     for (let i: number = 0; i < snapshot.length; i++) {
       try {
@@ -97,6 +102,10 @@ class PreviewLifecycleHub {
 
   public static foregroundSequence(): number {
     return PreviewLifecycleHub.foregroundCount;
+  }
+
+  public static isHostForeground(): boolean {
+    return PreviewLifecycleHub.hostForeground;
   }
 }
 
@@ -294,6 +303,13 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
           clearTimeout(session.probeTimer);
           session.probeTimer = -1;
         }
+        // Returning to the foreground restarts the never-revealed grace window: the window may
+        // have been blocked behind a system consent dialog while the host was backgrounded.
+        session.openedAtMs = Date.now();
+        // A hasDisplayed probe issued before backgrounding may never settle after freeze/unfreeze;
+        // release the in-flight guard so the foreground re-probe is not dropped forever.
+        session.probing = false;
+        session.probingSinceMs = 0;
         const context = this.ctx.uiAbilityContext as common.UIAbilityContext | undefined;
         if (context) {
           this.probeKitDisplayed(session, context);
@@ -356,6 +372,8 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       sawBackground: false,
       revealed: false,
       finished: false,
+      probing: false,
+      probingSinceMs: 0,
       probeTimer: -1,
       externalTimer: -1,
       tempPath: '',
@@ -702,6 +720,19 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
     }
   }
 
+  private finishKitSession(session: PreviewSession): void {
+    if (session.finished) {
+      return;
+    }
+    // Confirm the PreviewKit window is closed before releasing JS/temp cache files so the
+    // viewer never loses its backing file while still on screen.
+    void this.closePreviewSafe().then((): void => {
+      if (!session.finished) {
+        this.completeSession(session);
+      }
+    });
+  }
+
   private scheduleKitProbe(
     session: PreviewSession,
     context: common.UIAbilityContext,
@@ -709,6 +740,10 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
   ): void {
     if (session.finished) {
       return;
+    }
+    if (session.probeTimer >= 0) {
+      clearTimeout(session.probeTimer);
+      session.probeTimer = -1;
     }
     session.probeTimer = setTimeout((): void => {
       session.probeTimer = -1;
@@ -721,16 +756,13 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       return;
     }
     const now: number = Date.now();
-    if (now - session.openedAtMs >= PREVIEW_PROBE_FAILURE_GRACE_MS) {
+    const hostForeground: boolean = PreviewLifecycleHub.isHostForeground();
+    if (hostForeground && now - session.openedAtMs >= PREVIEW_PROBE_FAILURE_GRACE_MS) {
       const backgroundObserved: boolean = session.sawBackground ||
         PreviewLifecycleHub.backgroundSequence() > session.launchBgSeq;
-      if (this.hostInBackground && backgroundObserved) {
-        this.scheduleKitProbe(session, context, PREVIEW_PROBE_INTERVAL_MS);
-        return;
-      }
       hilog.warn(0x0000, 'T3Preview', 'hasDisplayed unavailable; finishing identifier=%{public}s background=%{public}s',
         session.key, String(backgroundObserved));
-      this.completeSession(session);
+      this.finishKitSession(session);
       return;
     }
     this.scheduleKitProbe(session, context, PREVIEW_PROBE_INTERVAL_MS);
@@ -740,8 +772,19 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
     if (session.finished) {
       return;
     }
+    const probeStartedAt: number = Date.now();
+    if (session.probing) {
+      if (probeStartedAt - session.probingSinceMs < PREVIEW_PROBE_INTERVAL_MS * 2) {
+        return;
+      }
+      // Watchdog: a hasDisplayed promise that never settles must not wedge the session.
+      session.probing = false;
+    }
+    session.probing = true;
+    session.probingSinceMs = probeStartedAt;
     try {
       filePreview.hasDisplayed(context).then((displayed: boolean): void => {
+        session.probing = false;
         if (session.finished) {
           return;
         }
@@ -751,6 +794,7 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
           this.scheduleKitProbe(session, context, PREVIEW_PROBE_INTERVAL_MS);
           return;
         }
+        const hostForeground: boolean = PreviewLifecycleHub.isHostForeground();
         const backgroundObserved: boolean = session.sawBackground ||
           PreviewLifecycleHub.backgroundSequence() > session.launchBgSeq;
         // Opening PreviewKit backgrounds T3 while hipreview is still up, including its first-run
@@ -761,10 +805,16 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
           this.scheduleKitProbe(session, context, PREVIEW_PROBE_INTERVAL_MS);
           return;
         }
-        if (session.revealed || backgroundObserved) {
+        if (session.revealed) {
           hilog.info(0x0000, 'T3Preview', 'preview closed identifier=%{public}s revealed=%{public}s background=%{public}s',
             session.key, String(session.revealed), String(backgroundObserved));
-          this.completeSession(session);
+          this.finishKitSession(session);
+          return;
+        }
+        if (!hostForeground) {
+          // The host is backgrounded while PreviewKit launches (or a system consent dialog is
+          // up). hasDisplayed=false here only means "window not created yet", never "closed".
+          this.scheduleKitProbe(session, context, PREVIEW_PROBE_FAST_MS);
           return;
         }
         if (now - session.openedAtMs >= PREVIEW_OPEN_DISPLAY_GRACE_MS) {
@@ -772,18 +822,16 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
           // presentation after a short grace and explicitly close any window that did appear.
           hilog.warn(0x0000, 'T3Preview', 'preview window never reported displayed; closing identifier=%{public}s',
             session.key);
-          void this.closePreviewSafe().then((): void => {
-            if (!session.finished) {
-              this.completeSession(session);
-            }
-          });
+          this.finishKitSession(session);
           return;
         }
         this.scheduleKitProbe(session, context, PREVIEW_PROBE_FAST_MS);
       }).catch((_error: Object): void => {
+        session.probing = false;
         this.handleKitProbeFailure(session, context);
       });
     } catch (_caught) {
+      session.probing = false;
       this.handleKitProbeFailure(session, context);
     }
   }

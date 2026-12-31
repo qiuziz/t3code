@@ -41,7 +41,7 @@ interface EnrichedMarkdownRawProps {
 }
 
 interface MdInlineRun {
-  kind: 'text' | 'bold' | 'italic' | 'code' | 'link';
+  kind: 'text' | 'italic' | 'code' | 'link';
   text: string;
   url: string;
   bold?: boolean;
@@ -602,9 +602,12 @@ export struct OriginalEnrichedMarkdownView {
     try {
       const ui = this.getUIContext();
       for (const run of runs) {
-        const content: string = run.kind === 'code' ? ' ' + run.text + ' ' : run.text;
+        const badgePrefix: string = run.kind === 'link'
+          ? (run.badge === 'thread' ? 'AI ' : (run.badge === 'file' ? '▤ ' : ''))
+          : '';
+        const content: string = run.kind === 'code' ? ' ' + run.text + ' ' : badgePrefix + run.text;
         if (content.length === 0) continue;
-        const bold: boolean = run.kind === 'bold' || run.bold === true || (header && run.kind !== 'code');
+        const bold: boolean = run.bold === true || (header && run.kind !== 'code');
         const px: number = ui.getMeasureUtils().measureText({
           textContent: content,
           fontSize: run.kind === 'code' ? Math.max(11, fontSize - 1) : fontSize,
@@ -666,15 +669,10 @@ export struct OriginalEnrichedMarkdownView {
   private renderTableCell(cell: string, header: boolean, width: number, align: TextAlign) {
     Text() {
       ForEach(parseInlineRuns(cell), (run: MdInlineRun) => {
-        if (run.kind === 'bold') {
-          Span(run.text)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.textColor)
-            .fontSize(Math.max(12, this.baseFontSize - 1))
-        } else if (run.kind === 'italic') {
+        if (run.kind === 'italic') {
           Span(run.text)
             .fontStyle(FontStyle.Italic)
-            .fontWeight(header ? FontWeight.Medium : FontWeight.Normal)
+            .fontWeight(run.bold ? FontWeight.Bold : (header ? FontWeight.Medium : FontWeight.Normal))
             .fontColor(this.textColor)
             .fontSize(Math.max(12, this.baseFontSize - 1))
         } else if (run.kind === 'code') {
@@ -748,14 +746,10 @@ export struct OriginalEnrichedMarkdownView {
   private renderRuns(runs: MdInlineRun[], fontSize: number, bold: boolean): void {
     Text() {
       ForEach(runs, (run: MdInlineRun) => {
-        if (run.kind === 'bold') {
-          Span(run.text)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.textColor)
-            .fontSize(fontSize)
-        } else if (run.kind === 'italic') {
+        if (run.kind === 'italic') {
           Span(run.text)
             .fontStyle(FontStyle.Italic)
+            .fontWeight(run.bold || bold ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(this.textColor)
             .fontSize(fontSize)
         } else if (run.kind === 'code') {

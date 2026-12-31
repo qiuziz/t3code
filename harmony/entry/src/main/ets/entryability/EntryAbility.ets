@@ -67,10 +67,20 @@ export function isPlainThreadDeepLink(uri: string): boolean {
   const pathPart: string = queryAt >= 0 ? uri.substring(0, queryAt) : uri;
   const queryPart: string = queryAt >= 0 ? uri.substring(queryAt + 1) : '';
   if (queryPart.length > 0) {
-    const pairs: string[] = queryPart.split('&');
+    // Match RN appLinks URLSearchParams normalization (trim + strip one leading ?/#/&) fail-closed
+    // so forms like `??prompt=`, `? prompt=` or `?&prompt=` cannot slip past the native prompt gate.
+    const canonical: string = queryPart.trim().replace(/^[?#&]/, '');
+    if (canonical !== queryPart) { return false; }
+    const pairs: string[] = canonical.split('&');
     for (let i: number = 0; i < pairs.length; i++) {
       const equalsAt: number = pairs[i].indexOf('=');
-      const key: string = equalsAt >= 0 ? pairs[i].substring(0, equalsAt) : pairs[i];
+      const rawKey: string = equalsAt >= 0 ? pairs[i].substring(0, equalsAt) : pairs[i];
+      let key: string;
+      try {
+        key = decodeURIComponent(rawKey.split('+').join(' '));
+      } catch (_caught) {
+        return false;
+      }
       if (key === 'prompt') { return false; }
     }
   }

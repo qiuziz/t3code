@@ -795,10 +795,6 @@ type ScrollViewState = {
 };
 
 const IS_ANIMATING_TOUCH_START_THRESHOLD_MS = 16;
-// Harmony: RNOH can drop onMomentumScrollEnd (overscroll/list updates). Without a bound the
-// stale begin timestamp would keep _isAnimating() true forever, so
-// _handleStartShouldSetResponderCapture would swallow every tap inside the scroll view.
-const MAX_MOMENTUM_ANIMATING_MS = 1500;
 
 export type ScrollViewComponentStatics = Readonly<{
   Context: typeof ScrollViewContext,
@@ -1250,8 +1246,26 @@ class ScrollView extends React.Component<ScrollViewProps, ScrollViewState> {
   _handleScroll = (e: ScrollEvent) => {
     this._observedScrollSinceBecomingResponder = true;
     // Actual scroll frames prove deceleration is still running; stale momentum-begin events
-    // without a matching end must not keep the responder-capture gate closed.
-    this._lastScrollEventTime = global.performance.now();
+    // without a matching end must not keep the responder-capture gate closed. A frame that
+    // arrives after a gap since the previous frame starts a new scroll burst, so any unpaired
+    // momentum-begin from an earlier burst is closed here instead of being revived by later
+    // programmatic (streaming follow) frames.
+    const now = global.performance.now();
+    const frameGap = IS_ANIMATING_TOUCH_START_THRESHOLD_MS * 6;
+    const unpairedMomentumBegin =
+      this._lastMomentumScrollEndTime < this._lastMomentumScrollBeginTime;
+    const previousFrameGap =
+      this._lastScrollEventTime > 0 ? now - this._lastScrollEventTime : Infinity;
+    if (
+      unpairedMomentumBegin &&
+      now - this._lastMomentumScrollBeginTime >= frameGap &&
+      previousFrameGap > frameGap
+    ) {
+      // Frames were not flowing continuously from that momentum-begin (it is stale and
+      // unpaired): close it before refreshing the frame timestamp so this frame cannot revive it.
+      this._lastMomentumScrollEndTime = now;
+    }
+    this._lastScrollEventTime = now;
     this.props.onScroll && this.props.onScroll(e);
   };
 
@@ -1428,16 +1442,16 @@ class ScrollView extends React.Component<ScrollViewProps, ScrollViewState> {
     const timeSinceLastMomentumScrollEnd =
       now - this._lastMomentumScrollEndTime;
     // RNOH can emit onMomentumScrollBegin without a matching onMomentumScrollEnd (hidden /
-    // remounted list, layout settle). An unpaired begin only counts while scroll frames are
-    // still arriving (or right at its start); once frames stop, taps must reach the rows again.
+    // remounted list, layout settle). An unpaired begin counts while scroll frames are still
+    // arriving (including long decelerations over 1.5s) or right at its start; once frames
+    // stop, taps reach the rows again.
     const momentumBeginAge = now - this._lastMomentumScrollBeginTime;
     const recentScrollFrames =
       this._lastScrollEventTime > 0 &&
       now - this._lastScrollEventTime < IS_ANIMATING_TOUCH_START_THRESHOLD_MS * 6;
     const momentumBeginWithoutEnd =
       this._lastMomentumScrollEndTime < this._lastMomentumScrollBeginTime &&
-      momentumBeginAge < MAX_MOMENTUM_ANIMATING_MS &&
-      (momentumBeginAge < IS_ANIMATING_TOUCH_START_THRESHOLD_MS * 6 || recentScrollFrames);
+      (recentScrollFrames || momentumBeginAge < IS_ANIMATING_TOUCH_START_THRESHOLD_MS * 6);
     const isAnimating =
       timeSinceLastMomentumScrollEnd < IS_ANIMATING_TOUCH_START_THRESHOLD_MS ||
       momentumBeginWithoutEnd;

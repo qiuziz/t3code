@@ -4,7 +4,6 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const React = require("react");
 const { FlatList, Keyboard, StyleSheet } = require("react-native");
 
-const PROGRAMMATIC_SCROLL_WINDOW_MS = 800;
 const FOLLOW_RETRY_DELAY_MS = 160;
 const USER_RELEASE_SETTLE_MS = 600;
 
@@ -25,8 +24,12 @@ function readInsetNumber(src) {
 }
 
 function endThresholdFor(height, ratio) {
-  const r = typeof ratio === "number" && Number.isFinite(ratio) ? ratio : 0.1;
-  return Math.max(24, (height || 0) * r);
+  const hasExplicitRatio = typeof ratio === "number" && Number.isFinite(ratio);
+  const h = height || 0;
+  // Upstream LegendList keeps a 1px EDGE_POSITION_EPSILON even for an explicit 0 threshold so
+  // sub-pixel clamping/rounding at the end still counts as at-end. The default keeps 0.1/24px.
+  if (hasExplicitRatio) return Math.max(1, h * Math.max(0, ratio));
+  return Math.max(24, h * 0.1);
 }
 
 // Minimal SharedValue<boolean> stand-in for useKeyboardScrollToEnd().freeze. The shim ignores
@@ -185,10 +188,17 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   // End-follow state machine. RNOH does not guarantee onMomentumScrollEnd, so following is only
   // released by a non-programmatic scroll that leaves the end, never by a transient geometry sample.
   const followingEndRef = React.useRef(maintainEndEnabled);
-  const programmaticScrollUntilRef = React.useRef(0);
+  // True while a programmatic scroll-to-end (v button, follow pinning) is chasing the true end.
+  // It is only cleared by a user drag, reaching the end, or an explicit non-end scroll API call.
+  const programmaticEndRef = React.useRef(false);
   const userInteractingRef = React.useRef(false);
   const userReleaseTimerRef = React.useRef(null);
   const followRetryTimerRef = React.useRef(null);
+  // programmaticEndRef clears as soon as a landing frame reaches the currently rendered end, but a
+  // virtualized feed can still render more rows afterwards. This keeps pinning growing content to
+  // the end until the height settles for FOLLOW_RETRY_DELAY_MS.
+  const chasingEndRef = React.useRef(false);
+  const chaseSettleTimerRef = React.useRef(null);
   const loadedKeyRef = React.useRef(null);
   const readyKeyRef = React.useRef(null);
   const onLoadRef = React.useRef(onLoad);
@@ -201,6 +211,25 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   const canFollowNowRef = React.useRef(canFollowNow);
   canFollowNowRef.current = canFollowNow;
 
+  const clearChasingEnd = React.useCallback(function () {
+    chasingEndRef.current = false;
+    if (chaseSettleTimerRef.current !== null) {
+      clearTimeout(chaseSettleTimerRef.current);
+      chaseSettleTimerRef.current = null;
+    }
+  }, []);
+
+  const markChasingEnd = React.useCallback(function () {
+    chasingEndRef.current = true;
+    if (chaseSettleTimerRef.current !== null) {
+      clearTimeout(chaseSettleTimerRef.current);
+    }
+    chaseSettleTimerRef.current = setTimeout(function () {
+      chaseSettleTimerRef.current = null;
+      chasingEndRef.current = false;
+    }, FOLLOW_RETRY_DELAY_MS);
+  }, []);
+
   const clearFollowTimers = React.useCallback(function () {
     if (followRetryTimerRef.current !== null) {
       clearTimeout(followRetryTimerRef.current);
@@ -210,7 +239,9 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
       clearTimeout(userReleaseTimerRef.current);
       userReleaseTimerRef.current = null;
     }
-  }, []);
+    clearChasingEnd();
+    userInteractingRef.current = false;
+  }, [clearChasingEnd]);
 
   const resolveExplicitEndOffset = React.useCallback(function () {
     const m = scrollMetricsRef.current;
@@ -247,20 +278,21 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   );
 
   const scrollToEndProgrammatic = React.useCallback(function (animated) {
-    programmaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_WINDOW_MS;
+    programmaticEndRef.current = true;
+    markChasingEnd();
     scrollToEndWithOffset(animated);
-  }, [scrollToEndWithOffset]);
+  }, [scrollToEndWithOffset, markChasingEnd]);
 
   const scheduleFollowScroll = React.useCallback(
     function () {
-      if (!followingEndRef.current || !canFollowNowRef.current) return;
+      if (!followingEndRef.current || !canFollowNowRef.current || userInteractingRef.current) return;
       scrollToEndProgrammatic(false);
       if (followRetryTimerRef.current === null) {
         // Rows measure in over several frames (markdown/code/images); one trailing retry pins the
         // true padded end without keeping a permanent timer alive.
         followRetryTimerRef.current = setTimeout(function () {
           followRetryTimerRef.current = null;
-          if (!followingEndRef.current || !canFollowNowRef.current) return;
+          if (!followingEndRef.current || !canFollowNowRef.current || userInteractingRef.current) return;
           scrollToEndProgrammatic(false);
         }, FOLLOW_RETRY_DELAY_MS);
       }
@@ -289,7 +321,8 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   const nudgeFollowFromPoll = React.useCallback(
     function () {
       if (!followingEndRef.current || !canFollowNowRef.current) return;
-      if (Date.now() <= programmaticScrollUntilRef.current + 200) return;
+      if (userInteractingRef.current) return;
+      if (programmaticEndRef.current) return;
       const m = scrollMetricsRef.current;
       if (m.contentLength > m.scrollLength && m.distanceFromEnd > 8) {
         scrollToEndProgrammatic(false);
@@ -385,7 +418,8 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
       prevContentHeightRef.current = 0;
       layoutContentLengthRef.current = 0;
       userInteractingRef.current = false;
-      programmaticScrollUntilRef.current = 0;
+      programmaticEndRef.current = false;
+      prependedRef.current = false;
       clearFollowTimers();
       scrollMetricsRef.current = {
         ...scrollMetricsRef.current,
@@ -410,8 +444,11 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
           onLoadRef.current({ elapsedTimeInMs: 0 });
         } catch {}
       }
-      if (!hasData && readyKeyRef.current !== currentKey && typeof onReadyRef.current === "function") {
-        readyKeyRef.current = currentKey;
+      const emptyReadyKey = currentKey + "#empty";
+      if (!hasData && readyKeyRef.current !== emptyReadyKey && typeof onReadyRef.current === "function") {
+        // Reserve a separate slot so the empty-state onReady does not suppress the data-backed
+        // onReady (fallback timer / onContentSizeChange both compare against currentKey).
+        readyKeyRef.current = emptyReadyKey;
         try {
           onReadyRef.current();
         } catch {}
@@ -468,7 +505,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         scrollToIndex: function (params) {
           followingEndRef.current = false;
           clearFollowTimers();
-          programmaticScrollUntilRef.current = 0;
+          programmaticEndRef.current = false;
           try {
             return innerRef.current && innerRef.current.scrollToIndex(params);
           } catch {}
@@ -476,23 +513,47 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         scrollToOffset: function (params) {
           followingEndRef.current = false;
           clearFollowTimers();
-          programmaticScrollUntilRef.current = 0;
+          programmaticEndRef.current = false;
           try {
             return innerRef.current && innerRef.current.scrollToOffset(params);
           } catch {}
         },
         scrollToEnd: function (params) {
-          if (maintainEndEnabled) {
-            followingEndRef.current = true;
-            programmaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_WINDOW_MS;
-          }
           const animated = !(params && params.animated === false);
+          if (maintainEndEnabled) {
+            // A stale post-drag release timer must not re-mark the upcoming programmatic scroll
+            // frames as user interaction and wipe followingEndRef mid-flight.
+            if (userReleaseTimerRef.current !== null) {
+              clearTimeout(userReleaseTimerRef.current);
+              userReleaseTimerRef.current = null;
+            }
+            userInteractingRef.current = false;
+            followingEndRef.current = true;
+            programmaticEndRef.current = true;
+            markChasingEnd();
+            scrollToEndWithOffset(animated);
+            if (followRetryTimerRef.current !== null) {
+              // A retry queued by streaming follow must not fire after an explicit scrollToEnd and
+              // truncate an animated scroll with an animated:false jump.
+              clearTimeout(followRetryTimerRef.current);
+              followRetryTimerRef.current = null;
+            }
+            if (!animated) {
+              followRetryTimerRef.current = setTimeout(function () {
+                followRetryTimerRef.current = null;
+                if (programmaticEndRef.current && followingEndRef.current) {
+                  scrollToEndWithOffset(false);
+                }
+              }, FOLLOW_RETRY_DELAY_MS);
+            }
+            return;
+          }
           scrollToEndWithOffset(animated);
         },
         scrollToItem: function (params) {
           followingEndRef.current = false;
           clearFollowTimers();
-          programmaticScrollUntilRef.current = 0;
+          programmaticEndRef.current = false;
           try {
             return innerRef.current && innerRef.current.scrollToItem(params);
           } catch {}
@@ -544,7 +605,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         scrollIndexIntoView: function (params) {
           followingEndRef.current = false;
           clearFollowTimers();
-          programmaticScrollUntilRef.current = 0;
+          programmaticEndRef.current = false;
           try {
             return innerRef.current && innerRef.current.scrollToIndex(params);
           } catch {}
@@ -558,7 +619,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         },
       };
     },
-    [maintainEndEnabled, clearFollowTimers, scrollToEndWithOffset, firstKey],
+    [maintainEndEnabled, clearFollowTimers, markChasingEnd, scrollToEndWithOffset, firstKey],
   );
 
   const wrappedOnScroll = React.useCallback(
@@ -577,17 +638,20 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
           const startThresholdPx = Math.max(32, h * startThresholdRatio);
           const isAtEnd = y + h >= ch - endThresholdPx;
           const isAtStart = y <= 4;
-          const withinProgrammatic = Date.now() < programmaticScrollUntilRef.current;
+          const withinProgrammatic = programmaticEndRef.current;
           const initialNotScrolled =
             !!initialScrollAtEnd && initialScrolledKeyRef.current !== currentKey;
-          if (
-            maintainEndEnabled &&
-            !initialNotScrolled &&
-            (userInteractingRef.current || !withinProgrammatic)
-          ) {
-            // Only a user scroll that leaves the end releases following. Geometry changes while
-            // following are absorbed by the content-size/inset scheduling above.
+          if (maintainEndEnabled && !initialNotScrolled && (!withinProgrammatic || userInteractingRef.current)) {
+            // A real user drag always wins: a streaming content-size change or follow retry that
+            // re-arms programmaticEndRef during the drag must not swallow the user's onScroll
+            // frames. Residual userInteractingRef after drag release keeps clearing once at end.
             followingEndRef.current = dist <= endThresholdPx;
+            if (userInteractingRef.current && dist > endThresholdPx) {
+              programmaticEndRef.current = false;
+            }
+          }
+          if (programmaticEndRef.current && !userInteractingRef.current && dist <= endThresholdPx) {
+            programmaticEndRef.current = false;
           }
           scrollMetricsRef.current = {
             ...scrollMetricsRef.current,
@@ -661,6 +725,11 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         initialScrolledKeyRef.current !== currentKey;
       const canAutoFollow = !!maintainScrollAtEnd || initialPending;
 
+      if (prependedRef.current && (followingEndRef.current || !maintainVisibleContentPosition)) {
+        // While pinned to the end the content-size pass below already keeps the end anchored;
+        // consume the prepend marker so a later unrelated height growth is not mistaken for it.
+        prependedRef.current = false;
+      }
       if (
         maintainVisibleContentPosition &&
         prependedRef.current &&
@@ -683,6 +752,16 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         if (ch > 0 && (initialPending || ch !== prevCh)) {
           scheduleFollowScroll();
         }
+      } else if (
+        (chasingEndRef.current || programmaticEndRef.current) &&
+        followingEndRef.current &&
+        !userInteractingRef.current &&
+        ch > prevCh
+      ) {
+        // Virtualized long feeds only report the currently rendered window; keep pinning the
+        // growing content end as more rows measure in until the true end is reached.
+        markChasingEnd();
+        scrollToEndWithOffset(false);
       }
 
       if (hasData && ch > 0 && readyKeyRef.current !== currentKey) {
@@ -708,6 +787,8 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
       onContentSizeChange,
       notifyListeners,
       scheduleFollowScroll,
+      scrollToEndWithOffset,
+      markChasingEnd,
     ],
   );
 
@@ -740,7 +821,13 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   const wrappedOnScrollBeginDrag = React.useCallback(
     function (e) {
       if (maintainEndEnabled) {
+        programmaticEndRef.current = false;
         userInteractingRef.current = true;
+        clearChasingEnd();
+        if (followRetryTimerRef.current !== null) {
+          clearTimeout(followRetryTimerRef.current);
+          followRetryTimerRef.current = null;
+        }
         if (userReleaseTimerRef.current !== null) {
           clearTimeout(userReleaseTimerRef.current);
           userReleaseTimerRef.current = null;
@@ -748,7 +835,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
       }
       if (typeof onScrollBeginDrag === "function") onScrollBeginDrag(e);
     },
-    [onScrollBeginDrag, maintainEndEnabled],
+    [onScrollBeginDrag, maintainEndEnabled, clearChasingEnd],
   );
   const wrappedOnScrollEndDrag = React.useCallback(
     function (e) {
