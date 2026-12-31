@@ -178,6 +178,9 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   const prevFirstKeyRef = React.useRef(null);
   const prevDataLenRef = React.useRef(safeData.length);
   const prevContentHeightRef = React.useRef(0);
+  // Height reported by ScrollView's content layout (contentContainer padding included). RNOH's
+  // native scrollToEnd stops at the last child and leaves contentContainer paddingBottom unseen.
+  const layoutContentLengthRef = React.useRef(0);
   const initialScrolledKeyRef = React.useRef(null);
   // End-follow state machine. RNOH does not guarantee onMomentumScrollEnd, so following is only
   // released by a non-programmatic scroll that leaves the end, never by a transient geometry sample.
@@ -209,14 +212,44 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     }
   }, []);
 
+  const resolveExplicitEndOffset = React.useCallback(function () {
+    const m = scrollMetricsRef.current;
+    const contentLength = Math.max(m.contentLength || 0, layoutContentLengthRef.current || 0);
+    const scrollLength = m.scrollLength || 0;
+    if (contentLength > 0 && scrollLength > 0) {
+      return Math.max(0, contentLength - scrollLength);
+    }
+    return null;
+  }, []);
+
+  const scrollToEndWithOffset = React.useCallback(
+    function (animated) {
+      const list = innerRef.current;
+      if (!list) return;
+      // Prefer an explicit offset computed from the padded content layout. On RNOH,
+      // ScrollView.scrollToEnd aligns the last child's bottom with the viewport and stops short
+      // by exactly the contentContainer paddingBottom (the composer + floating inset), which
+      // leaves the final line under the composer and keeps isAtEnd=false so the v button never hides.
+      const explicitOffset = resolveExplicitEndOffset();
+      if (explicitOffset !== null && typeof list.scrollToOffset === "function") {
+        try {
+          list.scrollToOffset({ offset: explicitOffset, animated: !!animated });
+          return;
+        } catch {}
+      }
+      try {
+        if (typeof list.scrollToEnd === "function") {
+          list.scrollToEnd({ animated: !!animated });
+        }
+      } catch {}
+    },
+    [resolveExplicitEndOffset],
+  );
+
   const scrollToEndProgrammatic = React.useCallback(function (animated) {
     programmaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_WINDOW_MS;
-    try {
-      innerRef.current &&
-        typeof innerRef.current.scrollToEnd === "function" &&
-        innerRef.current.scrollToEnd({ animated: !!animated });
-    } catch {}
-  }, []);
+    scrollToEndWithOffset(animated);
+  }, [scrollToEndWithOffset]);
 
   const scheduleFollowScroll = React.useCallback(
     function () {
@@ -350,6 +383,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
       followingEndRef.current = maintainEndEnabled;
       initialScrolledKeyRef.current = null;
       prevContentHeightRef.current = 0;
+      layoutContentLengthRef.current = 0;
       userInteractingRef.current = false;
       programmaticScrollUntilRef.current = 0;
       clearFollowTimers();
@@ -452,9 +486,8 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
             followingEndRef.current = true;
             programmaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_WINDOW_MS;
           }
-          try {
-            return innerRef.current && innerRef.current.scrollToEnd(params);
-          } catch {}
+          const animated = !(params && params.animated === false);
+          scrollToEndWithOffset(animated);
         },
         scrollToItem: function (params) {
           followingEndRef.current = false;
@@ -525,7 +558,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         },
       };
     },
-    [maintainEndEnabled, clearFollowTimers, firstKey],
+    [maintainEndEnabled, clearFollowTimers, scrollToEndWithOffset, firstKey],
   );
 
   const wrappedOnScroll = React.useCallback(
@@ -535,7 +568,8 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         if (ne && ne.contentOffset && ne.layoutMeasurement && ne.contentSize) {
           const y = ne.contentOffset.y || 0;
           const h = ne.layoutMeasurement.height || 0;
-          const ch = ne.contentSize.height || 0;
+          const reportedCh = ne.contentSize.height || 0;
+          const ch = Math.max(reportedCh, layoutContentLengthRef.current || 0);
           const dist = Math.max(0, ch - (y + h));
           const endThresholdPx = endThresholdFor(h, maintainScrollAtEndThreshold);
           const startThresholdRatio =
@@ -600,6 +634,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     function (w, ch) {
       const prevCh = prevContentHeightRef.current;
       prevContentHeightRef.current = ch;
+      layoutContentLengthRef.current = ch;
       const metrics = scrollMetricsRef.current;
       const h = metrics.scrollLength || 0;
       const y = metrics.scroll || 0;

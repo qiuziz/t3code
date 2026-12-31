@@ -1,10 +1,10 @@
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
+import { http } from '@kit.NetworkKit';
 import { common, Want, wantConstant } from "@kit.AbilityKit";
 import { fileIo as fs, fileUri, picker } from "@kit.CoreFileKit";
 import { filePreview } from "@kit.PreviewKit";
-import { http } from "@kit.NetworkKit";
 import { systemShare } from "@kit.ShareKit";
 import { photoAccessHelper } from "@kit.MediaLibraryKit";
 import { uniformTypeDescriptor as utd } from "@kit.ArkData";
@@ -17,16 +17,9 @@ import {
   derSignatureToRaw,
 } from "./OriginalDpopSignatureCodec";
 
-interface DownloadedPreviewFile {
-  localPath: string;
-  uri: string;
-  ext: string;
-  mimeType: string;
-}
-
 interface PreviewSession {
   key: string;
-  // pending | opening | openingKit | kit | openingExternal | external | sharing
+  // pending | opening | downloading | openingKit | kit | openingExternal | external | sharing
   state: string;
   names: string[];
   selectedIndex: number;
@@ -38,10 +31,16 @@ interface PreviewSession {
   finished: boolean;
   probeTimer: number;
   externalTimer: number;
-  tempFilePath: string;
+  tempPath: string;
   promise: Promise<void>;
   resolve: () => void;
   reject: (error: Error) => void;
+}
+
+interface RemotePreviewMaterial {
+  uri: string;
+  mimeType: string;
+  ext: string;
 }
 
 export interface PreviewHostLifecycleSink {
@@ -114,6 +113,10 @@ const PREVIEW_PROBE_FAST_MS: number = 120;
 const PREVIEW_OPEN_DISPLAY_GRACE_MS: number = 1500;
 const PREVIEW_PROBE_FAILURE_GRACE_MS: number = 4000;
 const EXTERNAL_NO_BACKGROUND_GRACE_MS: number = 1800;
+const REMOTE_PREVIEW_DIR_NAME: string = 't3-preview-remote';
+const REMOTE_PREVIEW_CONNECT_TIMEOUT_MS: number = 15000;
+const REMOTE_PREVIEW_READ_TIMEOUT_MS: number = 60000;
+const REMOTE_PREVIEW_MAX_BYTES: number = 100 * 1024 * 1024;
 
 function stripFileScheme(uri: string): string {
   if (!uri) return "";
@@ -199,6 +202,29 @@ function inferMimeType(ext: string, fallback: string): string {
   }
 }
 
+function normalizeMimeType(raw: string): string {
+  if (!raw) return "";
+  const semi: number = raw.indexOf(";");
+  return (semi >= 0 ? raw.slice(0, semi) : raw).trim().toLowerCase();
+}
+
+function responseHeaderContentType(header: Object | undefined): string {
+  if (!header) return "";
+  try {
+    const rec = header as Record<string, Object>;
+    const keys: string[] = Object.keys(rec);
+    for (let i: number = 0; i < keys.length; i++) {
+      if (keys[i].toLowerCase() === 'content-type') {
+        const value: Object = rec[keys[i]];
+        if (typeof value === 'string') {
+          return normalizeMimeType(value);
+        }
+      }
+    }
+  } catch (_) {}
+  return "";
+}
+
 function resolveUtdType(ext: string): string {
   try {
     const id = utd.getUniformDataTypeByFilenameExtension(`.${ext}`);
@@ -218,6 +244,7 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
 
   private readonly sessions: Map<string, PreviewSession> = new Map();
   private sessionSequence: number = 0;
+  private previewDownloadSequence: number = 0;
   private lifecycleRegistered: boolean = false;
 
   private ensureLifecycleRegistered(): void {
@@ -235,12 +262,7 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       if (session.state === 'openingKit' || session.state === 'kit' ||
         session.state === 'openingExternal' || session.state === 'external') {
         session.sawBackground = true;
-        if (session.tempFilePath.length > 0) {
-      const pathToRemove = session.tempFilePath;
-      session.tempFilePath = "";
-      try { fs.unlinkSync(pathToRemove); } catch (_) {}
-    }
-    if (session.externalTimer >= 0) {
+        if (session.externalTimer >= 0) {
           clearTimeout(session.externalTimer);
           session.externalTimer = -1;
         }
@@ -333,7 +355,7 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       finished: false,
       probeTimer: -1,
       externalTimer: -1,
-      tempFilePath: "",
+      tempPath: '',
       promise: promise,
       resolve: resolveFn,
       reject: rejectFn,
@@ -354,6 +376,132 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
     }
   }
 
+  private removeTempFile(path: string): void {
+    if (!path) return;
+    try {
+      if (fs.accessSync(path)) {
+        fs.unlinkSync(path);
+      }
+    } catch (_) {}
+  }
+
+  private cleanupSessionTemp(session: PreviewSession): void {
+    const path: string = session.tempPath;
+    session.tempPath = '';
+    this.removeTempFile(path);
+  }
+
+  private ensureRemotePreviewTempDir(dirPath: string): void {
+    try {
+      if (!fs.accessSync(dirPath)) {
+        fs.mkdirSync(dirPath, true);
+      }
+    } catch (_) {
+      try { fs.mkdirSync(dirPath, true); } catch (_) {}
+    }
+  }
+
+  private pruneRemotePreviewTempDir(dirPath: string): void {
+    const active: Set<string> = new Set<string>();
+    this.sessions.forEach((session: PreviewSession): void => {
+      if (session.tempPath && session.tempPath.length > 0) {
+        active.add(session.tempPath);
+      }
+    });
+    try {
+      const names: string[] = fs.listFileSync(dirPath);
+      for (let i: number = 0; i < names.length; i++) {
+        const fullPath: string = `${dirPath}/${names[i]}`;
+        if (!active.has(fullPath)) {
+          this.removeTempFile(fullPath);
+        }
+      }
+    } catch (_) {}
+  }
+
+  private async downloadRemotePreview(
+    session: PreviewSession,
+    context: common.UIAbilityContext,
+    url: string,
+    fallbackMime: string
+  ): Promise<RemotePreviewMaterial | null> {
+    const dirPath: string = `${context.cacheDir}/${REMOTE_PREVIEW_DIR_NAME}`;
+    this.ensureRemotePreviewTempDir(dirPath);
+    this.pruneRemotePreviewTempDir(dirPath);
+    const request = http.createHttp();
+    let body: ArrayBuffer | null = null;
+    let headerMimeType: string = '';
+    try {
+      const options: http.HttpRequestOptions = {
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        connectTimeout: REMOTE_PREVIEW_CONNECT_TIMEOUT_MS,
+        readTimeout: REMOTE_PREVIEW_READ_TIMEOUT_MS,
+        usingCache: false,
+        maxLimit: REMOTE_PREVIEW_MAX_BYTES,
+      };
+      const response: http.HttpResponse = await request.request(url, options);
+      if (session.finished) {
+        return null;
+      }
+      const status: number = response.responseCode;
+      if (status < 200 || status >= 300) {
+        throw new Error(`Remote preview download failed: HTTP ${status}`);
+      }
+      headerMimeType = responseHeaderContentType(response.header);
+      if (response.result instanceof ArrayBuffer && response.result.byteLength > 0) {
+        body = response.result;
+      }
+    } finally {
+      try { request.destroy(); } catch (_) {}
+    }
+    if (session.finished) {
+      return null;
+    }
+    if (body === null) {
+      throw new Error('Remote preview download returned an empty body');
+    }
+    const mimeHint: string = headerMimeType.length > 0 ? headerMimeType : fallbackMime;
+    let ext: string = inferExtension(url, mimeHint);
+    if (ext === 'bin' && headerMimeType.length > 0) {
+      ext = inferExtension('', headerMimeType);
+    }
+    const mimeType: string = headerMimeType.length > 0 ? headerMimeType : inferMimeType(ext, fallbackMime);
+    const fileName: string = `preview-${Date.now()}-${++this.previewDownloadSequence}.${ext}`;
+    const destPath: string = `${dirPath}/${fileName}`;
+    session.tempPath = destPath;
+    try {
+      const file = fs.openSync(
+        destPath,
+        fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC
+      );
+      try {
+        fs.writeSync(file.fd, body);
+      } finally {
+        try { fs.closeSync(file); } catch (_) {}
+      }
+    } catch (error) {
+      this.removeTempFile(destPath);
+      session.tempPath = '';
+      throw error instanceof Error ? error : new Error(String(error));
+    }
+    if (session.finished) {
+      this.cleanupSessionTemp(session);
+      return null;
+    }
+    let uri: string = '';
+    try {
+      uri = fileUri.getUriFromPath(destPath);
+    } catch (_) {
+      uri = `file://${destPath}`;
+    }
+    return {
+      uri: uri,
+      mimeType: mimeType,
+      ext: ext,
+    };
+  }
+
   private completeSession(session: PreviewSession): void {
     if (session.finished) {
       return;
@@ -363,6 +511,7 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
     if (this.sessions.get(session.key) === session) {
       this.sessions.delete(session.key);
     }
+    this.cleanupSessionTemp(session);
     session.resolve();
   }
 
@@ -375,6 +524,7 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
     if (this.sessions.get(session.key) === session) {
       this.sessions.delete(session.key);
     }
+    this.cleanupSessionTemp(session);
     session.reject(error);
   }
 
@@ -393,82 +543,6 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
     });
   }
 
-  private inferExtFromContentType(contentType: string, fallbackExt: string): string {
-    const ct = contentType.split(";")[0].trim().toLowerCase();
-    switch (ct) {
-      case "image/png": return "png";
-      case "image/jpeg":
-      case "image/jpg": return "jpg";
-      case "image/webp": return "webp";
-      case "image/gif": return "gif";
-      case "image/svg+xml": return "svg";
-      case "application/pdf": return "pdf";
-      case "video/mp4": return "mp4";
-      case "video/quicktime": return "mov";
-      case "video/webm": return "webm";
-      case "text/plain": return "txt";
-      case "text/markdown": return "md";
-      case "application/json": return "json";
-      default: return fallbackExt || "bin";
-    }
-  }
-
-  private async downloadRemoteToCache(
-    context: common.UIAbilityContext,
-    remoteUrl: string,
-    fallbackExt: string,
-    fallbackMime: string
-  ): Promise<DownloadedPreviewFile | null> {
-    const client = http.createHttp();
-    try {
-      const resp = await client.request(remoteUrl, {
-        method: http.RequestMethod.GET,
-        expectDataType: http.HttpDataType.ARRAY_BUFFER,
-        connectTimeout: 15000,
-        readTimeout: 20000,
-      });
-      if (resp.responseCode < 200 || resp.responseCode >= 300 || !(resp.result instanceof ArrayBuffer)) {
-        return null;
-      }
-      const headers = resp.header as Record<string, Object> | undefined;
-      let contentType = "";
-      if (headers) {
-        const keys = Object.keys(headers);
-        for (let i = 0; i < keys.length; i++) {
-          if (keys[i].toLowerCase() === "content-type") {
-            contentType = String(headers[keys[i]] ?? "");
-            break;
-          }
-        }
-      }
-      const resolvedExt = this.inferExtFromContentType(contentType, fallbackExt);
-      const resolvedMime = inferMimeType(resolvedExt, contentType.split(";")[0].trim() || fallbackMime);
-      const safeExt = resolvedExt.replace(/[^a-zA-Z0-9]/g, "") || "bin";
-      const fileName = `t3_preview_${Date.now()}_${Math.floor(Math.random() * 100000)}.${safeExt}`;
-      const localPath = `${context.cacheDir}/${fileName}`;
-      const fd = fs.openSync(localPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-      try {
-        fs.writeSync(fd.fd, resp.result);
-      } finally {
-        fs.closeSync(fd);
-      }
-      const localUri = fileUri.getUriFromPath(localPath);
-      const result: DownloadedPreviewFile = {
-        localPath: localPath,
-        uri: localUri,
-        ext: safeExt,
-        mimeType: resolvedMime,
-      };
-      return result;
-    } catch (err) {
-      hilog.warn(0x0000, 'T3Preview', 'downloadRemoteToCache failed url=%{public}s err=%{public}s',
-        remoteUrl, String(err));
-      return null;
-    } finally {
-      try { client.destroy(); } catch (_) {}
-    }
-  }
-
   private async openSessionFlow(
     session: PreviewSession,
     uri: string,
@@ -484,30 +558,30 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       this.completeSession(session);
       return;
     }
-    const ext = inferExtension(uri, fallbackMime);
-    const mimeType = inferMimeType(ext, fallbackMime);
-    const displayTitle = (title && title.trim().length > 0) ? title.trim() : `Preview.${ext}`;
-    let previewUri = this.toSandboxUri(uri);
-    let previewMime = mimeType;
-    let previewTitle = displayTitle;
-    if (isRemoteHttpUri(previewUri)) {
-      const downloaded = await this.downloadRemoteToCache(context, previewUri, ext, mimeType);
+    const remoteSource: boolean = isRemoteHttpUri(uri);
+    let ext = inferExtension(uri, fallbackMime);
+    let mimeType = inferMimeType(ext, fallbackMime);
+    let targetUri = this.toSandboxUri(uri);
+
+    if (remoteSource) {
+      // PreviewKit cannot open remote http(s) URLs and the old startAbility path handed them to
+      // the system browser. Download into the app cache first, then use the same local PreviewKit
+      // session/close-detection flow as local attachments.
+      session.state = 'downloading';
+      const material: RemotePreviewMaterial | null =
+        await this.downloadRemotePreview(session, context, uri, fallbackMime);
       if (session.finished) {
-        if (downloaded) {
-          try { fs.unlinkSync(downloaded.localPath); } catch (_) {}
-        }
         return;
       }
-      if (downloaded) {
-        session.tempFilePath = downloaded.localPath;
-        previewUri = downloaded.uri;
-        previewMime = downloaded.mimeType;
-        if (!title || title.trim().length === 0) {
-          previewTitle = `Preview.${downloaded.ext}`;
-        }
+      if (material === null) {
+        this.completeSession(session);
+        return;
       }
+      targetUri = material.uri;
+      mimeType = material.mimeType;
+      ext = material.ext;
     }
-    const targetUri = previewUri;
+    const displayTitle = (title && title.trim().length > 0) ? title.trim() : `Preview.${ext}`;
 
     if (!isRemoteHttpUri(targetUri)) {
       let canOpen: boolean = false;
@@ -521,9 +595,9 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       }
       if (canOpen) {
         const info: filePreview.PreviewInfo = {
-          title: previewTitle,
+          title: displayTitle,
           uri: targetUri,
-          mimeType: previewMime,
+          mimeType: mimeType,
         };
         const kitBgSeq: number = PreviewLifecycleHub.backgroundSequence();
         const kitFgSeq: number = PreviewLifecycleHub.foregroundSequence();
@@ -557,6 +631,14 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       }
     }
     if (session.finished) {
+      return;
+    }
+    if (remoteSource || isRemoteHttpUri(targetUri)) {
+      // Remote media must never be redirected to an external browser. If PreviewKit declined the
+      // downloaded file, complete the session instead of launching startAbility.
+      hilog.warn(0x0000, 'T3Preview', 'PreviewKit unavailable for remote media; refusing external viewer identifier=%{public}s',
+        session.key);
+      this.completeSession(session);
       return;
     }
 
@@ -769,11 +851,14 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       return;
     }
     const shouldCloseWindow: boolean = session.state === 'kit';
+    const tempPath: string = session.tempPath;
+    session.tempPath = '';
     this.completeSession(session);
     if (shouldCloseWindow) {
       // While openPreview is still in flight, openSessionFlow closes the window once it resolves.
       await this.closePreviewSafe();
     }
+    this.removeTempFile(tempPath);
   }
 
   private async saveViaPicker(srcPath: string, suggestedName: string): Promise<void> {
