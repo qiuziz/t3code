@@ -684,8 +684,7 @@ export struct OriginalEnrichedMarkdownView {
             .fontColor(this.codeTextColor)
             .textBackgroundStyle({ color: this.inlineCodeBg, radius: 4 })
         } else if (run.kind === 'link') {
-          const badgeText: string = run.badge === 'thread' ? 'AI ' : (run.badge === 'file' ? '▤ ' : '');
-          Span(badgeText + run.text)
+          Span((run.badge === 'thread' ? 'AI ' : (run.badge === 'file' ? '▤ ' : '')) + run.text)
             .fontWeight(run.bold ? FontWeight.Bold : (header ? FontWeight.Medium : FontWeight.Normal))
             .fontColor(run.badge === 'thread' ? '#7C3AED' : this.linkColor)
             .fontSize(Math.max(12, this.baseFontSize - 1))
@@ -766,8 +765,7 @@ export struct OriginalEnrichedMarkdownView {
             .fontColor(this.codeTextColor)
             .textBackgroundStyle({ color: this.inlineCodeBg, radius: 4 })
         } else if (run.kind === 'link') {
-          const badgeText: string = run.badge === 'thread' ? 'AI ' : (run.badge === 'file' ? '▤ ' : '');
-          Span(badgeText + run.text)
+          Span((run.badge === 'thread' ? 'AI ' : (run.badge === 'file' ? '▤ ' : '')) + run.text)
             .fontWeight(run.bold ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(run.badge === 'thread' ? '#7C3AED' : this.linkColor)
             .fontSize(fontSize)
