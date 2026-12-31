@@ -718,6 +718,20 @@ struct OriginalLegacyEnvelopeHost {
   private publishDetachedSheets(rows: LegacyRouteRow[], presented: LegacyRoute[]): void {
     const shown: Set<number> = new Set();
     for (const route of presented) shown.add(route.tag);
+    console.info(`[LegacyEnvelope][diag] hostTag=${this.tag} rows=${rows.length}`);
+    for (const row of rows) {
+      const rowPresentation = row.presentation ?? 'push';
+      const rowIsModal = row.type === 'RNSModalScreen';
+      const rowIsSheet = rowPresentation === 'formSheet' || rowPresentation === 'pageSheet' ||
+        rowPresentation === 'modal' || rowPresentation === 'fullScreenModal' ||
+        rowPresentation === 'containedModal' || rowPresentation === 'transparentModal' ||
+        rowPresentation === 'containedTransparentModal';
+      const rowContentExists = this.ctx.getContentForTag(row.tag) !== undefined;
+      const rowPassesFilter = row.owner === this.tag && row.activity === 2 &&
+        (rowIsModal || row.type === 'RNSScreen') && (rowIsSheet || rowIsModal) &&
+        !shown.has(row.tag) && (rowIsModal || row.hasRealScene) && rowContentExists;
+      console.info(`[LegacyEnvelope][diag] hostTag=${this.tag} rowTag=${row.tag} owner=${row.owner} activity=${row.activity} presentation=${rowPresentation} type=${row.type} hasRealScene=${row.hasRealScene} contentExists=${rowContentExists} passesFilter=${rowPassesFilter}`);
+    }
     const next: LegacyDestinationSlot[] = [];
     for (const row of rows) {
       if (row.owner !== this.tag || row.activity !== 2) continue;
@@ -747,6 +761,7 @@ struct OriginalLegacyEnvelopeHost {
         spec.contentBgColor,
       ));
     }
+    console.info(`[LegacyEnvelope][diag] hostTag=${this.tag} detachedSheetsNext=${next.length} tags=${next.map((slot: LegacyDestinationSlot): string => String(slot.identity.tag)).join(',')}`);
     const same = next.length === this.detachedSheets.length &&
       next.every((slot: LegacyDestinationSlot, i: number): boolean => slot.identity.tag === this.detachedSheets[i].identity.tag);
     if (!same) this.detachedSheets = next;
