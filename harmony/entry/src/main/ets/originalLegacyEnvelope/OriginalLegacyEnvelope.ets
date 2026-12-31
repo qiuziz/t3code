@@ -384,8 +384,12 @@ struct OriginalLegacyPushDestination {
     const props = headerProjection(header);
     if (!supportedLegacyHeader(props)) {
       // Preserve the scene; do not invent an alternative header for a new unsupported configuration.
+      // Still emit headerHeightChange(0) so useBarInset()/useBarOverlap() do not fall back to
+      // insets.top + IOS_NAV_BAR_HEIGHT (~192px blank space in ThreadSettingsSheet.tsx:1254).
       this.showHeader = false;
+      this.measuredHeaderHeight = 0;
       this.headerBack = false;
+      this.reportHeaderHeight();
       return;
     }
     this.showHeader = !props.hidden;

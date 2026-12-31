@@ -84,6 +84,9 @@ struct CompactStackDestination {
   @State private headerHeight: number = 0;
   private lastViewport?: CompactBodyMeasure;
   private shown: boolean = false;
+  // Guards against late NavDestination onWillDisappear after dismiss(true) already popped the route,
+  // which would otherwise re-arm V5CardStackView.nativePopSource and deadlock threadSelectionDeferral.hold(true).
+  private dismissEmitted: boolean = false;
   private lastBackAt: number = -1000;
   // Header search state lives in the native V5 header; system Back closes search before routing.
   private headerBackDismiss?: () => boolean = undefined;
@@ -193,7 +196,13 @@ struct CompactStackDestination {
       if (screen.rawProps.preventNativeDismiss === true) {
         this.getEmitter()?.emit('nativeDismissPrevented', new CompactLifecyclePayload());
       } else {
-        this.getEmitter()?.emit('dismiss', new CompactDismissPayload(true));
+        // Match UIKit pop lifecycle order (willDisappear -> didDisappear -> dismiss(true)) so
+        // createV5StackNavigator.ios.tsx:204-256 never leaks nativePopSource / threadSelectionDeferral.hold(true).
+        this.dismissEmitted = true;
+        const emitter = this.getEmitter();
+        emitter?.emit('willDisappear', new CompactLifecyclePayload());
+        emitter?.emit('didDisappear', new CompactLifecyclePayload());
+        emitter?.emit('dismiss', new CompactDismissPayload(true));
       }
       return;
     }
@@ -268,6 +277,7 @@ struct CompactStackDestination {
       })
       .onShown((): void => {
         this.shown = true;
+        this.dismissEmitted = false;
         this.syncTop();
         const entry = activeCompactBackHandlers.get(this.destination.identity.tag);
         if (entry !== undefined) {
@@ -276,10 +286,16 @@ struct CompactStackDestination {
         }
         this.getEmitter()?.emit('didAppear', new CompactLifecyclePayload());
       })
-      .onWillDisappear((): void => { this.getEmitter()?.emit('willDisappear', new CompactLifecyclePayload()); })
+      .onWillDisappear((): void => {
+        if (!this.dismissEmitted) {
+          this.getEmitter()?.emit('willDisappear', new CompactLifecyclePayload());
+        }
+      })
       .onHidden((): void => {
         this.shown = false;
-        this.getEmitter()?.emit('didDisappear', new CompactLifecyclePayload());
+        if (!this.dismissEmitted) {
+          this.getEmitter()?.emit('didDisappear', new CompactLifecyclePayload());
+        }
       })
       .onTouch((event: TouchEvent): void => { this.onEdgeBackTouch(event); })
       .parallelGesture(

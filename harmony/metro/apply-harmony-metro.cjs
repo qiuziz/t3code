@@ -213,6 +213,14 @@ module.exports = function applyHarmonyMetro(baseConfig) {
         resolved &&
         resolved.type === "sourceFile" &&
         typeof resolved.filePath === "string" &&
+        /\/react-native-screens\/(src|lib\/commonjs|lib\/module)\/components\/modals\/sheet\/SheetBase\.(tsx|ts|js)$/.test(
+          resolved.filePath,
+        )
+      ) {
+        return { filePath: path.join(shimsDir, "formSheet.js"), type: "sourceFile" };
+      }
+      if (
+        typeof resolved.filePath === "string" &&
         resolved.filePath.endsWith("/expo-file-system/build/ExpoFileSystem.js")
       ) {
         return { filePath: path.join(shimsDir, "expoFileSystem.js"), type: "sourceFile" };

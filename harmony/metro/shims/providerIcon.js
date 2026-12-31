@@ -149,7 +149,7 @@ function ProviderIcon(props) {
       React.createElement(
         Defs,
         null,
-        packageIcon.paths.map(function (p) {
+        packageIcon.paths.map(function (p, idx) {
           if (!p.gradient) return null;
           return React.createElement(
             LinearGradient,
@@ -213,9 +213,7 @@ function ProviderInstanceIcon(props) {
   // RNOH Yoga under-measures bold small text, so enforce a safe minWidth for both
   // corner and inline badges (e.g. "CB" in Favorites/rail rows) so 2-char initials never clip to 1 char.
   var minBadgeWidth =
-    badgeStr.length >= 2
-      ? Math.max(tab.cornerWidth + 2, 24)
-      : Math.max(tab.height + 2, 16);
+    badgeStr.length >= 2 ? Math.max(tab.cornerWidth + 2, 24) : Math.max(tab.height + 2, 16);
   var badgeFontSize = Math.max(8, tab.fontSize - 1);
 
   var badge = props.showBadge
@@ -236,9 +234,7 @@ function ProviderInstanceIcon(props) {
               flexShrink: 0,
               zIndex: 2,
             },
-            corner
-              ? {}
-              : { marginLeft: -tab.overlap, marginBottom: -tab.drop },
+            corner ? {} : { marginLeft: -tab.overlap, marginBottom: -tab.drop },
             props.surfaceColor ? { borderColor: props.surfaceColor } : {},
           ),
         },
@@ -267,7 +263,13 @@ function ProviderInstanceIcon(props) {
 
   return React.createElement(
     View,
-    { style: { flexDirection: "row", alignItems: "flex-end" } },
+    {
+      style: {
+        flexDirection: "row",
+        alignItems: "flex-end",
+        marginRight: corner && badge ? Math.max(8, minBadgeWidth - tab.overlap + 2) : 0,
+      },
+    },
     React.createElement(ProviderIcon, {
       iconUrl: props.iconUrl,
       provider: props.provider,

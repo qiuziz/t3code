@@ -4,6 +4,7 @@ import { window } from '@kit.ArkUI';
 import { common, Want, wantConstant } from "@kit.AbilityKit";
 import { fileIo as fs, fileUri, picker } from "@kit.CoreFileKit";
 import { filePreview } from "@kit.PreviewKit";
+import { http } from "@kit.NetworkKit";
 import { systemShare } from "@kit.ShareKit";
 import { photoAccessHelper } from "@kit.MediaLibraryKit";
 import { uniformTypeDescriptor as utd } from "@kit.ArkData";
@@ -15,6 +16,13 @@ import {
   bytesToBigint,
   derSignatureToRaw,
 } from "./OriginalDpopSignatureCodec";
+
+interface DownloadedPreviewFile {
+  localPath: string;
+  uri: string;
+  ext: string;
+  mimeType: string;
+}
 
 interface PreviewSession {
   key: string;
@@ -30,6 +38,7 @@ interface PreviewSession {
   finished: boolean;
   probeTimer: number;
   externalTimer: number;
+  tempFilePath: string;
   promise: Promise<void>;
   resolve: () => void;
   reject: (error: Error) => void;
@@ -226,7 +235,12 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       if (session.state === 'openingKit' || session.state === 'kit' ||
         session.state === 'openingExternal' || session.state === 'external') {
         session.sawBackground = true;
-        if (session.externalTimer >= 0) {
+        if (session.tempFilePath.length > 0) {
+      const pathToRemove = session.tempFilePath;
+      session.tempFilePath = "";
+      try { fs.unlinkSync(pathToRemove); } catch (_) {}
+    }
+    if (session.externalTimer >= 0) {
           clearTimeout(session.externalTimer);
           session.externalTimer = -1;
         }
@@ -319,6 +333,7 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       finished: false,
       probeTimer: -1,
       externalTimer: -1,
+      tempFilePath: "",
       promise: promise,
       resolve: resolveFn,
       reject: rejectFn,
@@ -378,6 +393,82 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
     });
   }
 
+  private inferExtFromContentType(contentType: string, fallbackExt: string): string {
+    const ct = contentType.split(";")[0].trim().toLowerCase();
+    switch (ct) {
+      case "image/png": return "png";
+      case "image/jpeg":
+      case "image/jpg": return "jpg";
+      case "image/webp": return "webp";
+      case "image/gif": return "gif";
+      case "image/svg+xml": return "svg";
+      case "application/pdf": return "pdf";
+      case "video/mp4": return "mp4";
+      case "video/quicktime": return "mov";
+      case "video/webm": return "webm";
+      case "text/plain": return "txt";
+      case "text/markdown": return "md";
+      case "application/json": return "json";
+      default: return fallbackExt || "bin";
+    }
+  }
+
+  private async downloadRemoteToCache(
+    context: common.UIAbilityContext,
+    remoteUrl: string,
+    fallbackExt: string,
+    fallbackMime: string
+  ): Promise<DownloadedPreviewFile | null> {
+    const client = http.createHttp();
+    try {
+      const resp = await client.request(remoteUrl, {
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        connectTimeout: 15000,
+        readTimeout: 20000,
+      });
+      if (resp.responseCode < 200 || resp.responseCode >= 300 || !(resp.result instanceof ArrayBuffer)) {
+        return null;
+      }
+      const headers = resp.header as Record<string, Object> | undefined;
+      let contentType = "";
+      if (headers) {
+        const keys = Object.keys(headers);
+        for (let i = 0; i < keys.length; i++) {
+          if (keys[i].toLowerCase() === "content-type") {
+            contentType = String(headers[keys[i]] ?? "");
+            break;
+          }
+        }
+      }
+      const resolvedExt = this.inferExtFromContentType(contentType, fallbackExt);
+      const resolvedMime = inferMimeType(resolvedExt, contentType.split(";")[0].trim() || fallbackMime);
+      const safeExt = resolvedExt.replace(/[^a-zA-Z0-9]/g, "") || "bin";
+      const fileName = `t3_preview_${Date.now()}_${Math.floor(Math.random() * 100000)}.${safeExt}`;
+      const localPath = `${context.cacheDir}/${fileName}`;
+      const fd = fs.openSync(localPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      try {
+        fs.writeSync(fd.fd, resp.result);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const localUri = fileUri.getUriFromPath(localPath);
+      const result: DownloadedPreviewFile = {
+        localPath: localPath,
+        uri: localUri,
+        ext: safeExt,
+        mimeType: resolvedMime,
+      };
+      return result;
+    } catch (err) {
+      hilog.warn(0x0000, 'T3Preview', 'downloadRemoteToCache failed url=%{public}s err=%{public}s',
+        remoteUrl, String(err));
+      return null;
+    } finally {
+      try { client.destroy(); } catch (_) {}
+    }
+  }
+
   private async openSessionFlow(
     session: PreviewSession,
     uri: string,
@@ -396,7 +487,27 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
     const ext = inferExtension(uri, fallbackMime);
     const mimeType = inferMimeType(ext, fallbackMime);
     const displayTitle = (title && title.trim().length > 0) ? title.trim() : `Preview.${ext}`;
-    const targetUri = this.toSandboxUri(uri);
+    let previewUri = this.toSandboxUri(uri);
+    let previewMime = mimeType;
+    let previewTitle = displayTitle;
+    if (isRemoteHttpUri(previewUri)) {
+      const downloaded = await this.downloadRemoteToCache(context, previewUri, ext, mimeType);
+      if (session.finished) {
+        if (downloaded) {
+          try { fs.unlinkSync(downloaded.localPath); } catch (_) {}
+        }
+        return;
+      }
+      if (downloaded) {
+        session.tempFilePath = downloaded.localPath;
+        previewUri = downloaded.uri;
+        previewMime = downloaded.mimeType;
+        if (!title || title.trim().length === 0) {
+          previewTitle = `Preview.${downloaded.ext}`;
+        }
+      }
+    }
+    const targetUri = previewUri;
 
     if (!isRemoteHttpUri(targetUri)) {
       let canOpen: boolean = false;
@@ -410,9 +521,9 @@ class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHos
       }
       if (canOpen) {
         const info: filePreview.PreviewInfo = {
-          title: displayTitle,
+          title: previewTitle,
           uri: targetUri,
-          mimeType: mimeType,
+          mimeType: previewMime,
         };
         const kitBgSeq: number = PreviewLifecycleHub.backgroundSequence();
         const kitFgSeq: number = PreviewLifecycleHub.foregroundSequence();

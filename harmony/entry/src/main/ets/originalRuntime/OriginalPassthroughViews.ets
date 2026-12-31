@@ -786,6 +786,7 @@ struct OriginalBlurGlassView {
   @State private blurStyle: BlurStyle = BlurStyle.Thin;
   @State private blurColorMode: ThemeColorMode = ThemeColorMode.SYSTEM;
   @State private blurScale: number = 1.0;
+  @State private cornerRadius: number = 0;
   private unregisterDescriptorChangesListener?: () => void = undefined;
 
   private applyDescriptor(desc: Descriptor): void {
@@ -796,6 +797,13 @@ struct OriginalBlurGlassView {
       this.blurScale = Math.max(0, Math.min(1, raw.intensity / 100));
     } else {
       this.blurScale = 1.0;
+    }
+    const rawMap = (desc.rawProps ?? {}) as Record<string, Object>;
+    const br = rawMap['borderRadius'] ?? rawMap['borderTopLeftRadius'];
+    if (typeof br === 'number' && Number.isFinite(br) && br >= 0) {
+      this.cornerRadius = br;
+    } else {
+      this.cornerRadius = 0;
     }
   }
 
@@ -822,6 +830,8 @@ struct OriginalBlurGlassView {
       .height('100%')
       .backgroundColor(this.isGlass ? (this.blurColorMode === ThemeColorMode.DARK ? '#1AFFFFFF' : '#B8FFFFFF') : Color.Transparent)
       .border(this.isGlass ? { width: 1, color: this.blurColorMode === ThemeColorMode.DARK ? '#29FFFFFF' : '#1A000000' } : { width: 0 })
+      .borderRadius(this.cornerRadius)
+      .clip(this.cornerRadius > 0)
       .backgroundBlurStyle(this.blurStyle, {
         colorMode: this.blurColorMode,
         scale: this.blurScale,
