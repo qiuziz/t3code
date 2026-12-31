@@ -866,6 +866,7 @@ class ScrollView extends React.Component<ScrollViewProps, ScrollViewState> {
   _isTouching: boolean = false;
   _lastMomentumScrollBeginTime: number = 0;
   _lastMomentumScrollEndTime: number = 0;
+  _lastScrollEventTime: number = 0;
 
   // Reset to false every time becomes responder. This is used to:
   // - Determine if the scroll view has been scrolled and therefore should
@@ -1248,6 +1249,9 @@ class ScrollView extends React.Component<ScrollViewProps, ScrollViewState> {
 
   _handleScroll = (e: ScrollEvent) => {
     this._observedScrollSinceBecomingResponder = true;
+    // Actual scroll frames prove deceleration is still running; stale momentum-begin events
+    // without a matching end must not keep the responder-capture gate closed.
+    this._lastScrollEventTime = global.performance.now();
     this.props.onScroll && this.props.onScroll(e);
   };
 
@@ -1423,9 +1427,17 @@ class ScrollView extends React.Component<ScrollViewProps, ScrollViewState> {
     const now = global.performance.now();
     const timeSinceLastMomentumScrollEnd =
       now - this._lastMomentumScrollEndTime;
+    // RNOH can emit onMomentumScrollBegin without a matching onMomentumScrollEnd (hidden /
+    // remounted list, layout settle). An unpaired begin only counts while scroll frames are
+    // still arriving (or right at its start); once frames stop, taps must reach the rows again.
+    const momentumBeginAge = now - this._lastMomentumScrollBeginTime;
+    const recentScrollFrames =
+      this._lastScrollEventTime > 0 &&
+      now - this._lastScrollEventTime < IS_ANIMATING_TOUCH_START_THRESHOLD_MS * 6;
     const momentumBeginWithoutEnd =
       this._lastMomentumScrollEndTime < this._lastMomentumScrollBeginTime &&
-      now - this._lastMomentumScrollBeginTime < MAX_MOMENTUM_ANIMATING_MS;
+      momentumBeginAge < MAX_MOMENTUM_ANIMATING_MS &&
+      (momentumBeginAge < IS_ANIMATING_TOUCH_START_THRESHOLD_MS * 6 || recentScrollFrames);
     const isAnimating =
       timeSinceLastMomentumScrollEnd < IS_ANIMATING_TOUCH_START_THRESHOLD_MS ||
       momentumBeginWithoutEnd;

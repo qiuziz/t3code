@@ -209,6 +209,14 @@ function ProviderInstanceIcon(props) {
     props.badgeText != null
       ? props.badgeText
       : displayMod.providerInstanceInitials(props.displayName);
+  var badgeStr = String(labelText != null ? labelText : "");
+  // RNOH Yoga under-measures bold small text, so enforce a safe minWidth for both
+  // corner and inline badges (e.g. "CB" in Favorites/rail rows) so 2-char initials never clip to 1 char.
+  var minBadgeWidth =
+    badgeStr.length >= 2
+      ? Math.max(tab.cornerWidth + 2, 24)
+      : Math.max(tab.height + 2, 16);
+  var badgeFontSize = Math.max(8, tab.fontSize - 1);
 
   var badge = props.showBadge
     ? React.createElement(
@@ -218,17 +226,19 @@ function ProviderInstanceIcon(props) {
           style: Object.assign(
             {
               height: tab.height + 2,
+              minWidth: minBadgeWidth,
+              paddingHorizontal: 4,
               borderRadius: tab.borderRadius,
               borderWidth: 1,
               backgroundColor: accentColor || (isDarkMode ? "#454545" : "#e4e4e7"),
               alignItems: "center",
               justifyContent: "center",
-              overflow: "hidden",
+              flexShrink: 0,
               zIndex: 2,
             },
             corner
-              ? { minWidth: Math.max(tab.cornerWidth + 10, 22), paddingHorizontal: 3, flexShrink: 0 }
-              : { paddingHorizontal: tab.paddingHorizontal, marginLeft: 3, flexShrink: 0 },
+              ? {}
+              : { marginLeft: -tab.overlap, marginBottom: -tab.drop },
             props.surfaceColor ? { borderColor: props.surfaceColor } : {},
           ),
         },
@@ -236,13 +246,13 @@ function ProviderInstanceIcon(props) {
           AppText,
           {
             numberOfLines: 1,
-            ellipsizeMode: "clip",
             style: {
-              fontSize: corner ? Math.max(7, tab.fontSize - 1) : tab.fontSize,
+              fontSize: badgeFontSize,
               fontWeight: "700",
               lineHeight: tab.height,
-              letterSpacing: corner ? 0 : 0.2,
+              letterSpacing: 0,
               includeFontPadding: false,
+              textAlign: "center",
               color: accentColor
                 ? displayMod.providerAccentForegroundColor(accentColor)
                 : isDarkMode
@@ -250,14 +260,14 @@ function ProviderInstanceIcon(props) {
                   : "#171717",
             },
           },
-          labelText,
+          badgeStr,
         ),
       )
     : null;
 
   return React.createElement(
     View,
-    { style: { flexDirection: "row", alignItems: "center" } },
+    { style: { flexDirection: "row", alignItems: "flex-end" } },
     React.createElement(ProviderIcon, {
       iconUrl: props.iconUrl,
       provider: props.provider,
@@ -272,7 +282,7 @@ function ProviderInstanceIcon(props) {
               position: "absolute",
               left: Math.max(0, size - Math.max(4, tab.overlap)),
               bottom: -tab.drop,
-              minWidth: 24,
+              minWidth: Math.max(minBadgeWidth + 4, 28),
               alignItems: "flex-start",
             },
           },

@@ -16,11 +16,95 @@ import {
   derSignatureToRaw,
 } from "./OriginalDpopSignatureCodec";
 
-interface PendingPreviewSession {
+interface PreviewSession {
+  key: string;
+  // pending | opening | openingKit | kit | openingExternal | external | sharing
+  state: string;
   names: string[];
   selectedIndex: number;
-  opened: boolean;
+  openedAtMs: number;
+  launchBgSeq: number;
+  launchFgSeq: number;
+  sawBackground: boolean;
+  revealed: boolean;
+  finished: boolean;
+  probeTimer: number;
+  externalTimer: number;
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (error: Error) => void;
 }
+
+export interface PreviewHostLifecycleSink {
+  onHostForeground(): void;
+  onHostBackground(): void;
+}
+
+/**
+ * Bridges EntryAbility lifecycle into the native controls module. PreviewKit's openPreview()
+ * resolves when the preview window has opened (not when the user closes it), so close detection
+ * needs both hasDisplayed() polling and foreground/background transitions for external viewers.
+ */
+class PreviewLifecycleHub {
+  private static readonly sinks: PreviewHostLifecycleSink[] = [];
+  private static backgroundCount: number = 0;
+  private static foregroundCount: number = 0;
+
+  public static addSink(sink: PreviewHostLifecycleSink): void {
+    if (PreviewLifecycleHub.sinks.indexOf(sink) < 0) {
+      PreviewLifecycleHub.sinks.push(sink);
+    }
+  }
+
+  public static removeSink(sink: PreviewHostLifecycleSink): void {
+    const at: number = PreviewLifecycleHub.sinks.indexOf(sink);
+    if (at >= 0) {
+      PreviewLifecycleHub.sinks.splice(at, 1);
+    }
+  }
+
+  public static notifyBackground(): void {
+    PreviewLifecycleHub.backgroundCount += 1;
+    const snapshot: PreviewHostLifecycleSink[] = PreviewLifecycleHub.sinks.slice();
+    for (let i: number = 0; i < snapshot.length; i++) {
+      try {
+        snapshot[i].onHostBackground();
+      } catch (_caught) {}
+    }
+  }
+
+  public static notifyForeground(): void {
+    PreviewLifecycleHub.foregroundCount += 1;
+    const snapshot: PreviewHostLifecycleSink[] = PreviewLifecycleHub.sinks.slice();
+    for (let i: number = 0; i < snapshot.length; i++) {
+      try {
+        snapshot[i].onHostForeground();
+      } catch (_caught) {}
+    }
+  }
+
+  public static backgroundSequence(): number {
+    return PreviewLifecycleHub.backgroundCount;
+  }
+
+  public static foregroundSequence(): number {
+    return PreviewLifecycleHub.foregroundCount;
+  }
+}
+
+export function notifyPreviewHostBackground(): void {
+  PreviewLifecycleHub.notifyBackground();
+}
+
+export function notifyPreviewHostForeground(): void {
+  PreviewLifecycleHub.notifyForeground();
+}
+
+const PREVIEW_PROBE_INTERVAL_MS: number = 200;
+const PREVIEW_PROBE_FAST_MS: number = 120;
+const PREVIEW_OPEN_DISPLAY_GRACE_MS: number = 1500;
+const PREVIEW_PROBE_FAILURE_GRACE_MS: number = 4000;
+const EXTERNAL_NO_BACKGROUND_GRACE_MS: number = 1800;
 
 function stripFileScheme(uri: string): string {
   if (!uri) return "";
@@ -114,7 +198,7 @@ function resolveUtdType(ext: string): string {
   return utd.UniformDataType.FILE;
 }
 
-class OriginalT3NativeControlsModule extends UITurboModule {
+class OriginalT3NativeControlsModule extends UITurboModule implements PreviewHostLifecycleSink {
   public is24HourFormat(): boolean {
     try {
       return i18n.System.is24HourClock();
@@ -123,8 +207,63 @@ class OriginalT3NativeControlsModule extends UITurboModule {
     }
   }
 
-  private readonly activePreviews: Set<string> = new Set();
-  private readonly pendingSessions: Map<string, PendingPreviewSession> = new Map();
+  private readonly sessions: Map<string, PreviewSession> = new Map();
+  private sessionSequence: number = 0;
+  private lifecycleRegistered: boolean = false;
+
+  private ensureLifecycleRegistered(): void {
+    if (!this.lifecycleRegistered) {
+      this.lifecycleRegistered = true;
+      PreviewLifecycleHub.addSink(this);
+    }
+  }
+
+  public onHostBackground(): void {
+    this.sessions.forEach((session: PreviewSession): void => {
+      if (session.finished) {
+        return;
+      }
+      if (session.state === 'openingKit' || session.state === 'kit' ||
+        session.state === 'openingExternal' || session.state === 'external') {
+        session.sawBackground = true;
+        if (session.externalTimer >= 0) {
+          clearTimeout(session.externalTimer);
+          session.externalTimer = -1;
+        }
+      }
+    });
+  }
+
+  public onHostForeground(): void {
+    const snapshot: PreviewSession[] = [];
+    this.sessions.forEach((session: PreviewSession): void => {
+      if (!session.finished) {
+        snapshot.push(session);
+      }
+    });
+    for (let i: number = 0; i < snapshot.length; i++) {
+      const session: PreviewSession = snapshot[i];
+      if (session.finished) {
+        continue;
+      }
+      if (session.state === 'external') {
+        if (session.sawBackground || PreviewLifecycleHub.backgroundSequence() > session.launchBgSeq) {
+          this.completeSession(session);
+        }
+      } else if (session.state === 'kit') {
+        if (session.probeTimer >= 0) {
+          clearTimeout(session.probeTimer);
+          session.probeTimer = -1;
+        }
+        const context = this.ctx.uiAbilityContext as common.UIAbilityContext | undefined;
+        if (context) {
+          this.probeKitDisplayed(session, context);
+        } else {
+          this.completeSession(session);
+        }
+      }
+    }
+  }
 
   private toSandboxUri(rawUri: string): string {
     if (isRemoteHttpUri(rawUri)) {
@@ -141,60 +280,302 @@ class OriginalT3NativeControlsModule extends UITurboModule {
     }
   }
 
-  private async openPreviewInternal(
+  private async closePreviewSafe(): Promise<void> {
+    const context = this.ctx.uiAbilityContext as common.UIAbilityContext | undefined;
+    if (!context) {
+      return;
+    }
+    try {
+      await filePreview.closePreview(context);
+    } catch (_) {}
+  }
+
+  private createSession(identifier: string, names: string[], selectedIndex: number): PreviewSession {
+    let resolveFn: () => void = (): void => {};
+    let rejectFn: (error: Error) => void = (_error: Error): void => {};
+    const promise: Promise<void> = new Promise<void>((resolve, reject): void => {
+      resolveFn = resolve;
+      rejectFn = reject;
+    });
+    const key: string = (typeof identifier === 'string' && identifier.length > 0)
+      ? identifier
+      : `__t3_preview_${++this.sessionSequence}`;
+    const existing = this.sessions.get(key);
+    if (existing !== undefined) {
+      // A caller reused an identifier without unmounting the previous presentation. Release the
+      // older promise so the shared modal cannot stay stuck; the singleton preview is reused.
+      this.completeSession(existing);
+    }
+    const session: PreviewSession = {
+      key: key,
+      state: 'pending',
+      names: names,
+      selectedIndex: selectedIndex,
+      openedAtMs: 0,
+      launchBgSeq: PreviewLifecycleHub.backgroundSequence(),
+      launchFgSeq: PreviewLifecycleHub.foregroundSequence(),
+      sawBackground: false,
+      revealed: false,
+      finished: false,
+      probeTimer: -1,
+      externalTimer: -1,
+      promise: promise,
+      resolve: resolveFn,
+      reject: rejectFn,
+    };
+    this.sessions.set(key, session);
+    this.ensureLifecycleRegistered();
+    return session;
+  }
+
+  private clearTimers(session: PreviewSession): void {
+    if (session.probeTimer >= 0) {
+      clearTimeout(session.probeTimer);
+      session.probeTimer = -1;
+    }
+    if (session.externalTimer >= 0) {
+      clearTimeout(session.externalTimer);
+      session.externalTimer = -1;
+    }
+  }
+
+  private completeSession(session: PreviewSession): void {
+    if (session.finished) {
+      return;
+    }
+    this.clearTimers(session);
+    session.finished = true;
+    if (this.sessions.get(session.key) === session) {
+      this.sessions.delete(session.key);
+    }
+    session.resolve();
+  }
+
+  private failSession(session: PreviewSession, error: Error): void {
+    if (session.finished) {
+      return;
+    }
+    this.clearTimers(session);
+    session.finished = true;
+    if (this.sessions.get(session.key) === session) {
+      this.sessions.delete(session.key);
+    }
+    session.reject(error);
+  }
+
+  private launchSession(
+    session: PreviewSession,
     uri: string,
     title: string,
-    identifier: string,
+    fallbackMime: string
+  ): void {
+    if (session.finished) {
+      return;
+    }
+    session.state = 'opening';
+    this.openSessionFlow(session, uri, title, fallbackMime).catch((error: Object): void => {
+      this.failSession(session, error instanceof Error ? error : new Error(String(error)));
+    });
+  }
+
+  private async openSessionFlow(
+    session: PreviewSession,
+    uri: string,
+    title: string,
     fallbackMime: string
   ): Promise<void> {
     if (!uri) {
+      this.completeSession(session);
       return;
     }
     const context = this.ctx.uiAbilityContext as common.UIAbilityContext | undefined;
     if (!context) {
+      this.completeSession(session);
       return;
     }
     const ext = inferExtension(uri, fallbackMime);
     const mimeType = inferMimeType(ext, fallbackMime);
     const displayTitle = (title && title.trim().length > 0) ? title.trim() : `Preview.${ext}`;
     const targetUri = this.toSandboxUri(uri);
-    const key = identifier || targetUri;
-    this.activePreviews.add(key);
 
-    try {
-      if (!isRemoteHttpUri(targetUri)) {
+    if (!isRemoteHttpUri(targetUri)) {
+      let canOpen: boolean = false;
+      try {
+        canOpen = await filePreview.canPreview(context, targetUri);
+      } catch (_previewErr) {
+        canOpen = false;
+      }
+      if (session.finished) {
+        return;
+      }
+      if (canOpen) {
+        const info: filePreview.PreviewInfo = {
+          title: displayTitle,
+          uri: targetUri,
+          mimeType: mimeType,
+        };
+        const kitBgSeq: number = PreviewLifecycleHub.backgroundSequence();
+        const kitFgSeq: number = PreviewLifecycleHub.foregroundSequence();
+        session.state = 'openingKit';
+        session.launchBgSeq = kitBgSeq;
+        session.launchFgSeq = kitFgSeq;
+        let opened: boolean = false;
         try {
-          const canOpen: boolean = await filePreview.canPreview(context, targetUri);
-          if (canOpen) {
-            const info: filePreview.PreviewInfo = {
-              title: displayTitle,
-              uri: targetUri,
-              mimeType: mimeType,
-            };
-            await filePreview.openPreview(context, info);
+          // PreviewKit resolves when the preview window has been opened, NOT when the user
+          // closes it. Keep this session's promise pending until close is actually observed.
+          await filePreview.openPreview(context, info);
+          opened = true;
+        } catch (_previewErr) {
+          opened = false;
+        }
+        if (opened) {
+          if (session.finished) {
+            // The JS modal was dismissed while openPreview was in flight. The window exists
+            // now, so closePreview is effective (calling it before creation is a no-op).
+            await this.closePreviewSafe();
             return;
           }
-        } catch (_previewErr) {
-          // Fall through to system viewData ability
+          session.state = 'kit';
+          session.openedAtMs = Date.now();
+          session.revealed = false;
+          session.sawBackground = session.sawBackground ||
+            PreviewLifecycleHub.backgroundSequence() > kitBgSeq;
+          this.scheduleKitProbe(session, context, 0);
+          return;
         }
       }
+    }
+    if (session.finished) {
+      return;
+    }
 
-      const want: Want = {
-        action: "ohos.want.action.viewData",
-        uri: targetUri,
-        type: mimeType,
-        flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION,
-      };
-      try {
-        await context.startAbility(want);
+    const want: Want = {
+      action: "ohos.want.action.viewData",
+      uri: targetUri,
+      type: mimeType,
+      flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION,
+    };
+    const externalBgSeq: number = PreviewLifecycleHub.backgroundSequence();
+    const externalFgSeq: number = PreviewLifecycleHub.foregroundSequence();
+    session.state = 'openingExternal';
+    session.launchBgSeq = externalBgSeq;
+    session.launchFgSeq = externalFgSeq;
+    try {
+      // startAbility resolves once the other ability has been launched, not when the user
+      // returns. Hold the presentation until our ability backgrounds and comes back, or until
+      // it becomes clear the ability stayed in the foreground (multi-window viewer).
+      await context.startAbility(want);
+    } catch (_viewErr) {
+      if (session.finished) {
         return;
-      } catch (_viewErr) {
-        if (!isRemoteHttpUri(uri)) {
-          await this.shareFileFromSource(uri, displayTitle, "");
-        }
       }
-    } finally {
-      this.activePreviews.delete(key);
+      if (!isRemoteHttpUri(uri)) {
+        session.state = 'sharing';
+        await this.shareFileFromSource(uri, displayTitle, "");
+        this.completeSession(session);
+      } else {
+        this.completeSession(session);
+      }
+      return;
+    }
+    if (session.finished) {
+      return;
+    }
+    session.state = 'external';
+    session.openedAtMs = Date.now();
+    session.sawBackground = session.sawBackground ||
+      PreviewLifecycleHub.backgroundSequence() > externalBgSeq;
+    if (session.sawBackground && PreviewLifecycleHub.foregroundSequence() > externalFgSeq) {
+      // The external viewer opened and was dismissed before startAbility resolved.
+      this.completeSession(session);
+      return;
+    }
+    if (!session.sawBackground) {
+      session.externalTimer = setTimeout((): void => {
+        session.externalTimer = -1;
+        if (session.finished) {
+          return;
+        }
+        if (!session.sawBackground && PreviewLifecycleHub.backgroundSequence() <= session.launchBgSeq) {
+          // No background transition followed startAbility: the viewer did not take over our
+          // ability (or was shown in another window). Do not keep the shared modal pending.
+          this.completeSession(session);
+        }
+      }, EXTERNAL_NO_BACKGROUND_GRACE_MS);
+    }
+  }
+
+  private scheduleKitProbe(
+    session: PreviewSession,
+    context: common.UIAbilityContext,
+    delayMs: number
+  ): void {
+    if (session.finished) {
+      return;
+    }
+    session.probeTimer = setTimeout((): void => {
+      session.probeTimer = -1;
+      this.probeKitDisplayed(session, context);
+    }, delayMs);
+  }
+
+  private handleKitProbeFailure(session: PreviewSession, context: common.UIAbilityContext): void {
+    if (session.finished) {
+      return;
+    }
+    const now: number = Date.now();
+    if (now - session.openedAtMs >= PREVIEW_PROBE_FAILURE_GRACE_MS) {
+      const backgroundObserved: boolean = session.sawBackground ||
+        PreviewLifecycleHub.backgroundSequence() > session.launchBgSeq;
+      hilog.warn(0x0000, 'T3Preview', 'hasDisplayed unavailable; finishing identifier=%{public}s background=%{public}s',
+        session.key, String(backgroundObserved));
+      this.completeSession(session);
+      return;
+    }
+    this.scheduleKitProbe(session, context, PREVIEW_PROBE_INTERVAL_MS);
+  }
+
+  private probeKitDisplayed(session: PreviewSession, context: common.UIAbilityContext): void {
+    if (session.finished) {
+      return;
+    }
+    try {
+      filePreview.hasDisplayed(context).then((displayed: boolean): void => {
+        if (session.finished) {
+          return;
+        }
+        const now: number = Date.now();
+        if (displayed) {
+          session.revealed = true;
+          this.scheduleKitProbe(session, context, PREVIEW_PROBE_INTERVAL_MS);
+          return;
+        }
+        const backgroundObserved: boolean = session.sawBackground ||
+          PreviewLifecycleHub.backgroundSequence() > session.launchBgSeq;
+        if (session.revealed || backgroundObserved) {
+          hilog.info(0x0000, 'T3Preview', 'preview closed identifier=%{public}s revealed=%{public}s background=%{public}s',
+            session.key, String(session.revealed), String(backgroundObserved));
+          this.completeSession(session);
+          return;
+        }
+        if (now - session.openedAtMs >= PREVIEW_OPEN_DISPLAY_GRACE_MS) {
+          // openPreview succeeded but hasDisplayed never reported the window. Finish the JS
+          // presentation after a short grace and explicitly close any window that did appear.
+          hilog.warn(0x0000, 'T3Preview', 'preview window never reported displayed; closing identifier=%{public}s',
+            session.key);
+          void this.closePreviewSafe().then((): void => {
+            if (!session.finished) {
+              this.completeSession(session);
+            }
+          });
+          return;
+        }
+        this.scheduleKitProbe(session, context, PREVIEW_PROBE_FAST_MS);
+      }).catch((_error: Object): void => {
+        this.handleKitProbeFailure(session, context);
+      });
+    } catch (_caught) {
+      this.handleKitProbeFailure(session, context);
     }
   }
 
@@ -202,7 +583,7 @@ class OriginalT3NativeControlsModule extends UITurboModule {
     if (!identifier) {
       return true;
     }
-    return !this.activePreviews.has(identifier) && !this.pendingSessions.has(identifier);
+    return !this.sessions.has(identifier);
   }
 
   public async presentVideo(
@@ -211,7 +592,9 @@ class OriginalT3NativeControlsModule extends UITurboModule {
     _sourceIdentifier: string,
     identifier: string
   ): Promise<void> {
-    await this.openPreviewInternal(uri, title, identifier, "video/mp4");
+    const session: PreviewSession = this.createSession(identifier, [], 0);
+    this.launchSession(session, uri, title, "video/mp4");
+    return session.promise;
   }
 
   public async presentFile(
@@ -221,7 +604,9 @@ class OriginalT3NativeControlsModule extends UITurboModule {
     identifier: string,
     _webLink?: boolean
   ): Promise<void> {
-    await this.openPreviewInternal(uri, name, identifier, "application/octet-stream");
+    const session: PreviewSession = this.createSession(identifier, [], 0);
+    this.launchSession(session, uri, name, "application/octet-stream");
+    return session.promise;
   }
 
   public async presentFiles(
@@ -238,48 +623,46 @@ class OriginalT3NativeControlsModule extends UITurboModule {
       : 0;
     const chosenUri = safeUris[idx];
     const chosenName = safeNames[idx] ?? "Preview";
+    const session: PreviewSession = this.createSession(identifier, safeNames, idx);
     if (typeof chosenUri === "string" && chosenUri.length > 0) {
-      await this.openPreviewInternal(chosenUri, chosenName, identifier, "image/png");
-      return;
+      this.launchSession(session, chosenUri, chosenName, "image/png");
+    } else {
+      // URI has not finished downloading yet; hold the presentation (and the modal open)
+      // until updateFile delivers the selected image, or dismissFile releases it.
+      session.state = 'pending';
     }
-    // URI has not finished downloading yet; hold session until updateFile delivers it.
-    if (identifier) {
-      this.pendingSessions.set(identifier, {
-        names: safeNames,
-        selectedIndex: idx,
-        opened: false,
-      });
-    }
+    return session.promise;
   }
 
   public async updateFile(identifier: string, index: number, uri: string | null): Promise<void> {
     if (!identifier || typeof uri !== "string" || uri.length === 0) {
       return;
     }
-    const session = this.pendingSessions.get(identifier);
-    if (!session || session.opened) {
+    const session = this.sessions.get(identifier);
+    if (!session || session.finished || session.state !== 'pending') {
       return;
     }
     if (index === session.selectedIndex || session.selectedIndex < 0) {
-      session.opened = true;
-      this.pendingSessions.delete(identifier);
       const name = session.names[index] ?? "Preview";
-      await this.openPreviewInternal(uri, name, identifier, "image/png");
+      this.launchSession(session, uri, name, "image/png");
     }
   }
 
   public async dismissFile(identifier: string): Promise<void> {
-    if (identifier) {
-      this.activePreviews.delete(identifier);
-      this.pendingSessions.delete(identifier);
-    }
-    const context = this.ctx.uiAbilityContext as common.UIAbilityContext | undefined;
-    if (!context) {
+    if (!identifier) {
       return;
     }
-    try {
-      await filePreview.closePreview(context);
-    } catch (_) {}
+    const session = this.sessions.get(identifier);
+    if (!session || session.finished) {
+      // Idempotent cleanup: never close a preview window owned by a newer session.
+      return;
+    }
+    const shouldCloseWindow: boolean = session.state === 'kit';
+    this.completeSession(session);
+    if (shouldCloseWindow) {
+      // While openPreview is still in flight, openSessionFlow closes the window once it resolves.
+      await this.closePreviewSafe();
+    }
   }
 
   private async saveViaPicker(srcPath: string, suggestedName: string): Promise<void> {

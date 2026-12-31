@@ -4,6 +4,10 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const React = require("react");
 const { FlatList, Keyboard, StyleSheet } = require("react-native");
 
+const PROGRAMMATIC_SCROLL_WINDOW_MS = 800;
+const FOLLOW_RETRY_DELAY_MS = 160;
+const USER_RELEASE_SETTLE_MS = 600;
+
 function readInsetNumber(src) {
   if (typeof src === "number" && Number.isFinite(src) && src > 0) return src;
   if (src && typeof src === "object") {
@@ -18,6 +22,54 @@ function readInsetNumber(src) {
     }
   }
   return 0;
+}
+
+function endThresholdFor(height, ratio) {
+  const r = typeof ratio === "number" && Number.isFinite(ratio) ? ratio : 0.1;
+  return Math.max(24, (height || 0) * r);
+}
+
+// Minimal SharedValue<boolean> stand-in for useKeyboardScrollToEnd().freeze. The shim ignores
+// `freeze` during rendering, but ThreadDetailScreen calls freeze.set(false) in error paths.
+function createFreezeHandle() {
+  let value = false;
+  const listeners = new Set();
+  const handle = {
+    get value() {
+      return value;
+    },
+    set value(next) {
+      handle.set(next);
+    },
+    get: function () {
+      return value;
+    },
+    set: function (next) {
+      const normalized = !!next;
+      if (value === normalized) return;
+      value = normalized;
+      listeners.forEach(function (cb) {
+        try {
+          cb(value);
+        } catch {}
+      });
+    },
+    addListener: function (cb) {
+      if (typeof cb === "function") listeners.add(cb);
+      return {
+        remove: function () {
+          listeners.delete(cb);
+        },
+      };
+    },
+    removeListener: function (cb) {
+      listeners.delete(cb);
+    },
+    modify: function (modifier) {
+      if (typeof modifier === "function") handle.set(modifier(value));
+    },
+  };
+  return handle;
 }
 
 const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
@@ -76,6 +128,11 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     keyExtractor,
     getItemType,
     onScroll,
+    onScrollBeginDrag,
+    onScrollEndDrag,
+    onMomentumScrollBegin,
+    onMomentumScrollEnd,
+    onLayout,
     onStartReached,
     onStartReachedThreshold,
     onEndReached,
@@ -113,6 +170,71 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   } = props;
 
   const safeData = Array.isArray(data) ? data : [];
+  const currentKey = dataKey !== undefined && dataKey !== null ? String(dataKey) : "__default__";
+  const hasData = safeData.length > 0;
+  const maintainEndEnabled = !!(initialScrollAtEnd || maintainScrollAtEnd);
+
+  const startReachedFiredRef = React.useRef(false);
+  const prevFirstKeyRef = React.useRef(null);
+  const prevDataLenRef = React.useRef(safeData.length);
+  const prevContentHeightRef = React.useRef(0);
+  const initialScrolledKeyRef = React.useRef(null);
+  // End-follow state machine. RNOH does not guarantee onMomentumScrollEnd, so following is only
+  // released by a non-programmatic scroll that leaves the end, never by a transient geometry sample.
+  const followingEndRef = React.useRef(maintainEndEnabled);
+  const programmaticScrollUntilRef = React.useRef(0);
+  const userInteractingRef = React.useRef(false);
+  const userReleaseTimerRef = React.useRef(null);
+  const followRetryTimerRef = React.useRef(null);
+  const loadedKeyRef = React.useRef(null);
+  const readyKeyRef = React.useRef(null);
+  const onLoadRef = React.useRef(onLoad);
+  const onReadyRef = React.useRef(onReady);
+  onLoadRef.current = onLoad;
+  onReadyRef.current = onReady;
+
+  const canFollowNow =
+    !!maintainScrollAtEnd || (!!initialScrollAtEnd && initialScrolledKeyRef.current !== currentKey);
+  const canFollowNowRef = React.useRef(canFollowNow);
+  canFollowNowRef.current = canFollowNow;
+
+  const clearFollowTimers = React.useCallback(function () {
+    if (followRetryTimerRef.current !== null) {
+      clearTimeout(followRetryTimerRef.current);
+      followRetryTimerRef.current = null;
+    }
+    if (userReleaseTimerRef.current !== null) {
+      clearTimeout(userReleaseTimerRef.current);
+      userReleaseTimerRef.current = null;
+    }
+  }, []);
+
+  const scrollToEndProgrammatic = React.useCallback(function (animated) {
+    programmaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_WINDOW_MS;
+    try {
+      innerRef.current &&
+        typeof innerRef.current.scrollToEnd === "function" &&
+        innerRef.current.scrollToEnd({ animated: !!animated });
+    } catch {}
+  }, []);
+
+  const scheduleFollowScroll = React.useCallback(
+    function () {
+      if (!followingEndRef.current || !canFollowNowRef.current) return;
+      scrollToEndProgrammatic(false);
+      if (followRetryTimerRef.current === null) {
+        // Rows measure in over several frames (markdown/code/images); one trailing retry pins the
+        // true padded end without keeping a permanent timer alive.
+        followRetryTimerRef.current = setTimeout(function () {
+          followRetryTimerRef.current = null;
+          if (!followingEndRef.current || !canFollowNowRef.current) return;
+          scrollToEndProgrammatic(false);
+        }, FOLLOW_RETRY_DELAY_MS);
+      }
+    },
+    [scrollToEndProgrammatic],
+  );
+
   const [reportedBottomInset, setReportedBottomInset] = React.useState(function () {
     return readInsetNumber(contentInsetEndAdjustment);
   });
@@ -131,6 +253,17 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     typeof contentInsetEndAdjustment === "object" &&
     (typeof contentInsetEndAdjustment.get === "function" ||
       "value" in contentInsetEndAdjustment);
+  const nudgeFollowFromPoll = React.useCallback(
+    function () {
+      if (!followingEndRef.current || !canFollowNowRef.current) return;
+      if (Date.now() <= programmaticScrollUntilRef.current + 200) return;
+      const m = scrollMetricsRef.current;
+      if (m.contentLength > m.scrollLength && m.distanceFromEnd > 8) {
+        scrollToEndProgrammatic(false);
+      }
+    },
+    [scrollToEndProgrammatic],
+  );
   React.useEffect(
     function () {
       syncEndAdjustment();
@@ -139,7 +272,12 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
       const t2 = setTimeout(syncEndAdjustment, 400);
       // Reanimated SharedValue updates on the UI thread never re-render this shim; sample it so
       // the FlatList bottom padding follows contentInsetEndAdjustment (composer/floating insets).
-      const pollId = readsLiveEndAdjustment ? setInterval(syncEndAdjustment, 120) : null;
+      const pollId = readsLiveEndAdjustment
+        ? setInterval(function () {
+            syncEndAdjustment();
+            nudgeFollowFromPoll();
+          }, 120)
+        : null;
       let subShow = null;
       let subHide = null;
       try {
@@ -160,13 +298,22 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         } catch {}
       };
     },
-    [syncEndAdjustment, safeData.length, dataKey],
+    [syncEndAdjustment, readsLiveEndAdjustment, nudgeFollowFromPoll, safeData.length, dataKey],
   );
-  const startReachedFiredRef = React.useRef(false);
-  const prevFirstKeyRef = React.useRef(null);
-  const prevDataLenRef = React.useRef(safeData.length);
-  const prevContentHeightRef = React.useRef(0);
-  const initialScrolledKeyRef = React.useRef(null);
+
+  // A changed bottom inset (composer height / floating control) changes the padded content height.
+  // If the list is still following the end, pin it to the new padded end after the style commits.
+  React.useEffect(
+    function () {
+      if (!maintainEndEnabled) return;
+      if (!followingEndRef.current || !canFollowNowRef.current) return;
+      // Only react to inset changes after the list has a measured content height; the initial
+      // content-size callback and the polling nudge handle the first landing.
+      if (!(scrollMetricsRef.current.contentLength > 0)) return;
+      scheduleFollowScroll();
+    },
+    [reportedBottomInset, maintainEndEnabled, scheduleFollowScroll],
+  );
 
   const resolveKey = React.useCallback(
     function (item, index) {
@@ -197,28 +344,124 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   prevFirstKeyRef.current = firstKey;
   prevDataLenRef.current = safeData.length;
 
+  // Reset per-thread state when the list switches to another feed key.
+  React.useEffect(
+    function () {
+      followingEndRef.current = maintainEndEnabled;
+      initialScrolledKeyRef.current = null;
+      prevContentHeightRef.current = 0;
+      userInteractingRef.current = false;
+      programmaticScrollUntilRef.current = 0;
+      clearFollowTimers();
+      scrollMetricsRef.current = {
+        ...scrollMetricsRef.current,
+        scroll: 0,
+        contentLength: 0,
+        totalSize: 0,
+        distanceFromEnd: 0,
+        isAtEnd: true,
+        isAtStart: true,
+        isFollowingEnd: maintainEndEnabled,
+      };
+    },
+    [currentKey],
+  );
+
+  React.useEffect(
+    function () {
+      const token = currentKey + ":" + (hasData ? "1" : "0");
+      if (loadedKeyRef.current !== token && typeof onLoadRef.current === "function") {
+        loadedKeyRef.current = token;
+        try {
+          onLoadRef.current({ elapsedTimeInMs: 0 });
+        } catch {}
+      }
+      if (!hasData && readyKeyRef.current !== currentKey && typeof onReadyRef.current === "function") {
+        readyKeyRef.current = currentKey;
+        try {
+          onReadyRef.current();
+        } catch {}
+      }
+    },
+    [currentKey, hasData],
+  );
+
+  // Fallback onReady for data-backed lists whose first content-size event never arrives.
+  React.useEffect(
+    function () {
+      if (!hasData) return undefined;
+      const fallback = setTimeout(function () {
+        if (readyKeyRef.current === currentKey) return;
+        readyKeyRef.current = currentKey;
+        try {
+          onReadyRef.current && onReadyRef.current();
+        } catch {}
+      }, 250);
+      return function () {
+        clearTimeout(fallback);
+      };
+    },
+    [currentKey, hasData],
+  );
+
+  const notifyListeners = React.useCallback(function () {
+    listenersRef.current.forEach(function (cb) {
+      try {
+        cb(scrollMetricsRef.current);
+      } catch {}
+    });
+  }, []);
+
+  const wrappedRenderItem = React.useCallback(
+    function (info) {
+      if (typeof renderItem !== "function") return null;
+      const itemType =
+        typeof getItemType === "function" ? getItemType(info.item, info.index) : undefined;
+      return renderItem({
+        item: info.item,
+        index: info.index,
+        type: itemType,
+        separators: info.separators,
+      });
+    },
+    [renderItem, getItemType],
+  );
+
   React.useImperativeHandle(
     ref,
     function () {
       return {
         scrollToIndex: function (params) {
+          followingEndRef.current = false;
+          clearFollowTimers();
+          programmaticScrollUntilRef.current = 0;
           try {
-            innerRef.current && innerRef.current.scrollToIndex(params);
+            return innerRef.current && innerRef.current.scrollToIndex(params);
           } catch {}
         },
         scrollToOffset: function (params) {
+          followingEndRef.current = false;
+          clearFollowTimers();
+          programmaticScrollUntilRef.current = 0;
           try {
-            innerRef.current && innerRef.current.scrollToOffset(params);
+            return innerRef.current && innerRef.current.scrollToOffset(params);
           } catch {}
         },
         scrollToEnd: function (params) {
+          if (maintainEndEnabled) {
+            followingEndRef.current = true;
+            programmaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_WINDOW_MS;
+          }
           try {
-            innerRef.current && innerRef.current.scrollToEnd(params);
+            return innerRef.current && innerRef.current.scrollToEnd(params);
           } catch {}
         },
         scrollToItem: function (params) {
+          followingEndRef.current = false;
+          clearFollowTimers();
+          programmaticScrollUntilRef.current = 0;
           try {
-            innerRef.current && innerRef.current.scrollToItem(params);
+            return innerRef.current && innerRef.current.scrollToItem(params);
           } catch {}
         },
         getNativeScrollRef: function () {
@@ -266,8 +509,11 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
           }
         },
         scrollIndexIntoView: function (params) {
+          followingEndRef.current = false;
+          clearFollowTimers();
+          programmaticScrollUntilRef.current = 0;
           try {
-            innerRef.current && innerRef.current.scrollToIndex(params);
+            return innerRef.current && innerRef.current.scrollToIndex(params);
           } catch {}
         },
         flashScrollIndicators: function () {
@@ -279,57 +525,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         },
       };
     },
-    [],
-  );
-
-  const loadedKeyRef = React.useRef(null);
-  const readyKeyRef = React.useRef(null);
-  const onLoadRef = React.useRef(onLoad);
-  const onReadyRef = React.useRef(onReady);
-  onLoadRef.current = onLoad;
-  onReadyRef.current = onReady;
-  const currentKey = dataKey !== undefined && dataKey !== null ? String(dataKey) : "__default__";
-  const hasData = safeData.length > 0;
-  React.useEffect(
-    function () {
-      const token = currentKey + ":" + (hasData ? "1" : "0");
-      if (loadedKeyRef.current !== token && typeof onLoadRef.current === "function") {
-        loadedKeyRef.current = token;
-        try {
-          onLoadRef.current({ elapsedTimeInMs: 0 });
-        } catch {}
-      }
-      if (readyKeyRef.current !== token && typeof onReadyRef.current === "function") {
-        readyKeyRef.current = token;
-        try {
-          onReadyRef.current();
-        } catch {}
-      }
-    },
-    [currentKey, hasData],
-  );
-
-  const notifyListeners = React.useCallback(function () {
-    listenersRef.current.forEach(function (cb) {
-      try {
-        cb(scrollMetricsRef.current);
-      } catch {}
-    });
-  }, []);
-
-  const wrappedRenderItem = React.useCallback(
-    function (info) {
-      if (typeof renderItem !== "function") return null;
-      const itemType =
-        typeof getItemType === "function" ? getItemType(info.item, info.index) : undefined;
-      return renderItem({
-        item: info.item,
-        index: info.index,
-        type: itemType,
-        separators: info.separators,
-      });
-    },
-    [renderItem, getItemType],
+    [maintainEndEnabled, clearFollowTimers, firstKey],
   );
 
   const wrappedOnScroll = React.useCallback(
@@ -341,15 +537,24 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
           const h = ne.layoutMeasurement.height || 0;
           const ch = ne.contentSize.height || 0;
           const dist = Math.max(0, ch - (y + h));
-          const endThresholdRatio =
-            typeof maintainScrollAtEndThreshold === "number" ? maintainScrollAtEndThreshold : 0.1;
-          const endThresholdPx = Math.max(24, h * endThresholdRatio);
+          const endThresholdPx = endThresholdFor(h, maintainScrollAtEndThreshold);
           const startThresholdRatio =
             typeof onStartReachedThreshold === "number" ? onStartReachedThreshold : 0.2;
           const startThresholdPx = Math.max(32, h * startThresholdRatio);
           const isAtEnd = y + h >= ch - endThresholdPx;
           const isAtStart = y <= 4;
-
+          const withinProgrammatic = Date.now() < programmaticScrollUntilRef.current;
+          const initialNotScrolled =
+            !!initialScrollAtEnd && initialScrolledKeyRef.current !== currentKey;
+          if (
+            maintainEndEnabled &&
+            !initialNotScrolled &&
+            (userInteractingRef.current || !withinProgrammatic)
+          ) {
+            // Only a user scroll that leaves the end releases following. Geometry changes while
+            // following are absorbed by the content-size/inset scheduling above.
+            followingEndRef.current = dist <= endThresholdPx;
+          }
           scrollMetricsRef.current = {
             ...scrollMetricsRef.current,
             scroll: y,
@@ -359,7 +564,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
             totalSize: ch,
             isAtStart: isAtStart,
             isAtEnd: isAtEnd,
-            isFollowingEnd: isAtEnd,
+            isFollowingEnd: maintainEndEnabled ? followingEndRef.current : isAtEnd,
           };
           notifyListeners();
 
@@ -384,6 +589,9 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
       onStartReached,
       onStartReachedThreshold,
       maintainScrollAtEndThreshold,
+      maintainEndEnabled,
+      initialScrollAtEnd,
+      currentKey,
       notifyListeners,
     ],
   );
@@ -393,28 +601,37 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
       const prevCh = prevContentHeightRef.current;
       prevContentHeightRef.current = ch;
       const metrics = scrollMetricsRef.current;
+      const h = metrics.scrollLength || 0;
+      const y = metrics.scroll || 0;
+      const hasViewport = h > 0 && ch > 0;
+      const dist = hasViewport
+        ? Math.max(0, ch - (y + h))
+        : metrics.distanceFromEnd;
+      const endThresholdPx = endThresholdFor(h, maintainScrollAtEndThreshold);
+      const isAtEnd = hasViewport ? dist <= endThresholdPx : metrics.isAtEnd;
       scrollMetricsRef.current = {
         ...metrics,
         contentLength: ch,
         totalSize: ch,
+        distanceFromEnd: dist,
+        isAtEnd: isAtEnd,
+        isFollowingEnd: maintainEndEnabled ? followingEndRef.current : isAtEnd,
       };
       notifyListeners();
 
-      if (
-        initialScrollAtEnd &&
+      const initialPending =
+        !!initialScrollAtEnd &&
         safeData.length > 0 &&
         ch > 0 &&
-        initialScrolledKeyRef.current !== currentKey
-      ) {
-        initialScrolledKeyRef.current = currentKey;
-        try {
-          innerRef.current && innerRef.current.scrollToEnd({ animated: false });
-        } catch {}
-      } else if (
+        initialScrolledKeyRef.current !== currentKey;
+      const canAutoFollow = !!maintainScrollAtEnd || initialPending;
+
+      if (
         maintainVisibleContentPosition &&
         prependedRef.current &&
         prevCh > 0 &&
-        ch > prevCh
+        ch > prevCh &&
+        !followingEndRef.current
       ) {
         prependedRef.current = false;
         const delta = ch - prevCh;
@@ -423,9 +640,20 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
           innerRef.current &&
             innerRef.current.scrollToOffset({ offset: targetOffset, animated: false });
         } catch {}
-      } else if (maintainScrollAtEnd && metrics.isAtEnd && ch > prevCh) {
+      } else if (maintainEndEnabled && canAutoFollow && followingEndRef.current) {
+        if (initialPending) initialScrolledKeyRef.current = currentKey;
+        // Every content-height change while following (initial rows measuring in, streaming text,
+        // bottom padding growth) re-pins the list to the true end instead of latching a stale
+        // intermediate offset.
+        if (ch > 0 && (initialPending || ch !== prevCh)) {
+          scheduleFollowScroll();
+        }
+      }
+
+      if (hasData && ch > 0 && readyKeyRef.current !== currentKey) {
+        readyKeyRef.current = currentKey;
         try {
-          innerRef.current && innerRef.current.scrollToEnd({ animated: false });
+          onReadyRef.current && onReadyRef.current();
         } catch {}
       }
 
@@ -436,12 +664,95 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     [
       initialScrollAtEnd,
       safeData.length,
+      hasData,
       currentKey,
       maintainVisibleContentPosition,
       maintainScrollAtEnd,
+      maintainScrollAtEndThreshold,
+      maintainEndEnabled,
       onContentSizeChange,
       notifyListeners,
+      scheduleFollowScroll,
     ],
+  );
+
+  const wrappedOnLayout = React.useCallback(
+    function (e) {
+      try {
+        const lh =
+          e && e.nativeEvent && e.nativeEvent.layout ? e.nativeEvent.layout.height : 0;
+        if (typeof lh === "number" && lh > 0) {
+          const m = scrollMetricsRef.current;
+          const ch = m.contentLength || 0;
+          const y = m.scroll || 0;
+          const dist = ch > 0 ? Math.max(0, ch - (y + lh)) : m.distanceFromEnd;
+          const endThresholdPx = endThresholdFor(lh, maintainScrollAtEndThreshold);
+          scrollMetricsRef.current = {
+            ...m,
+            scrollLength: lh,
+            distanceFromEnd: dist,
+            isAtEnd: ch > 0 ? dist <= endThresholdPx : m.isAtEnd,
+            isFollowingEnd: maintainEndEnabled ? followingEndRef.current : m.isAtEnd,
+          };
+          notifyListeners();
+        }
+      } catch {}
+      if (typeof onLayout === "function") onLayout(e);
+    },
+    [onLayout, maintainScrollAtEndThreshold, maintainEndEnabled, notifyListeners],
+  );
+
+  const wrappedOnScrollBeginDrag = React.useCallback(
+    function (e) {
+      if (maintainEndEnabled) {
+        userInteractingRef.current = true;
+        if (userReleaseTimerRef.current !== null) {
+          clearTimeout(userReleaseTimerRef.current);
+          userReleaseTimerRef.current = null;
+        }
+      }
+      if (typeof onScrollBeginDrag === "function") onScrollBeginDrag(e);
+    },
+    [onScrollBeginDrag, maintainEndEnabled],
+  );
+  const wrappedOnScrollEndDrag = React.useCallback(
+    function (e) {
+      if (maintainEndEnabled) {
+        if (userReleaseTimerRef.current !== null) clearTimeout(userReleaseTimerRef.current);
+        userReleaseTimerRef.current = setTimeout(function () {
+          userReleaseTimerRef.current = null;
+          userInteractingRef.current = false;
+        }, USER_RELEASE_SETTLE_MS);
+      }
+      if (typeof onScrollEndDrag === "function") onScrollEndDrag(e);
+    },
+    [onScrollEndDrag, maintainEndEnabled],
+  );
+  const wrappedOnMomentumScrollBegin = React.useCallback(
+    function (e) {
+      if (typeof onMomentumScrollBegin === "function") onMomentumScrollBegin(e);
+    },
+    [onMomentumScrollBegin],
+  );
+  const wrappedOnMomentumScrollEnd = React.useCallback(
+    function (e) {
+      userInteractingRef.current = false;
+      if (userReleaseTimerRef.current !== null) {
+        clearTimeout(userReleaseTimerRef.current);
+        userReleaseTimerRef.current = null;
+      }
+      if (typeof onMomentumScrollEnd === "function") onMomentumScrollEnd(e);
+    },
+    [onMomentumScrollEnd],
+  );
+
+  React.useEffect(
+    function () {
+      return function () {
+        clearFollowTimers();
+      };
+    },
+    [clearFollowTimers],
   );
 
   const resolvedMaintainVisibleContentPosition =
@@ -522,6 +833,11 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     contentContainerStyle: resolvedContentContainerStyle,
     maintainVisibleContentPosition: resolvedMaintainVisibleContentPosition,
     onScroll: wrappedOnScroll,
+    onScrollBeginDrag: wrappedOnScrollBeginDrag,
+    onScrollEndDrag: wrappedOnScrollEndDrag,
+    onMomentumScrollBegin: wrappedOnMomentumScrollBegin,
+    onMomentumScrollEnd: wrappedOnMomentumScrollEnd,
+    onLayout: wrappedOnLayout,
     onContentSizeChange: wrappedOnContentSizeChange,
     onEndReached: onEndReached,
     scrollEventThrottle: rest.scrollEventThrottle || 16,
@@ -541,8 +857,35 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
 });
 
 function useViewabilityAmount(_id, _cb) {}
-function useKeyboardScrollToEnd() {
-  return { onScroll: undefined };
+function useKeyboardScrollToEnd(options) {
+  const listRef = options && options.listRef;
+  const freezeRef = React.useRef(null);
+  if (freezeRef.current === null) freezeRef.current = createFreezeHandle();
+  const freeze = options && options.freeze != null ? options.freeze : freezeRef.current;
+  const scrollMessageToEnd = React.useCallback(
+    async function (params) {
+      const list = listRef && listRef.current;
+      if (!list || typeof list.scrollToEnd !== "function") return;
+      const animated = !!(params && params.animated);
+      const closeKeyboard = !!(params && params.closeKeyboard);
+      try {
+        if (typeof freeze.set === "function") freeze.set(true);
+      } catch {}
+      try {
+        if (closeKeyboard && Keyboard && typeof Keyboard.dismiss === "function") {
+          Keyboard.dismiss();
+        }
+        const result = list.scrollToEnd({ animated: animated });
+        if (result && typeof result.then === "function") await result;
+      } finally {
+        try {
+          if (typeof freeze.set === "function") freeze.set(false);
+        } catch {}
+      }
+    },
+    [listRef, freeze],
+  );
+  return { freeze, scrollMessageToEnd };
 }
 
 exports.LegendList = LegendList;

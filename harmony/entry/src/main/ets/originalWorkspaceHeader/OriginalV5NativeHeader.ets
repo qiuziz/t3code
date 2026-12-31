@@ -713,10 +713,11 @@ export struct OriginalV5NativeHeader {
     }
     if (!headerPressAllowed(input, config.tag, this.isCurrent())) {
       if (input.disabled || input.owner !== config.tag || !this.isCurrent()) {
-        console.warn(`[OriginalV5NativeHeader] press blocked tag=${tag} disabled=${input.disabled} reacts=${input.reactsToPress} current=${this.isCurrent()}`);
+        console.warn(`[OriginalV5NativeHeader] press blocked tag=${tag} title=${input.title} disabled=${input.disabled} reacts=${input.reactsToPress} current=${this.isCurrent()}`);
         return;
       }
     }
+    console.info(`[OriginalV5NativeHeader] press emit headerItemPress tag=${tag} title=${input.title} reacts=${input.reactsToPress}`);
     new RNSStackHeaderItemIOS.EventEmitter(this.ctx.rnInstance, tag).emit('headerItemPress', new EmptyHeaderEvent());
   }
 
@@ -802,7 +803,7 @@ export struct OriginalV5NativeHeader {
               this.triggerMenuAction(entry.id);
             }
           })
-      }, (entry: HeaderMenuEntry): string => entry.id)
+      }, (entry: HeaderMenuEntry): string => `${entry.id}:${entry.disabled ? 1 : 0}:${entry.title}`)
     }
     // Render iOS UIMenu-style stacked title + subtitle rows via CustomBuilder
     // instead of MenuItem.labelInfo (which lays out horizontally and crushes
@@ -868,9 +869,18 @@ export struct OriginalV5NativeHeader {
     return this.header.customTitle === undefined && (this.header.showBack || this.isRootLeftTitle());
   }
 
+  private slotRenderKey(slot: HeaderSlot): string {
+    // Include mutable slot state so ArkUI ForEach re-renders when disabled/mode/icon/menu
+    // transitions on the same RN tag (e.g. Folder canOpenFiles false -> true after mount).
+    return `${slot.tag}:${slot.mode}:${slot.disabled ? 1 : 0}:${slot.iconName}:${slot.title}:${slot.menuEntries.length}`;
+  }
+
   private cleanHeaderText(raw: string): string {
+    // Upstream iosThreadMenuTitle() injects "…\n" for UIKit menu sizing; unwrap it so ArkTS
+    // maxLines(1) + TextOverflow.Ellipsis can utilize the full middle column width.
+    const unwrapped = raw.replace(/…\n/g, '');
     // Prevent double-ellipsis when JS pre-truncated with trailing "…" or "..." and ArkTS also ellipsizes.
-    return raw.replace(/[…\.]{4,}$/, '…');
+    return unwrapped.replace(/[…\.]{4,}$/, '…');
   }
 
   @Builder
@@ -909,7 +919,7 @@ export struct OriginalV5NativeHeader {
             .enabled(!slot.disabled && slot.menuEntries.length > 0).accessibilityText(slot.title)
             .bindMenu(this.headerMenuBuilder(slot))
           }
-        }, (slot: HeaderSlot): string => String(slot.tag))
+        }, (slot: HeaderSlot): string => this.slotRenderKey(slot))
         if (this.showCompactSearchButton()) {
           Button({ type: ButtonType.Circle, stateEffect: true }) {
             SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(19).fontColor([this.header.tint])
@@ -1021,7 +1031,7 @@ export struct OriginalV5NativeHeader {
               }
             }
             // A flexible spacer is zero in a tight strip; it cannot hide a React item to create a fake slot.
-          }, (slot: HeaderSlot): string => String(slot.tag))
+          }, (slot: HeaderSlot): string => this.slotRenderKey(slot))
         }.height('100%').alignItems(VerticalAlign.Center)
       }
       .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)

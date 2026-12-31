@@ -3,6 +3,10 @@ import { prewarmOriginalSecureStore } from '../originalRuntime/OriginalExpoSecur
 import { RendererBootPreference } from '../renderer/RendererBootPreference';
 import { RendererWindowScope, setRendererWindowScope } from '../renderer/RendererWindowScope';
 import { deliverOriginalDeepLink } from '../originalRuntime/OriginalExpoLinkingPackage';
+import {
+  notifyPreviewHostBackground,
+  notifyPreviewHostForeground,
+} from '../originalRuntime/OriginalT3NativeControlsModule';
 import { RendererRootRequest, reserveRendererRoot } from '../renderer/RendererRootRequest';
 import { originalRendererLaunchQualified } from '../OriginalRendererLaunchGate';
 import { IncomingShareRecord, receiveIncomingShare, SHARE_SEND_DATA } from '../model/IncomingShare';
@@ -562,6 +566,7 @@ export default class EntryAbility extends UIAbility {
     }
     AppStorage.setOrCreate(APP_FOREGROUND_KEY, true);
     this.fullRendererWindow?.onForeground(backgroundedAtMs > 0 ? Date.now() - backgroundedAtMs : 0);
+    notifyPreviewHostForeground();
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
   }
 
@@ -569,6 +574,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate(BACKGROUNDED_AT_KEY, Date.now());
     AppStorage.setOrCreate(APP_FOREGROUND_KEY, false);
     this.fullRendererWindow?.onBackground();
+    notifyPreviewHostBackground();
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
   }
 }
