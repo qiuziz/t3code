@@ -23,8 +23,6 @@ var AppText = require("../../../apps/mobile/src/components/ui/AppText").AppText;
 
 exports.providerInstanceNameLabel = threadProvMod.providerInstanceNameLabel;
 
-var ANTIGRAVITY_ASSET = require("../../../apps/mobile/assets/antigravity.png");
-
 function AcpRegistryFallbackIcon(props) {
   var size = props.size;
   var color = props.color;
@@ -97,12 +95,19 @@ function ProviderIcon(props) {
   var size = props.size != null ? props.size : 16;
   var mono = isDarkMode ? "#e5e5e5" : "#171717";
 
-  if (props.provider && props.provider.trim().toLowerCase() === "antigravity") {
-    return React.createElement(ExpoImage, {
-      source: ANTIGRAVITY_ASSET,
-      style: { width: size, height: size },
-      contentFit: "contain",
-    });
+  if (
+    props.provider &&
+    (props.provider.trim().toLowerCase() === "antigravity" ||
+      props.provider.trim().toLowerCase() === "gemini")
+  ) {
+    return React.createElement(
+      Svg,
+      { width: size, height: size, viewBox: "0 0 24 24", fill: "none" },
+      React.createElement(Path, {
+        fill: "#4285F4",
+        d: "M12 1C12.3 7.2 16.8 11.7 23 12C16.8 12.3 12.3 16.8 12 23C11.7 16.8 7.2 12.3 1 12C7.2 11.7 11.7 7.2 12 1Z",
+      }),
+    );
   }
   if (props.provider === "acpRegistry") {
     return React.createElement(AcpRegistryProviderIcon, {
@@ -142,7 +147,7 @@ function ProviderIcon(props) {
       React.createElement(
         Defs,
         null,
-        packageIcon.paths.map(function (p, idx) {
+        packageIcon.paths.map(function (p) {
           if (!p.gradient) return null;
           return React.createElement(
             LinearGradient,
@@ -165,14 +170,15 @@ function ProviderIcon(props) {
           );
         }),
       ),
-      packageIcon.paths.map(function (p, idx) {
+      packageIcon.paths.map(function (p) {
         return React.createElement(Path, {
           key: p.d,
           d: p.d,
           fillRule: p.fillRule,
-          fill: p.gradient
-            ? "url(#" + gradientId + "-" + idx + ")"
-            : themeFill(p.fill || packageIcon.fill),
+          fill:
+            p.gradient && p.gradient.stops && p.gradient.stops.length > 0
+              ? p.gradient.stops[0].color
+              : themeFill(p.fill || packageIcon.fill),
         });
       }),
     );
@@ -219,7 +225,7 @@ function ProviderInstanceIcon(props) {
               zIndex: 2,
             },
             corner
-              ? { width: tab.cornerWidth + 2 }
+              ? { minWidth: Math.max(tab.cornerWidth + 6, 18), paddingHorizontal: 2 }
               : { paddingHorizontal: tab.paddingHorizontal, marginLeft: 3 },
             props.surfaceColor ? { borderColor: props.surfaceColor } : {},
           ),
@@ -229,10 +235,10 @@ function ProviderInstanceIcon(props) {
           {
             numberOfLines: 1,
             style: {
-              fontSize: tab.fontSize,
+              fontSize: corner ? Math.max(7.5, tab.fontSize - 0.5) : tab.fontSize,
               fontWeight: "700",
               lineHeight: tab.height,
-              letterSpacing: 0.2,
+              letterSpacing: corner ? 0 : 0.2,
               includeFontPadding: false,
               color: accentColor
                 ? displayMod.providerAccentForegroundColor(accentColor)
@@ -261,9 +267,9 @@ function ProviderInstanceIcon(props) {
             pointerEvents: "none",
             style: {
               position: "absolute",
-              left: size + 2,
-              bottom: -1,
-              width: 40,
+              left: Math.max(0, size - tab.overlap),
+              bottom: -tab.drop,
+              width: 44,
               alignItems: "flex-start",
             },
           },

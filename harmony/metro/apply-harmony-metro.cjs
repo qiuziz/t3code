@@ -65,7 +65,6 @@ const MOBILE_SRC_SHIMS = new Map([
     path.join(mobileRoot, "src/features/settings/components/SettingsSection.tsx"),
     path.join(shimsDir, "settingsSection.js"),
   ],
-  [path.join(mobileRoot, "src/components/ui/AppSymbol.tsx"), path.join(shimsDir, "appSymbol.js")],
   [
     path.join(mobileRoot, "src/components/ProviderIcon.tsx"),
     path.join(shimsDir, "providerIcon.js"),

@@ -34,6 +34,9 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     totalSize: 0,
     footerSize: 0,
     headerSize: 0,
+    data: [],
+    startBuffered: 0,
+    endBuffered: -1,
     sizes: new Map(),
     indexByKey: function () {
       return undefined;
@@ -41,11 +44,28 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
     positionAtIndex: function () {
       return undefined;
     },
-    listen: function (cb) {
-      if (typeof cb === "function") listenersRef.current.add(cb);
-      return function () {
-        if (typeof cb === "function") listenersRef.current.delete(cb);
-      };
+    positionByKey: function () {
+      return undefined;
+    },
+    sizeAtIndex: function () {
+      return 0;
+    },
+    elementAtIndex: function () {
+      return undefined;
+    },
+    listenToPosition: function () {
+      return function () {};
+    },
+    listen: function (keyOrCb, maybeCb) {
+      var fn =
+        typeof keyOrCb === "function" ? keyOrCb : typeof maybeCb === "function" ? maybeCb : null;
+      if (fn) {
+        listenersRef.current.add(fn);
+        return function () {
+          listenersRef.current.delete(fn);
+        };
+      }
+      return function () {};
     },
   });
 
@@ -154,6 +174,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   );
 
   // Reset start-reached guard when list grows (older history page prepended)
+  scrollMetricsRef.current.data = safeData;
   const firstKey = safeData.length > 0 ? resolveKey(safeData[0], 0) : null;
   const prependedRef = React.useRef(false);
   if (
@@ -198,6 +219,27 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
         },
         getState: function () {
           return scrollMetricsRef.current;
+        },
+        anchorVisibleContent: function (opts) {
+          var key =
+            opts && opts.key != null ? String(opts.key) : firstKey != null ? String(firstKey) : "";
+          return {
+            key: key,
+            index: 0,
+            offset: scrollMetricsRef.current.scroll || 0,
+          };
+        },
+        cancelScroll: function () {},
+        releaseAnchor: function () {},
+        setItemSize: function (key, size) {
+          if (
+            key != null &&
+            size &&
+            typeof size.height === "number" &&
+            Number.isFinite(size.height)
+          ) {
+            scrollMetricsRef.current.sizes.set(String(key), size.height);
+          }
         },
         reportContentInset: function (inset) {
           if (!inset || typeof inset !== "object") return;

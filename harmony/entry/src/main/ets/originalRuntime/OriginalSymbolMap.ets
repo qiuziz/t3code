@@ -98,7 +98,7 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'folder.badge.plus': return $r('sys.symbol.folder_badge_plus');
     case 'folder.fill': return $r('sys.symbol.folder_fill');
     case 'gear': return $r('sys.symbol.gearshape');
-    case 'gearshape': return $r('sys.symbol.gearshape_fill');
+    case 'gearshape': return $r('sys.symbol.gearshape');
     case 'gearshape.fill': return $r('sys.symbol.gearshape_fill');
     case 'git-merge': return $r('sys.symbol.arrow_triangle_merge');
     case 'git-pull-request-arrow': return $r('sys.symbol.arrow_triangle_merge');
@@ -109,7 +109,7 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'git.pull-request.closed': return $r('sys.symbol.xmark_circle_fill');
     case 'git.pull-request.draft': return $r('sys.symbol.circle_dashed');
     case 'globe': return $r('sys.symbol.globe_badge_message');
-    case 'hammer': return $r('sys.symbol.hammer_fill');
+    case 'hammer': return $r('sys.symbol.wrench_and_screwdriver');
     case 'headphones': return $r('sys.symbol.headphones');
     case 'house': return $r('sys.symbol.house');
     case 'image': return $r('sys.symbol.picture');
@@ -150,7 +150,7 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'person.2': return $r('sys.symbol.person_2');
     case 'person.badge.clock': return $r('sys.symbol.clock');
     case 'person.badge.plus': return $r('sys.symbol.person_badge_plus');
-    case 'person.crop.circle': return $r('sys.symbol.person_crop_circle_fill');
+    case 'person.crop.circle': return $r('sys.symbol.person');
     case 'person.crop.circle.badge.exclamationmark.fill': return $r('sys.symbol.person_shield');
     case 'person.fill': return $r('sys.symbol.person_fill');
     case 'person.fill.checkmark': return $r('sys.symbol.person_badge_checkmark');
@@ -162,7 +162,7 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'play': return $r('sys.symbol.play');
     case 'play.fill': return $r('sys.symbol.play_fill');
     case 'plus': return $r('sys.symbol.plus');
-    case 'plus.bubble': return $r('sys.symbol.message_badge_plus_fill');
+    case 'plus.bubble': return $r('sys.symbol.message_badge_plus');
     case 'plus.circle': return $r('sys.symbol.plus_circle');
     case 'plus.circle.fill': return $r('sys.symbol.plus_circle_fill');
     case 'plusminus': return $r('sys.symbol.minus_circle');
@@ -171,7 +171,7 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'power': return $r('sys.symbol.power');
     case 'qrcode': return $r('sys.symbol.qrcode');
     case 'qrcode.viewfinder': return $r('sys.symbol.qrcode');
-    case 'questionmark.bubble': return $r('sys.symbol.questionmark_circle_fill');
+    case 'questionmark.bubble': return $r('sys.symbol.questionmark_circle');
     case 'questionmark.circle': return $r('sys.symbol.questionmark_circle');
     case 'questionmark.circle.fill': return $r('sys.symbol.questionmark_circle_fill');
     case 'quote.bubble': return $r('sys.symbol.quote');

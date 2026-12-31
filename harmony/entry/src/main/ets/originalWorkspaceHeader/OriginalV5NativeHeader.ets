@@ -32,6 +32,21 @@ function extractIconName(icon: Object | undefined): string {
   return typeof prop.name === 'string' ? prop.name : '';
 }
 
+function headerButtonSvg(iconName: string, title: string): Resource | undefined {
+  const key = iconName.trim().toLowerCase();
+  if (key.length > 0) {
+    if (key.includes('arrow.triangle') || key.includes('arrow.branch') || key.includes('point.3') || key.includes('point.topleft') || key.includes('git') || key.includes('branch') || key.includes('merge')) return $r('app.media.t3_nav_git');
+    if (key.includes('terminal')) return $r('app.media.t3_nav_terminal');
+    if (key.includes('folder')) return $r('app.media.t3_nav_folder');
+    if (key.includes('sidebar.left') || key.includes('sidebar.leading')) return $r('app.media.t3_sidebar_left');
+  }
+  const lowerTitle = title.trim().toLowerCase();
+  if (lowerTitle === 'terminal' || lowerTitle === 'open terminal') return $r('app.media.t3_nav_terminal');
+  if (lowerTitle === 'files' || lowerTitle === 'open files') return $r('app.media.t3_nav_folder');
+  if (lowerTitle.includes('git') || lowerTitle.includes('branch') || lowerTitle.includes('review') || lowerTitle.includes('diff') || lowerTitle.includes('change')) return $r('app.media.t3_nav_git');
+  return undefined;
+}
+
 function headerButtonSymbol(iconName: string, title: string): Resource | undefined {
   const trimmed = iconName.trim();
   const key = trimmed.toLowerCase();
@@ -805,11 +820,17 @@ export struct OriginalV5NativeHeader {
             } else if (slot.mode === 'fixed') {
               Blank().width(slot.width).height(1)
             } else if (slot.mode === 'button') {
-              if (headerButtonSymbol(slot.iconName, slot.title) !== undefined) {
+              if (headerButtonSvg(slot.iconName, slot.title) !== undefined || headerButtonSymbol(slot.iconName, slot.title) !== undefined) {
                 Stack({ alignContent: Alignment.Center }) {
                   Button({ type: ButtonType.Circle, stateEffect: true }) {
-                    SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
-                      .fontSize(20).fontColor([this.header.tint])
+                    if (headerButtonSvg(slot.iconName, slot.title) !== undefined) {
+                      Image(headerButtonSvg(slot.iconName, slot.title) as Resource)
+                        .width(20).height(20).objectFit(ImageFit.Contain)
+                        .fillColor(this.header.tint)
+                    } else {
+                      SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
+                        .fontSize(20).fontColor([this.header.tint])
+                    }
                   }
                   .width(38).height(38)
                   .backgroundColor(this.headerPillBg())
@@ -838,11 +859,17 @@ export struct OriginalV5NativeHeader {
                   .onClick((): void => { this.press(slot.tag); })
               }
             } else if (slot.mode === 'menu') {
-              if (headerButtonSymbol(slot.iconName, slot.title) !== undefined) {
+              if (headerButtonSvg(slot.iconName, slot.title) !== undefined || headerButtonSymbol(slot.iconName, slot.title) !== undefined) {
                 Stack({ alignContent: Alignment.Center }) {
                   Button({ type: ButtonType.Circle, stateEffect: true }) {
-                    SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
-                      .fontSize(20).fontColor([this.header.tint])
+                    if (headerButtonSvg(slot.iconName, slot.title) !== undefined) {
+                      Image(headerButtonSvg(slot.iconName, slot.title) as Resource)
+                        .width(20).height(20).objectFit(ImageFit.Contain)
+                        .fillColor(this.header.tint)
+                    } else {
+                      SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
+                        .fontSize(20).fontColor([this.header.tint])
+                    }
                   }
                   .width(38).height(38)
                   .backgroundColor(this.headerPillBg())

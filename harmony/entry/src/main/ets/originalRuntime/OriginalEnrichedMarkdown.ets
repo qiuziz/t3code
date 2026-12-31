@@ -143,15 +143,27 @@ function parseInlineRuns(input: string): MdInlineRun[] {
         continue;
       }
     }
-    if (input[i] === '[' ) {
-      const closeBracket = input.indexOf(']', i + 1);
+    if (input[i] === '[') {
+      let closeBracket = -1;
+      for (let j = i + 1; j < n; j++) {
+        if (input[j] === '\\' && j + 1 < n) {
+          j += 1;
+          continue;
+        }
+        if (input[j] === ']') {
+          closeBracket = j;
+          break;
+        }
+      }
       if (closeBracket > i + 1 && closeBracket + 1 < n && input[closeBracket + 1] === '(') {
         const closeParen = input.indexOf(')', closeBracket + 2);
         if (closeParen > closeBracket + 2) {
           flush();
+          const rawLabel = input.slice(i + 1, closeBracket);
+          const unescapedLabel = rawLabel.replace(/\\([\[\]])/g, '$1');
           runs.push({
             kind: 'link',
-            text: input.slice(i + 1, closeBracket),
+            text: unescapedLabel,
             url: input.slice(closeBracket + 2, closeParen),
           });
           i = closeParen + 1;

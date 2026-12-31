@@ -764,13 +764,13 @@ export struct OriginalSvgView {
     if (raw["fillRule"] === 0 || raw["fillRule"] === "evenodd") fillRule = "evenodd";
     else if (raw["fillRule"] === 1 || raw["fillRule"] === "nonzero") fillRule = "nonzero";
     let lineCap: CanvasLineCap = parent.lineCap;
-    if (raw["strokeLinecap"] === 0) lineCap = "butt";
-    else if (raw["strokeLinecap"] === 1) lineCap = "round";
-    else if (raw["strokeLinecap"] === 2) lineCap = "square";
+    if (raw["strokeLinecap"] === 0 || raw["strokeLinecap"] === "butt") lineCap = "butt";
+    else if (raw["strokeLinecap"] === 1 || raw["strokeLinecap"] === "round") lineCap = "round";
+    else if (raw["strokeLinecap"] === 2 || raw["strokeLinecap"] === "square") lineCap = "square";
     let lineJoin: CanvasLineJoin = parent.lineJoin;
-    if (raw["strokeLinejoin"] === 0) lineJoin = "miter";
-    else if (raw["strokeLinejoin"] === 1) lineJoin = "round";
-    else if (raw["strokeLinejoin"] === 2) lineJoin = "bevel";
+    if (raw["strokeLinejoin"] === 0 || raw["strokeLinejoin"] === "miter") lineJoin = "miter";
+    else if (raw["strokeLinejoin"] === 1 || raw["strokeLinejoin"] === "round") lineJoin = "round";
+    else if (raw["strokeLinejoin"] === 2 || raw["strokeLinejoin"] === "bevel") lineJoin = "bevel";
     return {
       color,
       fill,
@@ -890,6 +890,20 @@ export struct OriginalSvgView {
       c.moveTo(x1, y1);
       c.lineTo(x2, y2);
       this.paintCurrentPath(style);
+    } else if (type === "RNSVGPolyline" || type === "RNSVGPolygon") {
+      const ptsRaw = typeof raw["points"] === "string" ? (raw["points"] as string) : "";
+      const nums = ptsRaw.trim().length > 0 ? ptsRaw.trim().split(/[\s,]+/).map((s: string) => Number(s)).filter((n: number) => Number.isFinite(n)) : [];
+      if (nums.length >= 4) {
+        c.beginPath();
+        c.moveTo(nums[0], nums[1]);
+        for (let idx = 2; idx + 1 < nums.length; idx += 2) {
+          c.lineTo(nums[idx], nums[idx + 1]);
+        }
+        if (type === "RNSVGPolygon") {
+          c.closePath();
+        }
+        this.paintCurrentPath(style);
+      }
     } else {
       const children = desc.childrenTags ?? [];
       for (let i = 0; i < children.length; i++) {

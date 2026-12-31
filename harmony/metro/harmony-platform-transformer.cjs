@@ -35,10 +35,7 @@ function transform(params) {
     // floating composer safe-area gutter transparent so chat text bleeds through underneath.
     // Replace with an opaque bottom screen backdrop covering the composer bottom gutter & safe area.
     if (src.includes(COMPOSER_GRADIENT_MARKER)) {
-      src = src.replace(
-        COMPOSER_GRADIENT_MARKER,
-        '"absolute inset-x-0 bottom-0 top-[26px] bg-screen"',
-      );
+      src = src.replace(COMPOSER_GRADIENT_MARKER, '"absolute inset-0 bg-screen"');
       changed = true;
     }
   }
@@ -61,6 +58,6 @@ module.exports = {
   getCacheKey() {
     const base = getUpstreamTransformer();
     const baseKey = typeof base.getCacheKey === "function" ? base.getCacheKey() : "";
-    return baseKey + "|t3-harmony-ios-platform-v2|" + IOS_PARITY_PLATFORM_FILES.size;
+    return baseKey + "|t3-harmony-ios-platform-v3|" + IOS_PARITY_PLATFORM_FILES.size;
   },
 };

@@ -123,9 +123,43 @@ struct OriginalDetachedSheetHost {
   public slot!: LegacyDestinationSlot;
   @State private activeDetentIndex: number = 0;
   @State private dragDeltaVp: number = 0;
+  private seenSize?: BodyViewport;
+  private headerZeroTimer: number = -1;
+
+  private emitZeroHeaderHeight(): void {
+    try {
+      new RNSScreen.EventEmitter(this.ctx.rnInstance, this.slot.identity.tag)
+        .emit('headerHeightChange', new HeaderHeightEvent(0));
+    } catch (_e) {
+    }
+  }
+
+  private noteBody(area: Area): void {
+    const route = this.slot.identity;
+    const screen = liveScreen(this.ctx, route);
+    const width = dimension(area.width);
+    const height = dimension(area.height);
+    if (screen === undefined || width === 0 || height === 0) return;
+    if (this.seenSize !== undefined && this.seenSize.bodyWidth === width && this.seenSize.bodyHeight === height) return;
+    const sequence = Math.max(screen.state.measureSequence ?? 0, this.seenSize?.measureSequence ?? 0) + 1;
+    this.seenSize = new BodyViewport(width, height, sequence);
+    this.ctx.rnInstance.updateState(RNSScreen.NAME, route.tag, this.seenSize);
+    this.emitZeroHeaderHeight();
+  }
 
   aboutToAppear(): void {
     this.activeDetentIndex = this.slot.initialDetentIndex;
+    this.emitZeroHeaderHeight();
+    this.headerZeroTimer = setTimeout(() => {
+      this.emitZeroHeaderHeight();
+    }, 80);
+  }
+
+  aboutToDisappear(): void {
+    if (this.headerZeroTimer !== -1) {
+      clearTimeout(this.headerZeroTimer);
+      this.headerZeroTimer = -1;
+    }
   }
 
   private isDarkMode(): boolean {
@@ -182,52 +216,58 @@ struct OriginalDetachedSheetHost {
       .height('100%')
       .backgroundColor(this.resolveModalBg())
     } else {
-      Column() {
+      Stack({ alignContent: Alignment.Bottom }) {
         Column()
           .width('100%')
-          .layoutWeight(1)
+          .height('100%')
           .backgroundColor('#66000000')
           .onClick(() => {
             this.dismissSheet();
           })
-        Stack({ alignContent: Alignment.Top }) {
-          Column() {
-            RNViewBase({ ctx: this.ctx, tag: this.slot.identity.tag }) {
-              ContentSlot(this.slot.content)
-            }
-          }
-          .width('100%')
-          .height('100%')
-
-          if (this.slot.grabberVisible) {
-            Row() {
+        Column() {
+          Row() {
+            if (this.slot.grabberVisible) {
               Row()
                 .width(36)
                 .height(5)
                 .borderRadius(2.5)
                 .backgroundColor('#668E8E93')
             }
-            .width('100%')
-            .height(22)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-            .gesture(
-              PanGesture({ direction: PanDirection.Vertical, distance: 8 })
-                .onActionUpdate((event: GestureEvent) => {
-                  this.dragDeltaVp = Math.max(-80, Math.min(200, event.offsetY));
-                })
-                .onActionEnd((event: GestureEvent) => {
-                  this.finishVerticalDrag(event.offsetY);
-                })
-            )
           }
+          .width('100%')
+          .height(24)
+          .backgroundColor(this.resolveModalBg())
+          .borderRadius({ topLeft: 28, topRight: 28 })
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .gesture(
+            PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+              .onActionUpdate((event: GestureEvent) => {
+                this.dragDeltaVp = Math.max(-80, Math.min(200, event.offsetY));
+              })
+              .onActionEnd((event: GestureEvent) => {
+                this.finishVerticalDrag(event.offsetY);
+              })
+          )
+
+          Column() {
+            RNViewBase({ ctx: this.ctx, tag: this.slot.identity.tag }) {
+              ContentSlot(this.slot.content)
+            }
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .backgroundColor(this.resolveModalBg())
+          .onAreaChange((_old: Area, area: Area): void => {
+            this.noteBody(area);
+          })
         }
         .width('100%')
         .height(this.currentHeightPercent())
-        .translate({ y: Math.max(0, this.dragDeltaVp) })
-        .backgroundColor(this.resolveModalBg())
         .borderRadius({ topLeft: 28, topRight: 28 })
         .clip(true)
+        .translate({ y: Math.max(0, this.dragDeltaVp) })
+        .backgroundColor(this.resolveModalBg())
         .animation({ duration: 220, curve: Curve.EaseOut })
       }
       .width('100%')

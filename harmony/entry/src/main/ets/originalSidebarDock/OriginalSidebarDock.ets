@@ -211,14 +211,28 @@ struct OriginalHarmonySidebarDock {
     return this.boxHeight >= DOCK_ROW_VP + desired ? desired : this.bottomOverlap;
   }
 
+  private tabSvgResource(tab: string, selected: boolean): Resource | undefined {
+    if (tab === 'threads') return selected ? $r('app.media.t3_tab_threads_fill') : $r('app.media.t3_tab_threads');
+    if (tab === 'pullRequests') return $r('app.media.t3_tab_pull_request');
+    if (tab === 'usage') return $r('app.media.t3_tab_usage');
+    if (tab === 'settings') return selected ? $r('app.media.t3_tab_settings_fill') : $r('app.media.t3_tab_settings');
+    return undefined;
+  }
+
+  private horizontalBackdropColors(): Array<[ResourceColor, number]> {
+    return this.isDark()
+      ? [['#000F0F10', 0.0], ['#EB0F0F10', 0.45], ['#FF0F0F10', 1.0]]
+      : [['#00FFFFFF', 0.0], ['#EBFFFFFF', 0.45], ['#FFFFFFFF', 1.0]];
+  }
+
   @Builder
   private tabItem(tab: string): void {
     Button({ type: ButtonType.Normal, stateEffect: true }) {
       Stack({ alignContent: Alignment.Center }) {
-        if (tab === 'pullRequests') {
-          Image($r('app.media.t3_sidebar_dock_pull_request'))
+        if (this.tabSvgResource(tab, this.dock.selectedTab === tab) !== undefined) {
+          Image(this.tabSvgResource(tab, this.dock.selectedTab === tab) as Resource)
             .width(22).height(22).objectFit(ImageFit.Contain)
-            .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
+            .fillColor(colorText(this.tabColor(tab)))
             .accessibilityLevel('no')
         } else if (tab === 'issues') {
           Image($r('app.media.t3_sidebar_dock_issue'))
@@ -267,10 +281,10 @@ struct OriginalHarmonySidebarDock {
                 ForEach(this.dock.tabs, (tab: string): void => {
                   Button({ type: ButtonType.Normal, stateEffect: true }) {
                     Stack({ alignContent: Alignment.Center }) {
-                      if (tab === 'pullRequests') {
-                        Image($r('app.media.t3_sidebar_dock_pull_request'))
+                      if (this.tabSvgResource(tab, this.dock.selectedTab === tab) !== undefined) {
+                        Image(this.tabSvgResource(tab, this.dock.selectedTab === tab) as Resource)
                           .width(22).height(22).objectFit(ImageFit.Contain)
-                          .colorFilter(new ColorFilter(templatePngTint(this.tabColor(tab))))
+                          .fillColor(colorText(this.tabColor(tab)))
                           .accessibilityLevel('no')
                       } else if (tab === 'issues') {
                         Image($r('app.media.t3_sidebar_dock_issue'))
@@ -353,7 +367,14 @@ struct OriginalHarmonySidebarDock {
               Blank().width('100%').height(this.floatingLift())
                 .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
             }
-          }.width('100%').hitTestBehavior(HitTestMode.Transparent)
+          }
+          .width('100%')
+          .padding({ top: 10 })
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: this.horizontalBackdropColors()
+          })
+          .hitTestBehavior(HitTestMode.Transparent)
         }
       }
       .id(this.geometryId()).width('100%').height('100%')

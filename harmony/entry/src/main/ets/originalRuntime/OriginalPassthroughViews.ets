@@ -648,7 +648,7 @@ struct OriginalComposerEditorView {
         .fontSize(this.fontSizeVp)
         .maxLength(this.maxChars)
         .enabled(this.isEditable)
-        .padding({ left: 0, right: 0, top: 2, bottom: 2 })
+        .padding({ left: 0, right: 0, top: 8, bottom: 4 })
         .onChange((value: string) => {
           if (this.syncingFromProps || value === this.textValue) {
             return;
