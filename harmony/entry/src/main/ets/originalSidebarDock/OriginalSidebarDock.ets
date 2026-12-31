@@ -137,7 +137,7 @@ struct OriginalHarmonySidebarDock {
       }, 0);
     }
     const next = planNativeDock(this.boxWidth, this.boxHeight, overlay, this.dock.tabs.length,
-      this.dock.showsCompose, this.dock.compact);
+      this.showsComposeForCurrentTab(), this.dock.compact);
     if (this.bottomOverlap !== overlay) this.bottomOverlap = overlay;
     if (next?.tabsWidth !== this.plan?.tabsWidth || next?.eachWidth !== this.plan?.eachWidth ||
       next?.composeSlot !== this.plan?.composeSlot || next?.scrolls !== this.plan?.scrolls ||
@@ -158,8 +158,12 @@ struct OriginalHarmonySidebarDock {
     }
   }
 
+  private showsComposeForCurrentTab(): boolean {
+    return this.dock.showsCompose && this.dock.selectedTab === 'threads';
+  }
+
   private onNativeCompose(): void {
-    if (this.canEmit() !== undefined && this.dock.showsCompose && (this.plan?.composeSlot ?? 0) > 0) {
+    if (this.canEmit() !== undefined && this.showsComposeForCurrentTab() && (this.plan?.composeSlot ?? 0) > 0) {
       new NativeSidebar.EventEmitter(this.ctx.rnInstance, this.tag).emit('compose', new ComposeEvent());
     }
   }
@@ -173,23 +177,23 @@ struct OriginalHarmonySidebarDock {
   }
 
   private pillBg(): string {
-    return this.isDark() ? '#EB202124' : '#F5FFFFFF';
+    return this.isDark() ? '#D91E2024' : '#E6FFFFFF';
   }
 
   private pillBorder(): string {
-    return this.isDark() ? '#24FFFFFF' : '#14000000';
+    return this.isDark() ? '#33FFFFFF' : '#1F000000';
   }
 
   private pillShadow(): string {
-    return this.isDark() ? '#40000000' : '#14000000';
+    return this.isDark() ? '#59000000' : '#1F000000';
   }
 
   private activeTabBg(): string {
-    return this.isDark() ? '#24FFFFFF' : '#12000000';
+    return this.isDark() ? '#2BFFFFFF' : '#14000000';
   }
 
   private outerMargin(): number {
-    return this.dock.compact ? 4 : 12;
+    return this.dock.compact ? 12 : 16;
   }
 
   private composeGap(): number {
@@ -221,8 +225,8 @@ struct OriginalHarmonySidebarDock {
 
   private horizontalBackdropColors(): Array<[ResourceColor, number]> {
     return this.isDark()
-      ? [['#000F0F10', 0.0], ['#EB0F0F10', 0.45], ['#FF0F0F10', 1.0]]
-      : [['#00FFFFFF', 0.0], ['#EBFFFFFF', 0.45], ['#FFFFFFFF', 1.0]];
+      ? [['#000F0F10', 0.0], ['#CC0F0F10', 0.28], ['#F70F0F10', 0.52], ['#FF0F0F10', 0.72], ['#FF0F0F10', 1.0]]
+      : [['#00FFFFFF', 0.0], ['#CCFFFFFF', 0.28], ['#F7FFFFFF', 0.52], ['#FFFFFFFF', 0.72], ['#FFFFFFFF', 1.0]];
   }
 
   @Builder
@@ -272,7 +276,7 @@ struct OriginalHarmonySidebarDock {
               .backgroundColor(this.pillBg())
               .backgroundBlurStyle(BlurStyle.Thin)
               .border({ width: 1, color: this.pillBorder() })
-              .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
+              .shadow({ radius: 18, color: this.pillShadow(), offsetX: 0, offsetY: 6 })
               .accessibilityText('New chat')
               .onClick((): void => { this.onNativeCompose(); })
             }
@@ -320,7 +324,7 @@ struct OriginalHarmonySidebarDock {
             .backgroundColor(this.pillBg())
             .backgroundBlurStyle(BlurStyle.Thin)
             .border({ width: 1, color: this.pillBorder() })
-            .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
+            .shadow({ radius: 18, color: this.pillShadow(), offsetX: 0, offsetY: 6 })
             if (this.floatingLift() > 0) {
               Blank().width(1).height(this.floatingLift())
                 .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
@@ -341,7 +345,7 @@ struct OriginalHarmonySidebarDock {
               .backgroundColor(this.pillBg())
               .backgroundBlurStyle(BlurStyle.Thin)
               .border({ width: 1, color: this.pillBorder() })
-              .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
+              .shadow({ radius: 18, color: this.pillShadow(), offsetX: 0, offsetY: 6 })
               .scrollable(this.pillTabWidth() * this.dock.tabs.length > this.pillWidth() - 7.9 ? ScrollDirection.Horizontal : ScrollDirection.None)
               .scrollBar(BarState.Off).clip(true)
               if (this.plan.composeSlot > 0) {
@@ -354,7 +358,7 @@ struct OriginalHarmonySidebarDock {
                 .backgroundColor(this.pillBg())
               .backgroundBlurStyle(BlurStyle.Thin)
                 .border({ width: 1, color: this.pillBorder() })
-                .shadow({ radius: 14, color: this.pillShadow(), offsetX: 0, offsetY: 4 })
+                .shadow({ radius: 18, color: this.pillShadow(), offsetX: 0, offsetY: 6 })
                 .accessibilityText('New chat')
                 .onClick((): void => { this.onNativeCompose(); })
               }
@@ -369,7 +373,7 @@ struct OriginalHarmonySidebarDock {
             }
           }
           .width('100%')
-          .padding({ top: 10 })
+          .padding({ top: 18 })
           .linearGradient({
             direction: GradientDirection.Bottom,
             colors: this.horizontalBackdropColors()

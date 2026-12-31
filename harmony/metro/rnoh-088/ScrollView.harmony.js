@@ -795,6 +795,10 @@ type ScrollViewState = {
 };
 
 const IS_ANIMATING_TOUCH_START_THRESHOLD_MS = 16;
+// Harmony: RNOH can drop onMomentumScrollEnd (overscroll/list updates). Without a bound the
+// stale begin timestamp would keep _isAnimating() true forever, so
+// _handleStartShouldSetResponderCapture would swallow every tap inside the scroll view.
+const MAX_MOMENTUM_ANIMATING_MS = 1500;
 
 export type ScrollViewComponentStatics = Readonly<{
   Context: typeof ScrollViewContext,
@@ -1419,9 +1423,12 @@ class ScrollView extends React.Component<ScrollViewProps, ScrollViewState> {
     const now = global.performance.now();
     const timeSinceLastMomentumScrollEnd =
       now - this._lastMomentumScrollEndTime;
+    const momentumBeginWithoutEnd =
+      this._lastMomentumScrollEndTime < this._lastMomentumScrollBeginTime &&
+      now - this._lastMomentumScrollBeginTime < MAX_MOMENTUM_ANIMATING_MS;
     const isAnimating =
       timeSinceLastMomentumScrollEnd < IS_ANIMATING_TOUCH_START_THRESHOLD_MS ||
-      this._lastMomentumScrollEndTime < this._lastMomentumScrollBeginTime;
+      momentumBeginWithoutEnd;
     return isAnimating;
   };
 
@@ -1862,6 +1869,11 @@ class ScrollView extends React.Component<ScrollViewProps, ScrollViewState> {
       this.props;
     const props = {
       ...otherProps,
+      // Harmony: RNOH renders a persistent ArkUI scrollbar that overlays content; iOS
+      // indicators are overlay-only and invisible at rest, so keep them hidden here too.
+      showsVerticalScrollIndicator: false,
+      showsHorizontalScrollIndicator: false,
+      persistentScrollbar: false,
       alwaysBounceHorizontal,
       alwaysBounceVertical,
       style: StyleSheet.compose(baseStyle, this.props.style),

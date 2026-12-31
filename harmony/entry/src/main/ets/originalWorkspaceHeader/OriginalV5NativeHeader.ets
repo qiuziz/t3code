@@ -38,11 +38,15 @@ function headerButtonSvg(iconName: string, title: string): Resource | undefined 
     if (key.includes('arrow.triangle') || key.includes('arrow.branch') || key.includes('point.3') || key.includes('point.topleft') || key.includes('git') || key.includes('branch') || key.includes('merge')) return $r('app.media.t3_nav_git');
     if (key.includes('terminal')) return $r('app.media.t3_nav_terminal');
     if (key.includes('folder')) return $r('app.media.t3_nav_folder');
+    if (key.includes('line.3.horizontal.decrease')) return $r('app.media.t3_nav_filter');
+    if (key.includes('ellipsis')) return $r('app.media.t3_nav_ellipsis');
     if (key.includes('sidebar.left') || key.includes('sidebar.leading')) return $r('app.media.t3_sidebar_left');
   }
   const lowerTitle = title.trim().toLowerCase();
   if (lowerTitle === 'terminal' || lowerTitle === 'open terminal') return $r('app.media.t3_nav_terminal');
-  if (lowerTitle === 'files' || lowerTitle === 'open files') return $r('app.media.t3_nav_folder');
+  if (lowerTitle === 'files' || lowerTitle === 'open files' || lowerTitle === 'close files') return $r('app.media.t3_nav_folder');
+  if (lowerTitle.includes('filter')) return $r('app.media.t3_nav_filter');
+  if (lowerTitle === 'more' || lowerTitle === 'more actions') return $r('app.media.t3_nav_ellipsis');
   if (lowerTitle.includes('git') || lowerTitle.includes('branch') || lowerTitle.includes('review') || lowerTitle.includes('diff') || lowerTitle.includes('change')) return $r('app.media.t3_nav_git');
   return undefined;
 }
@@ -60,13 +64,13 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
     if (key.includes('arrow.up.left.and.arrow.down.right')) return $r('sys.symbol.arrow_up_left_and_arrow_down_right');
     if (key.includes('arrow.down.right.and.arrow.up.left')) return $r('sys.symbol.arrow_down_right_and_arrow_up_left');
     if (key.includes('sidebar.left') || key.includes('sidebar.leading') || key.includes('sidebar.right')) return $r('sys.symbol.open_sidebar');
-    if (key.includes('ellipsis')) return $r('sys.symbol.dot_grid_1x2');
+    if (key.includes('ellipsis')) return $r('sys.symbol.dot_grid_2x1');
     if (key.includes('xmark')) return $r('sys.symbol.xmark');
     if (key.includes('arrow.clockwise')) return $r('sys.symbol.arrow_clockwise');
     if (key.includes('checkmark')) return $r('sys.symbol.checkmark');
     if (key.includes('arrow.triangle.branch') || key.includes('arrow.branch') || key.includes('point.3')) return $r('sys.symbol.arrow_triangle_merge');
     if (key.includes('terminal')) return $r('sys.symbol.chevron_right');
-    if (key.includes('line.3.horizontal.decrease')) return $r('sys.symbol.funnel');
+    if (key.includes('line.3.horizontal.decrease')) return $r('sys.symbol.line_3_horizontal');
     if (key.includes('slider.horizontal')) return $r('sys.symbol.slider_horizontal_2');
     if (key.includes('line.3.horizontal')) return $r('sys.symbol.line_3_horizontal');
     if (key.includes('keyboard') || key.includes('chevron.down')) return $r('sys.symbol.chevron_down');
@@ -90,7 +94,7 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
     return resolveSfSymbolResource(trimmed);
   }
   const label = title.toLowerCase();
-  if (label.includes('filter')) return $r('sys.symbol.funnel');
+  if (label.includes('filter')) return $r('sys.symbol.line_3_horizontal');
   if (label.includes('setting') || label.includes('设置')) return $r('sys.symbol.gearshape');
   if (label.includes('new task') || label.includes('new thread') || label.includes('new chat') || label.includes('compose')) return $r('sys.symbol.square_and_pencil');
   if (label.includes('add')) return $r('sys.symbol.plus');
@@ -98,7 +102,7 @@ function headerButtonSymbol(iconName: string, title: string): Resource | undefin
   if (label.includes('maximize')) return $r('sys.symbol.arrow_up_left_and_arrow_down_right');
   if (label.includes('minimize')) return $r('sys.symbol.arrow_down_right_and_arrow_up_left');
   if (label.includes('sidebar') || label.includes('侧边') || label.includes('inspector')) return $r('sys.symbol.open_sidebar');
-  if (label.includes('more')) return $r('sys.symbol.dot_grid_1x2');
+  if (label.includes('more')) return $r('sys.symbol.dot_grid_2x1');
   if (label.includes('close') || label.includes('关闭')) return $r('sys.symbol.xmark');
   if (label.includes('refresh')) return $r('sys.symbol.arrow_clockwise');
   if (label.includes('done')) return $r('sys.symbol.checkmark');
@@ -307,6 +311,7 @@ export struct OriginalV5NativeHeader {
   public nativeDepth!: DepthLookup;
   public requestBack!: () => void;
   public reserveBodyTop!: ReserveHeight;
+  public registerBackDismiss?: (handler: () => boolean) => void = undefined;
   @StorageProp('t3SafeAreaTopVp') private topSafeAreaVp: number = 0;
   @StorageProp('t3OriginalWideSplitActive') @Watch('onWideSplitChange') private wideSplitActive: boolean = false;
   @State private header: HeaderShape = new HeaderShape();
@@ -326,6 +331,13 @@ export struct OriginalV5NativeHeader {
 
   aboutToAppear(): void {
     this.mounted = true;
+    if (this.registerBackDismiss !== undefined) {
+      this.registerBackDismiss((): boolean => {
+        if (!this.mounted || !this.searchActive) return false;
+        this.closeSearch(true);
+        return true;
+      });
+    }
     this.watch(this.screenTag);
     this.schedule(true);
   }
@@ -401,7 +413,7 @@ export struct OriginalV5NativeHeader {
     switch (chrome?.titleFontWeight) {
       case 'normal': case '400': shape.fontWeight = FontWeight.Normal; break;
       case 'bold': case '600': case '700': case '800': case '900': shape.fontWeight = FontWeight.Bold; break;
-      default: shape.fontWeight = FontWeight.Medium;
+      default: shape.fontWeight = FontWeight.Bold;
     }
     return shape;
   }
@@ -494,6 +506,11 @@ export struct OriginalV5NativeHeader {
           case 'title': if (shape.customTitle === undefined) shape.customTitle = slot; break;
           case 'subtitle': if (shape.customSubtitle === undefined) shape.customSubtitle = slot; break;
         }
+      }
+      // UIKit rightBarButtonItems places index 0 at the trailing (rightmost) edge and subsequent
+      // items to its left (e.g. [Folder, Git, Terminal] renders left-to-right as [Terminal | Git | Folder]).
+      if (shape.trailing.length > 1) {
+        shape.trailing.reverse();
       }
       // Deduplicate compose buttons when both leading/trailing or multiple trailing items declare square.and.pencil.
       const isComposeSlot = (s: HeaderSlot): boolean => {
@@ -637,12 +654,34 @@ export struct OriginalV5NativeHeader {
     this.searchActive = false;
   }
 
+  private isIconSlot(slot: HeaderSlot): boolean {
+    return (slot.mode === 'button' || slot.mode === 'menu') &&
+      (headerButtonSvg(slot.iconName, slot.title) !== undefined || headerButtonSymbol(slot.iconName, slot.title) !== undefined);
+  }
+
+  private canMergeTrailingCapsule(): boolean {
+    if (this.header.trailing.length === 0) return false;
+    if (!this.header.trailing.every((s: HeaderSlot): boolean => this.isIconSlot(s))) return false;
+    const count = this.header.trailing.length + (this.showCompactSearchButton() ? 1 : 0);
+    return count >= 2;
+  }
+
+  private mergedTrailingWidth(): number {
+    const count = this.header.trailing.length + (this.showCompactSearchButton() ? 1 : 0);
+    return count * 34 + 10;
+  }
+
   private replan(): void {
     const leftGap = this.header.leading.length > 1 ? (this.header.leading.length - 1) * 6 : 0;
-    const rightGap = this.header.trailing.length > 1 ? (this.header.trailing.length - 1) * 6 : 0;
     const left = this.header.leading.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + leftGap;
-    let right = this.header.trailing.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + rightGap;
-    if (this.showCompactSearchButton()) right += CONTROL_VP + (this.header.trailing.length > 0 ? 6 : 0);
+    let right: number;
+    if (this.canMergeTrailingCapsule()) {
+      right = this.mergedTrailingWidth();
+    } else {
+      const rightGap = this.header.trailing.length > 1 ? (this.header.trailing.length - 1) * 6 : 0;
+      right = this.header.trailing.reduce((n: number, s: HeaderSlot): number => n + s.width, 0) + rightGap;
+      if (this.showCompactSearchButton()) right += CONTROL_VP + (this.header.trailing.length > 0 ? 6 : 0);
+    }
     const hasCenter = this.header.title !== '' || this.header.subtitle !== '' ||
       this.header.customTitle !== undefined || this.header.customSubtitle !== undefined;
     const plan = layoutHeaderRow(this.localWidth, left, right, this.header.showBack, hasCenter);
@@ -672,7 +711,12 @@ export struct OriginalV5NativeHeader {
       this.openSearch();
       return;
     }
-    if (!headerPressAllowed(input, config.tag, this.isCurrent())) return;
+    if (!headerPressAllowed(input, config.tag, this.isCurrent())) {
+      if (input.disabled || input.owner !== config.tag || !this.isCurrent()) {
+        console.warn(`[OriginalV5NativeHeader] press blocked tag=${tag} disabled=${input.disabled} reacts=${input.reactsToPress} current=${this.isCurrent()}`);
+        return;
+      }
+    }
     new RNSStackHeaderItemIOS.EventEmitter(this.ctx.rnInstance, tag).emit('headerItemPress', new EmptyHeaderEvent());
   }
 
@@ -728,7 +772,13 @@ export struct OriginalV5NativeHeader {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      if (entry.iconName.length > 0 && resolveSfSymbolResource(entry.iconName) !== undefined) {
+      if (headerButtonSvg(entry.iconName, entry.title) !== undefined) {
+        Image(headerButtonSvg(entry.iconName, entry.title) as Resource)
+          .width(17)
+          .height(17)
+          .objectFit(ImageFit.Contain)
+          .fillColor(this.menuItemTitleColor(entry))
+      } else if (entry.iconName.length > 0 && resolveSfSymbolResource(entry.iconName) !== undefined) {
         SymbolGlyph(resolveSfSymbolResource(entry.iconName) as Resource)
           .fontSize(17)
           .fontColor([this.menuItemTitleColor(entry)])
@@ -807,6 +857,78 @@ export struct OriginalV5NativeHeader {
 
   private headerPillShadow(): string {
     return this.isDarkHeader() ? '#52000000' : '#22000000';
+  }
+
+  private isRootLeftTitle(): boolean {
+    return this.header.customTitle === undefined && !this.header.showBack &&
+      this.header.leading.length === 0 && this.header.subtitle.length === 0;
+  }
+
+  private isLeftAlignedTitle(): boolean {
+    return this.header.customTitle === undefined && (this.header.showBack || this.isRootLeftTitle());
+  }
+
+  private cleanHeaderText(raw: string): string {
+    // Prevent double-ellipsis when JS pre-truncated with trailing "…" or "..." and ArkTS also ellipsizes.
+    return raw.replace(/[…\.]{4,}$/, '…');
+  }
+
+  @Builder
+  private mergedTrailingCapsule(width: number): void {
+    if (width > 0) {
+      Row({ space: 0 }) {
+        ForEach(this.header.trailing, (slot: HeaderSlot): void => {
+          if (slot.mode === 'button') {
+            Button({ type: ButtonType.Circle, stateEffect: true }) {
+              if (headerButtonSvg(slot.iconName, slot.title) !== undefined) {
+                Image(headerButtonSvg(slot.iconName, slot.title) as Resource)
+                  .width(19).height(19).objectFit(ImageFit.Contain)
+                  .fillColor(this.header.tint)
+              } else {
+                SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
+                  .fontSize(19).fontColor([this.header.tint])
+              }
+            }
+            .width(34).height(34)
+            .backgroundColor(Color.Transparent)
+            .enabled(!slot.disabled).accessibilityText(slot.title)
+            .onClick((): void => { this.press(slot.tag); })
+          } else if (slot.mode === 'menu') {
+            Button({ type: ButtonType.Circle, stateEffect: true }) {
+              if (headerButtonSvg(slot.iconName, slot.title) !== undefined) {
+                Image(headerButtonSvg(slot.iconName, slot.title) as Resource)
+                  .width(19).height(19).objectFit(ImageFit.Contain)
+                  .fillColor(this.header.tint)
+              } else {
+                SymbolGlyph(headerButtonSymbol(slot.iconName, slot.title) as Resource)
+                  .fontSize(19).fontColor([this.header.tint])
+              }
+            }
+            .width(34).height(34)
+            .backgroundColor(Color.Transparent)
+            .enabled(!slot.disabled && slot.menuEntries.length > 0).accessibilityText(slot.title)
+            .bindMenu(this.headerMenuBuilder(slot))
+          }
+        }, (slot: HeaderSlot): string => String(slot.tag))
+        if (this.showCompactSearchButton()) {
+          Button({ type: ButtonType.Circle, stateEffect: true }) {
+            SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(19).fontColor([this.header.tint])
+          }
+          .width(34).height(34)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText(this.header.searchPlaceholder)
+          .onClick((): void => { this.openSearch(); })
+        }
+      }
+      .height(38)
+      .padding({ left: 4, right: 4 })
+      .borderRadius(19)
+      .backgroundColor(this.headerPillBg())
+      .backgroundBlurStyle(BlurStyle.Thin)
+      .border({ width: 1, color: this.headerPillBorder() })
+      .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
+      .alignItems(VerticalAlign.Center)
+    }
   }
 
   @Builder
@@ -1026,37 +1148,58 @@ export struct OriginalV5NativeHeader {
             this.reactContent(this.header.customTitle, this.layout.middle,
               this.header.hasDeclaredCustomSubtitle || this.header.subtitle.length > 0 ? 34 : TOP_ROW_VP)
           } else if (!this.header.hasDeclaredCustomTitle && this.header.title.length > 0) {
-            Text(this.header.title).width('100%').textAlign(TextAlign.Center).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(this.header.titleSize)
-              .fontFamily(this.header.titleFamily).fontWeight(this.header.fontWeight).fontColor(this.header.titleColor)
+            Text(this.cleanHeaderText(this.header.title))
+              .width('100%')
+              .textAlign(this.isLeftAlignedTitle() ? TextAlign.Start : TextAlign.Center)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontSize(this.isRootLeftTitle() ? Math.max(this.header.titleSize, 20) : this.header.titleSize)
+              .fontFamily(this.header.titleFamily)
+              .fontWeight(this.isRootLeftTitle() ? FontWeight.Bold : this.header.fontWeight)
+              .fontColor(this.header.titleColor)
           }
           if (this.header.customSubtitle !== undefined) {
             this.reactContent(this.header.customSubtitle, this.layout.middle, 18)
           } else if (!this.header.hasDeclaredCustomSubtitle && this.header.subtitle.length > 0) {
-            Text(this.header.subtitle).width('100%').textAlign(TextAlign.Center).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(this.header.subtitleSize)
+            Text(this.cleanHeaderText(this.header.subtitle))
+              .width('100%')
+              .textAlign(this.isLeftAlignedTitle() ? TextAlign.Start : TextAlign.Center)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontSize(this.header.subtitleSize)
               .fontColor(this.header.subtitleColor)
           }
         }
-        .width(this.layout.middle).height('100%').justifyContent(FlexAlign.Center).alignItems(this.header.customTitle !== undefined ? HorizontalAlign.Start : HorizontalAlign.Center).clip(true)
-        // layout.right already reserves the compact Search button; the trailing strip must not
-        // consume that reservation too, or the button is pushed past the right edge.
-        this.side(this.header.trailing, this.showCompactSearchButton() ?
-          Math.max(0, this.layout.right - CONTROL_VP - (this.header.trailing.length > 0 ? 6 : 0)) : this.layout.right,
-          Alignment.End)
-        if (this.showCompactSearchButton()) {
-          Stack({ alignContent: Alignment.Center }) {
-            Button({ type: ButtonType.Circle, stateEffect: true }) {
-              SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(20).fontColor([this.header.tint])
-            }
-            .width(38).height(38)
-            .backgroundColor(this.headerPillBg())
-            .backgroundBlurStyle(BlurStyle.Thin)
-            .border({ width: 1, color: this.headerPillBorder() })
-            .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
-            .accessibilityText(this.header.searchPlaceholder)
-            .onClick((): void => { this.openSearch(); })
-          }.width(CONTROL_VP).height(CONTROL_VP).position({ right: 0 })
+        .width(this.layout.middle)
+        .height('100%')
+        .padding(this.isLeftAlignedTitle() ? { left: this.header.showBack ? 6 : 2, right: 6 } : { left: 0, right: 0 })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(this.header.customTitle !== undefined || this.isLeftAlignedTitle() ? HorizontalAlign.Start : HorizontalAlign.Center)
+        .clip(true)
+        if (this.canMergeTrailingCapsule()) {
+          Stack({ alignContent: Alignment.End }) {
+            this.mergedTrailingCapsule(this.layout.right)
+          }.width(this.layout.right).height(CONTROL_VP)
+        } else {
+          // layout.right already reserves the compact Search button; the trailing strip must not
+          // consume that reservation too, or the button is pushed past the right edge.
+          this.side(this.header.trailing, this.showCompactSearchButton() ?
+            Math.max(0, this.layout.right - CONTROL_VP - (this.header.trailing.length > 0 ? 6 : 0)) : this.layout.right,
+            Alignment.End)
+          if (this.showCompactSearchButton()) {
+            Stack({ alignContent: Alignment.Center }) {
+              Button({ type: ButtonType.Circle, stateEffect: true }) {
+                SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(20).fontColor([this.header.tint])
+              }
+              .width(38).height(38)
+              .backgroundColor(this.headerPillBg())
+              .backgroundBlurStyle(BlurStyle.Thin)
+              .border({ width: 1, color: this.headerPillBorder() })
+              .shadow({ radius: 14, color: this.headerPillShadow(), offsetX: 0, offsetY: 3 })
+              .accessibilityText(this.header.searchPlaceholder)
+              .onClick((): void => { this.openSearch(); })
+            }.width(CONTROL_VP).height(CONTROL_VP).position({ right: 0 })
+          }
         }
       }
       }

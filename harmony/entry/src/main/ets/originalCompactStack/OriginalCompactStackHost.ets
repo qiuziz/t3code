@@ -85,6 +85,8 @@ struct CompactStackDestination {
   private lastViewport?: CompactBodyMeasure;
   private shown: boolean = false;
   private lastBackAt: number = -1000;
+  // Header search state lives in the native V5 header; system Back closes search before routing.
+  private headerBackDismiss?: () => boolean = undefined;
   // iOS edge back: nested-stacks.tsx:23 gestureEnabled: true; createV5StackNavigator.ios.tsx:188
   // disables the native pop only for gestureEnabled === false or preventRemove. Settings pages are
   // V5 compact stack screens, so the gesture lives here and reuses the header/system Back path.
@@ -250,6 +252,7 @@ struct CompactStackDestination {
           nativeDepth: this.routeDepth,
           requestBack: (): void => { this.forwardOriginalBack(); },
           reserveBodyTop: (height: number): void => { this.updateHeaderHeight(height); },
+          registerBackDismiss: (handler: () => boolean): void => { this.headerBackDismiss = handler; },
         })
       }.width('100%').height('100%').translate({ x: this.edgeBackOffsetX })
     }
@@ -289,6 +292,9 @@ struct CompactStackDestination {
       .onBackPressed((): boolean => {
         if (isDetachedLegacySheetVisible()) {
           this.ctx.rnInstance.emitDeviceEvent('hardwareBackPress', new CompactLifecyclePayload());
+          return true;
+        }
+        if (this.headerBackDismiss !== undefined && this.headerBackDismiss()) {
           return true;
         }
         if (this.routeDepth() <= 1 && dispatchActiveCompactStackBack()) {

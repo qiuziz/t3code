@@ -75,6 +75,10 @@ module.exports = Promise.resolve(require(path.join(mobileRoot, "metro.config.js"
           return { type: "sourceFile", filePath: path.join(shimsDir, "expoLinking.js") };
         }
 
+        if (!fromShims && moduleName === "./RNLinking" && origin.includes("expo-linking")) {
+          return { type: "sourceFile", filePath: path.join(shimsDir, "expoLinkingRNLinking.js") };
+        }
+
         const resolve = (ctx, name, plat) => {
           if (prevResolveRequest) {
             return prevResolveRequest(ctx, name, plat);

@@ -25,6 +25,9 @@ function normalizeRelPath(filename) {
 
 const COMPOSER_GRADIENT_MARKER =
   '"absolute inset-0 bg-linear-to-b from-screen/0 via-screen/60 to-screen/90"';
+const NESTED_STACKS_PATH = "apps/mobile/src/features/layout/nested-stacks.tsx";
+const ANDROID_ONLY_NATIVE_HEADER = 'headerShown: Platform.OS !== "android"';
+const IOS_ONLY_NATIVE_HEADER = 'headerShown: Platform.OS === "ios"';
 
 function transform(params) {
   const rel = normalizeRelPath(params && params.filename);
@@ -38,6 +41,12 @@ function transform(params) {
       src = src.replace(COMPOSER_GRADIENT_MARKER, '"absolute inset-0 bg-screen"');
       changed = true;
     }
+  }
+  if (rel === NESTED_STACKS_PATH && typeof src === "string" && src.includes(ANDROID_ONLY_NATIVE_HEADER)) {
+    // Harmony draws sheet and standalone bars in-tree, like Android. Keep the native header on
+    // iOS only so a Harmony route does not reserve a second, empty header above its AppBar.
+    src = src.split(ANDROID_ONLY_NATIVE_HEADER).join(IOS_ONLY_NATIVE_HEADER);
+    changed = true;
   }
   if (IOS_PARITY_PLATFORM_FILES.has(rel) && typeof src === "string") {
     const rewritten = src.replace(/\bPlatform\.(OS|select)\b/g, "__T3HarmonyIosPlatform.$1");
@@ -58,6 +67,6 @@ module.exports = {
   getCacheKey() {
     const base = getUpstreamTransformer();
     const baseKey = typeof base.getCacheKey === "function" ? base.getCacheKey() : "";
-    return baseKey + "|t3-harmony-ios-platform-v3|" + IOS_PARITY_PLATFORM_FILES.size;
+    return baseKey + "|t3-harmony-ios-platform-v4|" + IOS_PARITY_PLATFORM_FILES.size;
   },
 };

@@ -118,6 +118,10 @@ module.exports = function applyHarmonyMetro(baseConfig) {
         return { type: "sourceFile", filePath: path.join(shimsDir, "expoLinking.js") };
       }
 
+      if (!fromShims && moduleName === "./RNLinking" && origin.includes("expo-linking")) {
+        return { type: "sourceFile", filePath: path.join(shimsDir, "expoLinkingRNLinking.js") };
+      }
+
       const effectiveCtx =
         (fromRnoh && moduleName.startsWith("@react-native/")) ||
         (fromShims && moduleName === "whatwg-fetch")

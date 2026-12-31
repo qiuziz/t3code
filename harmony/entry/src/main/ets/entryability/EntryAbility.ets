@@ -47,7 +47,53 @@ const APP_FOREGROUND_KEY = 't3AppForeground';
 const BACKGROUNDED_AT_KEY = 't3AppBackgroundedAtMs';
 const LAST_BACKGROUND_MS_KEY = 't3LastBackgroundMs';
 const STARTUP_WANT_TTL_MS: number = 30_000;
+const PLAIN_THREAD_KEY: RegExp = /^[A-Za-z0-9._:-]{1,180}$/;
+const PLAIN_THREAD_CONTROL: RegExp = /[\u0000-\u001F\u007F]/;
 interface HeldRendererWant { want: Want; offeredAtMs: number; }
+
+/**
+ * Plain thread/file app links: `t3code://threads/<environmentId>/<threadId>[/...]` with no `prompt`
+ * parameter. Prompt links stay gated by `allowsThreadPromptWantFields` + `decodeThreadPromptLink`.
+ */
+export function isPlainThreadDeepLink(uri: string): boolean {
+  if (typeof uri !== 'string' || uri.length === 0 || uri.length > 4096) { return false; }
+  if (uri.indexOf('#') >= 0 || PLAIN_THREAD_CONTROL.test(uri)) { return false; }
+  if (uri.toLowerCase().indexOf('t3code://threads/') !== 0) { return false; }
+  const queryAt: number = uri.indexOf('?');
+  const pathPart: string = queryAt >= 0 ? uri.substring(0, queryAt) : uri;
+  const queryPart: string = queryAt >= 0 ? uri.substring(queryAt + 1) : '';
+  if (queryPart.length > 0) {
+    const pairs: string[] = queryPart.split('&');
+    for (let i: number = 0; i < pairs.length; i++) {
+      const equalsAt: number = pairs[i].indexOf('=');
+      const key: string = equalsAt >= 0 ? pairs[i].substring(0, equalsAt) : pairs[i];
+      if (key === 'prompt') { return false; }
+    }
+  }
+  const rest: string = pathPart.substring('t3code://threads/'.length);
+  if (rest.length === 0) { return false; }
+  const segments: string[] = rest.split('/');
+  if (segments.length < 2) { return false; }
+  for (let i: number = 0; i < segments.length; i++) {
+    const segment: string = segments[i];
+    if (segment.length === 0) { return false; }
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch (_caught) {
+      return false;
+    }
+    if (i < 2) {
+      if (decoded.length === 0 || decoded.length > 180 || !PLAIN_THREAD_KEY.test(decoded) ||
+        decoded === '.' || decoded === '..') {
+        return false;
+      }
+    } else if (decoded.length > 1024) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /** Reads `t3code://pair?pairingUrl=<encoded>`; the mobile app uses the same app link. */
 export function pairingUrlFromWant(want: Want): string {
@@ -128,6 +174,11 @@ function routeRendererWant(scope: RendererWindowScope, want: Want): void {
     want.parameters as Record<string, Object> | null | undefined;
   if (isNewTaskShortcut(uri, fields)) { scope.offerRoute('shortcut'); return; }
   if (allowsThreadPromptWantFields(fields) && decodeThreadPromptLink(uri) !== null) {
+    deliverOriginalDeepLink(uri);
+    scope.offerRoute('thread-link');
+    return;
+  }
+  if (isPlainThreadDeepLink(uri)) {
     deliverOriginalDeepLink(uri);
     scope.offerRoute('thread-link');
     return;

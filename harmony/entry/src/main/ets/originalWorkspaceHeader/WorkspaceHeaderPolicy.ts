@@ -1,8 +1,8 @@
 // The original iOS wrapper's measured content is retained. These are only
 // bounds for the native Harmony title row, not fold or UIKit material logic.
 export const CONTROL_VP = 44;
-export const HORIZONTAL_MARGIN_VP = 16;
-export const TOP_ROW_VP = 52;
+export const HORIZONTAL_MARGIN_VP = 14;
+export const TOP_ROW_VP = 48;
 
 export interface HeaderRowInput {
   tag: number;

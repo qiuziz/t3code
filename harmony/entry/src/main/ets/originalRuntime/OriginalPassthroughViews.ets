@@ -646,9 +646,11 @@ struct OriginalComposerEditorView {
         .placeholderColor(this.placeholderColor)
         .caretColor(this.caretColor)
         .fontSize(this.fontSizeVp)
+        .placeholderFont({ size: this.fontSizeVp })
+        .lineHeight(Math.round(this.fontSizeVp * 1.3))
         .maxLength(this.maxChars)
         .enabled(this.isEditable)
-        .padding({ left: 0, right: 0, top: 8, bottom: 4 })
+        .padding({ left: 0, right: 0, top: 11, bottom: 9 })
         .onChange((value: string) => {
           if (this.syncingFromProps || value === this.textValue) {
             return;
@@ -818,6 +820,8 @@ struct OriginalBlurGlassView {
       }
       .width('100%')
       .height('100%')
+      .backgroundColor(this.isGlass ? (this.blurColorMode === ThemeColorMode.DARK ? '#1AFFFFFF' : '#B8FFFFFF') : Color.Transparent)
+      .border(this.isGlass ? { width: 1, color: this.blurColorMode === ThemeColorMode.DARK ? '#29FFFFFF' : '#1A000000' } : { width: 0 })
       .backgroundBlurStyle(this.blurStyle, {
         colorMode: this.blurColorMode,
         scale: this.blurScale,

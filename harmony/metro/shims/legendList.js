@@ -120,20 +120,26 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
   const syncEndAdjustment = React.useCallback(
     function () {
       const next = readInsetNumber(contentInsetEndAdjustment);
-      if (next > 0) {
-        setReportedBottomInset(function (prev) {
-          return Math.abs(prev - next) >= 1 ? next : prev;
-        });
-      }
+      setReportedBottomInset(function (prev) {
+        return Math.abs(prev - next) >= 1 ? next : prev;
+      });
     },
     [contentInsetEndAdjustment],
   );
+  const readsLiveEndAdjustment =
+    contentInsetEndAdjustment !== null &&
+    typeof contentInsetEndAdjustment === "object" &&
+    (typeof contentInsetEndAdjustment.get === "function" ||
+      "value" in contentInsetEndAdjustment);
   React.useEffect(
     function () {
       syncEndAdjustment();
       if (!contentInsetEndAdjustment) return undefined;
       const t1 = setTimeout(syncEndAdjustment, 120);
       const t2 = setTimeout(syncEndAdjustment, 400);
+      // Reanimated SharedValue updates on the UI thread never re-render this shim; sample it so
+      // the FlatList bottom padding follows contentInsetEndAdjustment (composer/floating insets).
+      const pollId = readsLiveEndAdjustment ? setInterval(syncEndAdjustment, 120) : null;
       let subShow = null;
       let subHide = null;
       try {
@@ -145,6 +151,7 @@ const LegendList = React.forwardRef(function HarmonyLegendList(props, ref) {
       return function () {
         clearTimeout(t1);
         clearTimeout(t2);
+        if (pollId !== null) clearInterval(pollId);
         try {
           subShow && subShow.remove && subShow.remove();
         } catch {}

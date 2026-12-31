@@ -39,8 +39,8 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'book': return $r('sys.symbol.book');
     case 'brain': return $r('sys.symbol.star');
     case 'bubble.left': return $r('sys.symbol.message');
-    case 'bubble.left.and.bubble.right': return $r('sys.symbol.message_on_message');
-    case 'bubble.left.and.text.bubble.right': return $r('sys.symbol.message_on_message');
+    case 'bubble.left.and.bubble.right': return $r('sys.symbol.text_bubble_left_2');
+    case 'bubble.left.and.text.bubble.right': return $r('sys.symbol.text_bubble_left_2');
     case 'cable.connector': return $r('sys.symbol.charg_cable');
     case 'calendar': return $r('sys.symbol.calendar');
     case 'calendar.badge.clock': return $r('sys.symbol.calendar_badge_clock');
@@ -68,7 +68,7 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'clock.fill': return $r('sys.symbol.clock_fill');
     case 'cloud': return $r('sys.symbol.cloud');
     case 'commit': return $r('sys.symbol.record_circle');
-    case 'desktopcomputer': return $r('sys.symbol.desktop');
+    case 'desktopcomputer': return $r('sys.symbol.display');
     case 'display': return $r('sys.symbol.display');
     case 'doc': return $r('sys.symbol.doc');
     case 'doc.on.clipboard': return $r('sys.symbol.text_clipboard');
@@ -77,7 +77,7 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'doc.text.fill': return $r('sys.symbol.doc_text_fill');
     case 'doc.text.magnifyingglass': return $r('sys.symbol.doc_text_badge_magnifyingglass');
     case 'document.on.document': return $r('sys.symbol.doc_text_on_doc_text');
-    case 'ellipsis': return $r('sys.symbol.dot_grid_1x2');
+    case 'ellipsis': return $r('sys.symbol.dot_grid_2x1');
     case 'ellipsis.bubble': return $r('sys.symbol.ellipsis_bubble');
     case 'ellipsis.circle': return $r('sys.symbol.ellipsis_circle');
     case 'envelope': return $r('sys.symbol.envelope');
@@ -122,9 +122,9 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'keyboard.chevron.compact.down': return $r('sys.symbol.keyboard_onehanded_left');
     case 'laptopcomputer': return $r('sys.symbol.pc');
     case 'line.3.horizontal': return $r('sys.symbol.line_3_horizontal');
-    case 'line.3.horizontal.decrease': return $r('sys.symbol.funnel');
+    case 'line.3.horizontal.decrease': return $r('sys.symbol.line_3_horizontal');
     case 'line.3.horizontal.decrease.circle': return $r('sys.symbol.line_3_horizontal_circle');
-    case 'line.3.horizontal.decrease.circle.fill': return $r('sys.symbol.funnel');
+    case 'line.3.horizontal.decrease.circle.fill': return $r('sys.symbol.line_3_horizontal_circle');
     case 'link': return $r('sys.symbol.link');
     case 'list.bullet.indent': return $r('sys.symbol.list_bullet');
     case 'list.number': return $r('sys.symbol.list_number');
@@ -150,7 +150,7 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'person.2': return $r('sys.symbol.person_2');
     case 'person.badge.clock': return $r('sys.symbol.clock');
     case 'person.badge.plus': return $r('sys.symbol.person_badge_plus');
-    case 'person.crop.circle': return $r('sys.symbol.person');
+    case 'person.crop.circle': return $r('sys.symbol.person_crop_circle_fill');
     case 'person.crop.circle.badge.exclamationmark.fill': return $r('sys.symbol.person_shield');
     case 'person.fill': return $r('sys.symbol.person_fill');
     case 'person.fill.checkmark': return $r('sys.symbol.person_badge_checkmark');
@@ -202,9 +202,9 @@ export function resolveSfSymbolResource(name: string): Resource | undefined {
     case 'sun.max.fill': return $r('sys.symbol.sun_max_fill');
     case 'tag': return $r('sys.symbol.bookmark');
     case 'target': return $r('sys.symbol.dart_target');
-    case 'terminal': return $r('sys.symbol.code_slash');
+    case 'terminal': return $r('sys.symbol.code_square');
     case 'text.alignleft': return $r('sys.symbol.text_alignleft');
-    case 'text.bubble': return $r('sys.symbol.ellipsis_message');
+    case 'text.bubble': return $r('sys.symbol.line_message');
     case 'text.bubble.fill': return $r('sys.symbol.ellipsis_message_fill');
     case 'text.word.spacing': return $r('sys.symbol.textformat');
     case 'textformat': return $r('sys.symbol.textformat');

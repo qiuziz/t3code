@@ -44,6 +44,8 @@ interface MdInlineRun {
   kind: 'text' | 'bold' | 'italic' | 'code' | 'link';
   text: string;
   url: string;
+  bold?: boolean;
+  badge?: 'file' | 'thread';
 }
 
 interface LinkPressPayload { url: string; }
@@ -87,6 +89,22 @@ function isDarkTextColor(hex: string): boolean {
   const b = Number.parseInt(rgb.slice(4, 6), 16);
   if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return false;
   return (r * 299 + g * 587 + b * 114) / 1000 > 140;
+}
+
+function inlineLinkBadge(url: string, label: string): 'file' | 'thread' | undefined {
+  const lowerUrl = url.toLowerCase();
+  if (/^t3-context:\/\/v\d+\/thread\//.test(lowerUrl) ||
+      /^t3-thread:\/\/v[12]\//.test(lowerUrl) ||
+      /^t3code:\/\/threads\//.test(lowerUrl)) {
+    return 'thread';
+  }
+  const hasFileExtension: boolean = /\.(?:md|mdx|txt|pdf|docx?|xlsx?|pptx?|ts|tsx|js|jsx|json|ya?ml|toml|rs|py|go|swift|ets)(?::\d+(?::\d+)?)?(?:#.*)?$/i.test(url) ||
+    /\.(?:md|mdx|txt|pdf|docx?|xlsx?|pptx?|ts|tsx|js|jsx|json|ya?ml|toml|rs|py|go|swift|ets)$/i.test(label);
+  if (/^t3-context:\/\/v\d+\/(?:file|review-comment|citation)\//.test(lowerUrl) || lowerUrl.startsWith('file://') ||
+      (!/^[a-z][a-z\d+.-]*:\/\//i.test(url) && hasFileExtension)) {
+    return 'file';
+  }
+  return undefined;
 }
 
 function parseInlineRuns(input: string): MdInlineRun[] {
@@ -138,7 +156,20 @@ function parseInlineRuns(input: string): MdInlineRun[] {
       const end = input.indexOf('**', i + 2);
       if (end > i + 2) {
         flush();
-        runs.push({ kind: 'bold', text: input.slice(i + 2, end), url: '' });
+        const nestedRuns = parseInlineRuns(input.slice(i + 2, end));
+        for (const nested of nestedRuns) {
+          if (nested.kind === 'code') {
+            runs.push(nested);
+          } else {
+            runs.push({
+              kind: nested.kind,
+              text: nested.text,
+              url: nested.url,
+              bold: true,
+              badge: nested.badge,
+            });
+          }
+        }
         i = end + 2;
         continue;
       }
@@ -161,10 +192,12 @@ function parseInlineRuns(input: string): MdInlineRun[] {
           flush();
           const rawLabel = input.slice(i + 1, closeBracket);
           const unescapedLabel = rawLabel.replace(/\\([\[\]])/g, '$1');
+          const url = input.slice(closeBracket + 2, closeParen);
           runs.push({
             kind: 'link',
             text: unescapedLabel,
-            url: input.slice(closeBracket + 2, closeParen),
+            url,
+            badge: inlineLinkBadge(url, unescapedLabel),
           });
           i = closeParen + 1;
           continue;
@@ -571,7 +604,7 @@ export struct OriginalEnrichedMarkdownView {
       for (const run of runs) {
         const content: string = run.kind === 'code' ? ' ' + run.text + ' ' : run.text;
         if (content.length === 0) continue;
-        const bold: boolean = run.kind === 'bold' || (header && run.kind !== 'code');
+        const bold: boolean = run.kind === 'bold' || run.bold === true || (header && run.kind !== 'code');
         const px: number = ui.getMeasureUtils().measureText({
           textContent: content,
           fontSize: run.kind === 'code' ? Math.max(11, fontSize - 1) : fontSize,
@@ -651,17 +684,22 @@ export struct OriginalEnrichedMarkdownView {
             .fontColor(this.codeTextColor)
             .textBackgroundStyle({ color: this.inlineCodeBg, radius: 4 })
         } else if (run.kind === 'link') {
-          Span(run.text)
-            .fontWeight(header ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.linkColor)
+          const badgeText: string = run.badge === 'thread' ? 'AI ' : (run.badge === 'file' ? '▤ ' : '');
+          Span(badgeText + run.text)
+            .fontWeight(run.bold ? FontWeight.Bold : (header ? FontWeight.Medium : FontWeight.Normal))
+            .fontColor(run.badge === 'thread' ? '#7C3AED' : this.linkColor)
             .fontSize(Math.max(12, this.baseFontSize - 1))
-            .decoration({ type: TextDecorationType.Underline, color: this.linkColor })
+            .decoration({ type: run.badge ? TextDecorationType.None : TextDecorationType.Underline, color: this.linkColor })
+            .textBackgroundStyle({
+              color: run.badge === 'thread' ? '#1F172B' : (run.badge === 'file' ? this.inlineCodeBg : Color.Transparent),
+              radius: 5,
+            })
             .onClick(() => {
               this.emitLinkPress(run.url);
             })
         } else {
           Span(run.text)
-            .fontWeight(header ? FontWeight.Medium : FontWeight.Normal)
+            .fontWeight(run.bold ? FontWeight.Bold : (header ? FontWeight.Medium : FontWeight.Normal))
             .fontColor(this.textColor)
             .fontSize(Math.max(12, this.baseFontSize - 1))
         }
@@ -728,16 +766,22 @@ export struct OriginalEnrichedMarkdownView {
             .fontColor(this.codeTextColor)
             .textBackgroundStyle({ color: this.inlineCodeBg, radius: 4 })
         } else if (run.kind === 'link') {
-          Span(run.text)
-            .fontColor(this.linkColor)
+          const badgeText: string = run.badge === 'thread' ? 'AI ' : (run.badge === 'file' ? '▤ ' : '');
+          Span(badgeText + run.text)
+            .fontWeight(run.bold ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor(run.badge === 'thread' ? '#7C3AED' : this.linkColor)
             .fontSize(fontSize)
-            .decoration({ type: TextDecorationType.Underline, color: this.linkColor })
+            .decoration({ type: run.badge ? TextDecorationType.None : TextDecorationType.Underline, color: this.linkColor })
+            .textBackgroundStyle({
+              color: run.badge === 'thread' ? '#1F172B' : (run.badge === 'file' ? this.inlineCodeBg : Color.Transparent),
+              radius: 5,
+            })
             .onClick(() => {
               this.emitLinkPress(run.url);
             })
         } else {
           Span(run.text)
-            .fontWeight(bold ? FontWeight.Bold : FontWeight.Normal)
+            .fontWeight(run.bold || bold ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(this.textColor)
             .fontSize(fontSize)
         }
